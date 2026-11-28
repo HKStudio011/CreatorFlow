@@ -7,7 +7,7 @@ const dirname = path.dirname(fileURLToPath(import.meta.url));
 
 export default defineConfig({
   build: {
-    outDir: path.resolve(dirname, '../../wwwroot/build'),
+    outDir: path.resolve(dirname, '../wwwroot/build'),
     emptyOutDir: true,
     lib: {
       entry: path.resolve(dirname, 'src/ts/main.ts'),

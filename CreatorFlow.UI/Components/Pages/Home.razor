@@ -1,5 +1,9 @@
 ﻿@page "/"
 
-<h1>Hello, world!</h1>
+<h1 class="text-2xl font-bold">CreatorFlow</h1>
 
-Welcome to your new app.
+<div class="mt-4 space-y-1 text-base">
+    <p>Group: <span class="font-semibold">@PlatformInfo.Group</span></p>
+    <p>Platform: <span class="font-semibold">@PlatformInfo.Platform</span></p>
+    <p>PlatformRenderModes.Auto: <span class="font-semibold">@(PlatformRenderModes.Auto?.ToString() ?? "null (MAUI)")</span></p>
+</div>

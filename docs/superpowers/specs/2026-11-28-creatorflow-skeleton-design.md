@@ -33,13 +33,17 @@ CreatorFlow.Test (xunit v3 / MTP) ──ref──▶ CreatorFlow.Core
 
 1. **UI namespaces** — `_Imports.razor`: `@using CreatorFlow.UI*`; `Routes.razor`:
    `AppAssembly="typeof(Routes).Assembly"`; `MainPage.xaml`: `clr-namespace:CreatorFlow.UI.Components`.
-2. **Front-end pipeline** — host page loads vite output (`build/assets/styles.css` + `main.js`)
-   and the UI scoped-CSS bundle (`CreatorFlow.UI.styles.css`); Bootstrap and template `app.css`
-   removed (their 3 still-needed rules — `#blazor-error-ui`, `.blazor-error-boundary`,
-   `.status-bar-safe-area` — move into the vite CSS). Vite config fixed to emit a self-contained
-   IIFE bundle (lib-mode ESM with external deps cannot load in the WebView).
+2. **Front-end pipeline** — host page loads vite output at
+   `_content/CreatorFlow.UI/build/assets/{styles.css,main.js}` (RCL static web assets are served
+   under `_content/{assembly}/…`) and the UI scoped-CSS bundle (`CreatorFlow.UI.styles.css`,
+   built at the wwwroot root); Bootstrap and template `app.css` removed (their 3 still-needed
+   rules — `#blazor-error-ui`, `.blazor-error-boundary`, `.status-bar-safe-area` — move into the
+   vite CSS). Vite config fixed to emit a self-contained IIFE bundle (lib-mode ESM with external
+   deps cannot load in the WebView) and its `outDir` corrected (`../../wwwroot/build` resolved to
+   the solution root, not the UI project's wwwroot).
 3. **Tests** — drop `xunit` 2.9 + v2 runner from csproj, keep `xunit.v3`; add one smoke test so
-   `dotnet test` verifies the pipeline.
+   `dotnet test` verifies the pipeline. MTP mode of `dotnet test` (.NET 10 SDK) enabled via a new
+   root `global.json` (`"test": { "runner": "Microsoft.Testing.Platform" }`).
 
 ## Builder calls (flagged, not user-decided)
 
@@ -47,6 +51,17 @@ CreatorFlow.Test (xunit v3 / MTP) ──ref──▶ CreatorFlow.Core
   (naming left over from an older project this template was copied from).
 - Exposed bundled jQuery as `window.$` / `window.jQuery` in `main.ts`.
 - Deleted unused `wwwroot/lib/bootstrap` and `wwwroot/app.css` from the App project.
+- Note: the static web assets manifest is only regenerated when its inputs change — if vite emits
+  *new* files that don't appear after `dotnet build`, delete `CreatorFlow.UI/obj/Debug` (and the
+  App's `obj`) and rebuild.
+
+## Verification (2026-11-28)
+
+- `dotnet build` UI: 0 errors · `npm run build`: assets emitted to `CreatorFlow.UI/wwwroot/build`
+- `dotnet test --project CreatorFlow.Test`: 1/1 passed (xunit v3 on MTP)
+- `dotnet build` App (net10.0-windows): packaged wwwroot contains
+  `_content/CreatorFlow.UI/build/assets/{styles.css,main.js}` and the scoped-CSS bundle;
+  endpoints manifest lists all routes. Runtime render check pending (run the app).
 
 ## Non-goals
 

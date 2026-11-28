@@ -1,4 +1,5 @@
-﻿using Microsoft.Extensions.Logging;
+﻿using CreatorFlow.Core.Platform;
+using Microsoft.Extensions.Logging;
 
 namespace CreatorFlow.App
 {
@@ -6,6 +7,8 @@ namespace CreatorFlow.App
     {
         public static MauiApp CreateMauiApp()
         {
+            PlatformInfo.SetPlatform(MapToCorePlatform(DeviceInfo.Platform));
+
             var builder = MauiApp.CreateBuilder();
             builder
                 .UseMauiApp<App>()
@@ -23,5 +26,16 @@ namespace CreatorFlow.App
 
             return builder.Build();
         }
+
+        // .NET 10: DevicePlatform is a struct with static properties (no longer an enum),
+        // and Windows is reported as WinUI.
+        private static HostPlatform MapToCorePlatform(DevicePlatform platform) => platform switch
+        {
+            _ when platform == DevicePlatform.Android => HostPlatform.Android,
+            _ when platform == DevicePlatform.iOS => HostPlatform.Ios,
+            _ when platform == DevicePlatform.MacCatalyst => HostPlatform.MacCatalyst,
+            _ when platform == DevicePlatform.WinUI => HostPlatform.Windows,
+            _ => throw new NotSupportedException($"PlatformInfo does not support '{platform}'.")
+        };
     }
 }
