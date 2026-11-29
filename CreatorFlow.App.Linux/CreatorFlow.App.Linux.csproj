@@ -4,6 +4,9 @@
     <TargetFramework>net10.0</TargetFramework>
     <OutputType>Exe</OutputType>
     <RootNamespace>CreatorFlow.App.Linux</RootNamespace>
+    <!-- Serve own wwwroot at root (like the MAUI App does), not under
+         _content/CreatorFlow.App.Linux/ — BlazorWebView HostPage resolves at /. -->
+    <StaticWebAssetBasePath>/</StaticWebAssetBasePath>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
   </PropertyGroup>
