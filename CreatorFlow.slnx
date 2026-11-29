@@ -2,6 +2,7 @@
   <Project Path="CreatorFlow.App/CreatorFlow.App.csproj">
     <Deploy Solution="Debug|*" />
   </Project>
+  <Project Path="CreatorFlow.App.Linux/CreatorFlow.App.Linux.csproj" />
   <Project Path="CreatorFlow.Core/CreatorFlow.Core.csproj" />
   <Project Path="CreatorFlow.Test/CreatorFlow.Test.csproj" />
   <Project Path="CreatorFlow.UI/CreatorFlow.UI.csproj" />

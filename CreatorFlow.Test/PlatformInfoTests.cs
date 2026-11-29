@@ -43,6 +43,21 @@ public class PlatformInfoTests
     }
 
     [Fact]
+    public void SetPlatform_Linux_MapsToMauiGroup_AndResolvesNull()
+    {
+        // Spec-lock FR-003: the Linux GTK4 head (CreatorFlow.App.Linux) must
+        // register HostPlatform.Linux directly; Linux behaves as any other
+        // MAUI-family host (renders inside the app's WebView, never @rendermode).
+        PlatformInfo.SetPlatform(HostPlatform.Linux);
+
+        Assert.Equal(PlatformGroup.Maui, PlatformInfo.Group);
+        Assert.Equal(HostPlatform.Linux, PlatformInfo.Platform);
+        Assert.Null(PlatformInfo.ResolveRenderMode(RenderMode.Server));
+        Assert.Null(PlatformInfo.ResolveRenderMode(RenderMode.WebAssembly));
+        Assert.Null(PlatformInfo.ResolveRenderMode(RenderMode.Auto));
+    }
+
+    [Fact]
     public void SetPlatform_FollowsLatestCall()
     {
         PlatformInfo.SetPlatform(HostPlatform.Server);
