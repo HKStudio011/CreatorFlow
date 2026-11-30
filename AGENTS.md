@@ -39,6 +39,12 @@ Reference một chiều, không đảo ngược:
   sudo apt update && sudo apt install -y libgtk-4-dev libwebkitgtk-6.0-dev gobject-introspection libgirepository1.0-dev gir1.2-gtk-4.0 gir1.2-webkit-6.0 pkg-config libicu-dev
   curl -sSL https://dot.net/v1/dotnet-install.sh | bash -s -- --channel 10.0   # ~/.dotnet
   ```
+- **Prerequisite frontend (bắt buộc trước khi chạy):** `CreatorFlow.UI/wwwroot/build/` bị gitignore → checkout sạch **không có** `main.js`/`styles.css` (app sẽ trần style). Cần **Node.js/npm** — build trên Windows host cũng được khi chạy repo qua `/mnt/<drive>/...`:
+  ```bash
+  cd CreatorFlow.UI/vite-project && npm ci && npm run build
+  ```
+  `run-wslg.sh` có fail-fast nếu 2 asset này thiếu. Nếu build xong mà WebView vẫn thiếu asset → xóa `CreatorFlow.UI/obj/Debug` + `CreatorFlow.App.Linux/obj` rồi build lại (static web asset manifest cache).
+- **`obj/` không dùng chung được giữa Windows và WSL:** static-web-assets manifest chứa **đường dẫn tuyệt đối theo OS**. Build xong trên Windows rồi chạy WSL với `--no-build` sẽ crash `ArgumentException: The path must be absolute` → luôn để `dotnet run` build lại trên Linux (script mặc định vậy), và build lại trên Windows khi quay về.
 - **Chạy trên WSLg:** `bash CreatorFlow.App.Linux/run-wslg.sh`. Script đã set sẵn env bắt buộc:
   - `GDK_BACKEND=wayland` — **X11 trên WSLg cho cửa sổ 1×1 px** (tái hiện cả trên template official → vấn đề môi trường, không phải app).
   - `DISPLAY=:0`, `WAYLAND_DISPLAY=wayland-0`, `XDG_RUNTIME_DIR=/mnt/wslg/runtime-dir`, `PULSE_SERVER=/mnt/wslg/PulseServer` — shell WSL non-login không tự có.

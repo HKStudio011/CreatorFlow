@@ -28,15 +28,24 @@
   <!-- Host page single source: auto-copied from CreatorFlow.App on every build.
        The Debug static-web-assets loader (WebKitGTK) resolves PHYSICAL files
        under this project's wwwroot/, so a linked/virtual file crashes it
-       (research R5 fallback 1 — copy; sync keeps a single source, no drift). -->
-  <Target Name="SyncHostPage" BeforeTargets="Build">
+       (research R5 fallback 1 — copy; sync keeps a single source, no drift).
+
+       Two timing requirements (fresh-checkout proof in evidence):
+       1. The Content item must exist at EVALUATION time even when the file is
+          not on disk yet (gitignored generated file) -> Remove + explicit
+          Include, not Update.
+       2. The copy must run BEFORE ResolveProjectStaticWebAssets (and before the
+          output copy) — BeforeTargets="Build" runs after BuildDependsOn, i.e.
+          too late: first build would lack index.html in bin + manifest. -->
+  <Target Name="SyncHostPage" BeforeTargets="ResolveProjectStaticWebAssets">
     <Copy SourceFiles="..\CreatorFlow.App\wwwroot\index.html"
           DestinationFolder="wwwroot"
           SkipUnchangedFiles="true" />
   </Target>
 
   <ItemGroup>
-    <Content Update="wwwroot\index.html" CopyToOutputDirectory="PreserveNewest" />
+    <Content Remove="wwwroot\index.html" />
+    <Content Include="wwwroot\index.html" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
   <ItemGroup>

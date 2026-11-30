@@ -12,7 +12,9 @@
 set -euo pipefail
 
 export DOTNET_ROOT="${DOTNET_ROOT:-$HOME/.dotnet}"
-export PATH="$PATH:$DOTNET_ROOT"
+# Prepend: the SDK installed by dotnet-install.sh must win over any older
+# distro-provided dotnet (e.g. /usr/bin/dotnet on Ubuntu).
+export PATH="$DOTNET_ROOT:$PATH"
 export DISPLAY="${DISPLAY:-:0}"
 export WAYLAND_DISPLAY="${WAYLAND_DISPLAY:-wayland-0}"
 export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/mnt/wslg/runtime-dir}"
@@ -22,5 +24,17 @@ export GSK_RENDERER="${GSK_RENDERER:-cairo}"
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$SCRIPT_DIR/.."
+
+# Frontend assets are gitignored (vite build output). Fail fast with guidance
+# instead of opening an unstyled app (Tailwind CSS/JS missing).
+for asset in main.js styles.css; do
+  if [ ! -f "CreatorFlow.UI/wwwroot/build/assets/$asset" ]; then
+    echo "ERROR: CreatorFlow.UI/wwwroot/build/assets/$asset not found." >&2
+    echo "Build the frontend first (needs Node.js/npm):" >&2
+    echo "  cd CreatorFlow.UI/vite-project && npm ci && npm run build" >&2
+    echo "(can be done on the Windows host when running via /mnt/<drive>/...)" >&2
+    exit 1
+  fi
+done
 
 exec dbus-run-session -- dotnet run --project CreatorFlow.App.Linux/CreatorFlow.App.Linux.csproj "$@"

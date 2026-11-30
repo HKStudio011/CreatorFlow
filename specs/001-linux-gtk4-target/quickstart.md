@@ -10,6 +10,7 @@
 | Windows + .NET SDK 10 + MAUI workload | B1, B2, B7 | Đã có (dev machine hiện tại) |
 | `CreatorFlow.UI` đã build (vite) | B1, B7 | `npm run build` trước mọi `dotnet build` (AGENTS.md) |
 | WSL2 distro **Kali** + **WSLg** | B0, B3–B6 | Dự phòng: Ubuntu thật qua XPipe/SSH |
+| **Node.js/npm** (build frontend — bắt buộc, assets bị gitignore) | B3.5 | Chạy trên Windows host cũng được khi repo qua `/mnt/<drive>/...` |
 | Trong WSL: GTK4 + WebKitGTK6 dev packages | B3 | `apt` list ở B3 |
 | Trong WSL: .NET SDK 10 | B3 | qua `dotnet-install.sh` (Kali không có feed MS) |
 
@@ -56,6 +57,15 @@ dotnet --version   # Expected: 10.x (đã kiểm chứng: 10.0.404)
 ```
 
 - Package name lệch trên Kali → `apt-cache search webkitgtk` tìm tên đúng; vẫn không có → dự phòng Ubuntu.
+
+### B3.5 — Build frontend (bắt buộc — assets bị gitignore)
+
+```bash
+cd CreatorFlow.UI/vite-project && npm ci && npm run build
+```
+
+- `CreatorFlow.UI/wwwroot/build/` không có trong git → thiếu bước này app mở nhưng **trần style** (không đạt FR-002).
+- Chạy trên Windows host cũng được (repo dùng chung qua `/mnt/<drive>/...`). `run-wslg.sh` fail-fast nếu thiếu asset.
 
 ### B4 — Chạy app trên Linux (AC3 — core)
 
