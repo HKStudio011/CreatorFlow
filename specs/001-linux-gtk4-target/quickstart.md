@@ -48,11 +48,11 @@ dotnet test --project CreatorFlow.Test/CreatorFlow.Test.csproj
 ```bash
 wsl -d kali-linux
 sudo apt install libgtk-4-dev libwebkitgtk-6.0-dev gobject-introspection \
-  libgirepository1.0-dev gir1.2-gtk-4.0 gir1.2-webkit-6.0 pkg-config
+  libgirepository1.0-dev gir1.2-gtk-4.0 gir1.2-webkit-6.0 pkg-config libicu-dev
 # .NET SDK 10 (Kali không có apt feed MS):
 curl -sSL https://dot.net/v1/dotnet-install.sh | bash -s -- --channel 10.0
 export DOTNET_ROOT=$HOME/.dotnet && export PATH=$PATH:$DOTNET_ROOT
-dotnet --version   # Expected: 10.x
+dotnet --version   # Expected: 10.x (đã kiểm chứng: 10.0.404)
 ```
 
 - Package name lệch trên Kali → `apt-cache search webkitgtk` tìm tên đúng; vẫn không có → dự phòng Ubuntu.
@@ -61,19 +61,19 @@ dotnet --version   # Expected: 10.x
 
 ```bash
 cd /mnt/d/Code/CreatorFlow     # (hoặc clone repo vào WSL filesystem — nhanh hơn mounts)
-dotnet run --project CreatorFlow.App.Linux
+bash CreatorFlow.App.Linux/run-wslg.sh
 ```
 
-- **Expected**: cửa sổ GTK mở ra → Home page render: `Group: Maui` · `Platform: Linux` · `PlatformRenderModes.Auto: null (MAUI)`, styling Tailwind áp dụng.
+- **Expected**: cửa sổ GTK `CreatorFlow (kali-linux)` mở trên desktop Windows → Home page render: `Group: Maui` · `Platform: Linux` · `PlatformRenderModes.Auto: null (MAUI)`, styling Tailwind áp dụng.
+- Script đã gói sẵn env bắt buộc (wayland + cairo + dbus + WSLg runtime dir) — **đã kiểm chứng 2026-11-30** (xem `evidence/run-notes.md`).
 - Crash/blank → **B5** trước, **B6** nếu nghi backend.
 
-### B5 — Env fallback (nếu WSLg thiếu GL)
+### B5 — Gotchas môi trường WSLg (đã kiểm chứng)
 
-```bash
-GDK_BACKEND=x11 GSK_RENDERER=cairo dotnet run --project CreatorFlow.App.Linux
-```
-
-- **Expected**: cửa sổ render được (cairo software path — maui-labs CI cũng dùng).
+- **X11 (`GDK_BACKEND=x11`) → cửa sổ 1×1 px** trên WSLg (tái hiện cả trên template official) → **bắt buộc `GDK_BACKEND=wayland`** + đủ env WSLg (`DISPLAY`, `WAYLAND_DISPLAY`, `XDG_RUNTIME_DIR=/mnt/wslg/runtime-dir`, `PULSE_SERVER`).
+- **GPU không khả dụng** (`/dev/dri` permission denied) → `GSK_RENDERER=cairo`; EGL/Vulkan warnings là bình thường, bỏ qua (FR-006 software rendering đạt).
+- **Thiếu D-Bus session** → chạy qua `dbus-run-session -- dotnet run …`.
+- **Chụp screenshot:** X11 `XGetImage` trên WSLg luôn `BadMatch` → chụp từ phía Windows (`CopyFromScreen` theo window rect, title `CreatorFlow (kali-linux)`).
 
 ### B6 — Template baseline (chỉ khi app mình không render — ngưỡng R9)
 

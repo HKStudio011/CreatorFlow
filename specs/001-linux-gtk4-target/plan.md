@@ -70,12 +70,14 @@ specs/001-linux-gtk4-target/
 
 ```text
 CreatorFlow.App.Linux/                    ← MỚI (net10.0, Sdk=Razor, OutputType=Exe)
-├── CreatorFlow.App.Linux.csproj          ← packages GTK4 pin preview.16; ref UI + Core
+├── CreatorFlow.App.Linux.csproj          ← packages GTK4 pin preview.16; StaticWebAssetBasePath=/;
+│                                           SyncHostPage (auto-copy host page từ App)
 ├── Program.cs                            ← entry: class Program : GtkMauiApplication
-├── MauiProgram.cs                        ← UseMauiAppLinuxGtk4<App>() + SetPlatform(Linux)
-├── App.xaml / App.xaml.cs                ← Application shell tối giản (mirror App)
-├── MainPage.xaml / .cs                   ← BlazorWebView HostPage → Routes
-└── wwwroot/index.html                    ← link từ ../CreatorFlow.App/wwwroot/ (fallback: copy)
+├── MauiProgram.cs                        ← UseMauiAppLinuxGtk4<App>() + AddLinuxGtk4BlazorWebView
+│                                           + SetPlatform(Linux)
+├── App.cs / MainPage.cs                  ← shell C# (không XAML — theo template; Width/Height tường minh)
+├── wwwroot/index.html                    ← auto-copy từ CreatorFlow.App lúc build (single source)
+└── run-wslg.sh                           ← chạy trên WSLg (wayland + cairo + dbus + env đầy đủ)
 
 CreatorFlow.Test/
 └── PlatformInfoTests.cs                  ← + case SetPlatform(HostPlatform.Linux)

@@ -8,6 +8,7 @@
 Reference một chiều, không đảo ngược:
 
 - **CreatorFlow.App** — MAUI Blazor Hybrid host. Build local dùng TFM `net10.0-windows10.0.19041.0`. `MauiProgram.CreateMauiApp()` gọi `PlatformInfo.SetPlatform(...)` trước tiên.
+- **CreatorFlow.App.Linux** — Linux head (GTK4 + WebKitGTK, net10.0 thuần, Razor SDK). Mirror tối thiểu của App: `PlatformInfo.SetPlatform(HostPlatform.Linux)` trực tiếp (không Essentials/DeviceInfo). Chi tiết mục **Linux target** bên dưới.
 - **CreatorFlow.UI** — Razor class library: toàn bộ components + `vite-project/` (Vite 8 + TS + Tailwind v4 → build ra `CreatorFlow.UI/wwwroot/build/assets/`).
 - **CreatorFlow.Core** — business logic, net10 thuần, **không được reference MAUI/ASP.NET**.
 - **CreatorFlow.Test** — xunit v3 trên MTP, reference Core.
@@ -16,6 +17,8 @@ Reference một chiều, không đảo ngược:
 | Việc | Lệnh |
 |---|---|
 | Build app (Windows) | `dotnet build CreatorFlow.App/CreatorFlow.App.csproj -f net10.0-windows10.0.19041.0` |
+| Build head Linux (compile check trên Windows) | `dotnet build CreatorFlow.App.Linux/CreatorFlow.App.Linux.csproj` |
+| Chạy app trên Linux (WSLg) | `bash CreatorFlow.App.Linux/run-wslg.sh` (trong WSL, từ repo root) |
 | Chạy test | `dotnet test --project CreatorFlow.Test/CreatorFlow.Test.csproj` |
 | Build frontend | `cd CreatorFlow.UI/vite-project && npm install && npm run build` |
 | Watch frontend | `npm run watch` (rebuild khi `.razor`/`.ts`/`.css` đổi) |
@@ -23,6 +26,25 @@ Reference một chiều, không đảo ngược:
 **Thứ tự bắt buộc:** `npm run build` **trước** `dotnet build` app — manifest static web assets được sinh lúc restore/build .NET; vite emit file mới mà obj cache cũ thì asset không xuất hiện trong output. Khắc phục: xóa `CreatorFlow.UI/obj/Debug` + `CreatorFlow.App/obj` rồi build lại.
 
 **Test:** bắt buộc cờ `--project` (MTP mode qua `global.json`). `dotnet test <file.csproj>` thường sẽ lỗi "VSTest no longer supported".
+
+## Linux target — MAUI GTK4 head (experimental)
+
+- **Backend:** `Microsoft.Maui.Platforms.Linux.Gtk4` + `.BlazorWebView`, **pin `0.1.0-preview.16.26575.3`** (dotnet/maui-labs, experimental — upgrade = re-verify toàn bộ). Không có TFM `-linux` → head project riêng theo pattern docs MS. **Không** `UseMaui=true`, **không** workload MAUI, **không** Essentials, **không** DevTools package.
+- **Đăng ký:** `UseMauiAppLinuxGtk4<App>()` + `builder.Services.AddLinuxGtk4BlazorWebView()` — **không phải** `AddMauiBlazorWebView().UsePlatformHandler<...>()` như README cũ (source template mới là chuẩn).
+- **Shell viết bằng C#** (`App.cs`, `MainPage.cs`), không XAML — theo template CI-verified. Window set `Width/Height` tường minh (1280×800).
+- **Host page một nguồn:** target `SyncHostPage` auto-copy `CreatorFlow.App/wwwroot/index.html` sang head lúc build. **Đừng** đổi lại thành `Content Link` — loader WebKitGTK cần file vật lý (crash `DirectoryNotFoundException`).
+- **`StaticWebAssetBasePath=/`** bắt buộc — nếu không, wwwroot của head bị đẩy vào `_content/CreatorFlow.App.Linux/` và host page 404.
+- **Setup WSL Kali (lần đầu):**
+  ```bash
+  sudo apt update && sudo apt install -y libgtk-4-dev libwebkitgtk-6.0-dev gobject-introspection libgirepository1.0-dev gir1.2-gtk-4.0 gir1.2-webkit-6.0 pkg-config libicu-dev
+  curl -sSL https://dot.net/v1/dotnet-install.sh | bash -s -- --channel 10.0   # ~/.dotnet
+  ```
+- **Chạy trên WSLg:** `bash CreatorFlow.App.Linux/run-wslg.sh`. Script đã set sẵn env bắt buộc:
+  - `GDK_BACKEND=wayland` — **X11 trên WSLg cho cửa sổ 1×1 px** (tái hiện cả trên template official → vấn đề môi trường, không phải app).
+  - `DISPLAY=:0`, `WAYLAND_DISPLAY=wayland-0`, `XDG_RUNTIME_DIR=/mnt/wslg/runtime-dir`, `PULSE_SERVER=/mnt/wslg/PulseServer` — shell WSL non-login không tự có.
+  - `GSK_RENDERER=cairo` — `/dev/dri` permission denied → không GPU; EGL/Vulkan warnings là **bình thường, bỏ qua**.
+  - `dbus-run-session` — WSL không có D-Bus session mặc định.
+- **Evidence/verify:** cửa sổ hiện trên desktop Windows với title `CreatorFlow (kali-linux)`. X11 `XGetImage` trên WSLg luôn `BadMatch` → chụp từ phía Windows (`CopyFromScreen` theo window rect). Kết quả mẫu: `specs/001-linux-gtk4-target/evidence/`.
 
 ## Gotchas .NET 10 (đã debug, đừng lặp lại)
 - MAUI: `DevicePlatform` là struct với static properties (không còn enum); Windows báo là `WinUI`; không có `Linux`. So sánh bằng `==`, không dùng switch constant.
