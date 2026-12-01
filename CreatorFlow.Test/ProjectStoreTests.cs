@@ -22,7 +22,7 @@ public class ProjectStoreTests
         var (store, root) = Create();
         try
         {
-            var project = store.CreateProject("demo1");
+            var project = store.CreateProjectAsync("demo1").GetAwaiter().GetResult();
 
             Assert.True(Directory.Exists(project.Directory));
             var canvas = File.ReadAllText(Path.Combine(project.Directory, "canvas.json"));
@@ -40,8 +40,8 @@ public class ProjectStoreTests
         var (store, root) = Create();
         try
         {
-            store.CreateProject("demo1");
-            store.CreateProject("demo2");
+            store.CreateProjectAsync("demo1").GetAwaiter().GetResult();
+            store.CreateProjectAsync("demo2").GetAwaiter().GetResult();
 
             var names = store.ListProjects().Select(p => p.Name).ToList();
             Assert.Contains("demo1", names);
@@ -70,7 +70,7 @@ public class ProjectStoreTests
         var (store, root) = Create();
         try
         {
-            Assert.Throws<ArgumentException>(() => store.CreateProject(name));
+            Assert.Throws<ArgumentException>(() => store.CreateProjectAsync(name).GetAwaiter().GetResult());
         }
         finally { Cleanup(root); }
     }
@@ -81,8 +81,36 @@ public class ProjectStoreTests
         var (store, root) = Create();
         try
         {
-            store.CreateProject("demo1");
-            Assert.Throws<IOException>(() => store.CreateProject("demo1"));
+            store.CreateProjectAsync("demo1").GetAwaiter().GetResult();
+            Assert.Throws<IOException>(() => store.CreateProjectAsync("demo1").GetAwaiter().GetResult());
+        }
+        finally { Cleanup(root); }
+    }
+
+    [Theory]
+    [InlineData(".")]
+    [InlineData("..")]
+    [InlineData("demo.")]
+    [InlineData("demo ")]
+    public void CreateProject_SpecialNames_Throws(string name)
+    {
+        var (store, root) = Create();
+        try
+        {
+            Assert.Throws<ArgumentException>(() => store.CreateProjectAsync(name).GetAwaiter().GetResult());
+        }
+        finally { Cleanup(root); }
+    }
+
+    [Theory]
+    [InlineData(".")]
+    [InlineData("..")]
+    public void OpenProject_EscapeNames_Throws(string name)
+    {
+        var (store, root) = Create();
+        try
+        {
+            Assert.Throws<ArgumentException>(() => store.OpenProject(name));
         }
         finally { Cleanup(root); }
     }

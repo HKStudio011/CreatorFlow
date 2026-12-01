@@ -41,7 +41,14 @@ public static class WorkspacePaths
                 $"Workspace paths must be relative, got '{relativePath}'.",
                 nameof(relativePath));
 
-        var rootFull = Path.GetFullPath(root);
+        // FR-005: reject ".." segments outright (before canonicalization).
+        var segments = relativePath.Split(['/', '\\'], StringSplitOptions.RemoveEmptyEntries);
+        if (segments.Contains(".."))
+            throw new ArgumentException(
+                $"Path '{relativePath}' escapes the workspace root.",
+                nameof(relativePath));
+
+        var rootFull = NormalizeRoot(root);
         var full = Path.GetFullPath(Path.Combine(rootFull, relativePath));
         var comparison = OperatingSystem.IsWindows()
             ? StringComparison.OrdinalIgnoreCase
@@ -56,5 +63,42 @@ public static class WorkspacePaths
                 nameof(relativePath));
 
         return full;
+    }
+
+    /// <summary>
+    /// Normalizes a root path: full path with any trailing directory separator
+    /// removed (except when the root itself is a volume root like <c>C:\</c>).
+    /// </summary>
+    private static string NormalizeRoot(string root)
+    {
+        var full = Path.GetFullPath(root);
+        while (full.Length > 1
+            && (full.EndsWith(Path.DirectorySeparatorChar) || full.EndsWith(Path.AltDirectorySeparatorChar))
+            && !full.Equals(Path.GetPathRoot(full), StringComparison.OrdinalIgnoreCase))
+        {
+            full = full[..^1];
+        }
+
+        return full;
+    }
+
+    /// <summary>
+    /// Walks up from <paramref name="startPath"/> looking for the repository root
+    /// (the directory containing <c>CreatorFlow.slnx</c>). Returns null when not found.
+    /// Used by hosts to pick the development workspace root.
+    /// </summary>
+    public static string? FindRepositoryRoot(string startPath)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(startPath);
+
+        var current = new DirectoryInfo(Path.GetFullPath(startPath));
+        while (current is not null)
+        {
+            if (File.Exists(Path.Combine(current.FullName, "CreatorFlow.slnx")))
+                return current.FullName;
+            current = current.Parent;
+        }
+
+        return null;
     }
 }

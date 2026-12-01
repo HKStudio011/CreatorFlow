@@ -76,15 +76,15 @@
 
     private void RefreshProjects() => projects = ProjectStore.ListProjects().ToList();
 
-    private void CreateProject()
+    private async Task CreateProject()
     {
         try
         {
-            var project = ProjectStore.CreateProject(newName);
+            var project = await ProjectStore.CreateProjectAsync(newName);
             newName = "";
             error = null;
             RefreshProjects();
-            _ = OpenProject(project.Name);
+            await OpenProject(project.Name);
         }
         catch (Exception ex)
         {
@@ -96,7 +96,16 @@
     {
         selected = name;
         currentPath = "";
-        await LoadEntries();
+        entries = null;
+        error = null;
+        try
+        {
+            await LoadEntries();
+        }
+        catch (Exception ex)
+        {
+            error = ex.Message;
+        }
     }
 
     private async Task LoadEntries()

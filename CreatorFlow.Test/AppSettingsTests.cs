@@ -68,4 +68,59 @@ public class AppSettingsTests
         }
         finally { Cleanup(root); }
     }
+
+    [Fact]
+    public void LoadOrDefault_BrokenJson_ReturnsDefaults_WithError_AndFileUnchanged()
+    {
+        var (path, root) = Create();
+        try
+        {
+            const string broken = "{not valid json";
+            File.WriteAllText(path, broken);
+
+            var settings = AppSettings.LoadOrDefault(path);
+
+            Assert.Equal("http://localhost:1234/v1", settings.LlmBaseUrl);
+            Assert.NotNull(settings.LoadError);
+            Assert.Equal(broken, File.ReadAllText(path)); // broken file kept for user recovery
+        }
+        finally { Cleanup(root); }
+    }
+
+    [Fact]
+    public void Save_WritesCamelCaseJson_AndOmitsSettingsPath()
+    {
+        var (path, root) = Create();
+        try
+        {
+            var settings = AppSettings.Load(path);
+            settings.LlmBaseUrl = "http://localhost:8000";
+            settings.Save();
+
+            var raw = File.ReadAllText(path);
+            Assert.Contains("\"llmBaseUrl\"", raw);
+            Assert.Contains("\"comfyUiUrl\"", raw);
+            Assert.DoesNotContain("SettingsPath", raw, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain("LlmBaseUrl\"", raw); // not PascalCase
+        }
+        finally { Cleanup(root); }
+    }
+
+    [Fact]
+    public void Save_ReplacesWholeFile_NoLeftoverFields()
+    {
+        var (path, root) = Create();
+        try
+        {
+            // Seed a file with an extra field that the model does not know.
+            File.WriteAllText(path, "{ \"llmBaseUrl\": \"http://old\", \"obsoleteField\": 123 }");
+
+            var settings = AppSettings.Load(path);
+            settings.Save();
+
+            var raw = File.ReadAllText(path);
+            Assert.DoesNotContain("obsoleteField", raw);
+        }
+        finally { Cleanup(root); }
+    }
 }

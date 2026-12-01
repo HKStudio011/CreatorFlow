@@ -29,10 +29,16 @@ public static class MauiProgram
         builder.Services.AddLinuxGtk4BlazorWebView();
 
         // Workspace (M0): same file-based services as the Windows host.
-        builder.Services.AddSingleton(new ProjectStore(WorkspacePaths.GetDefaultRoot()));
-        builder.Services.AddSingleton(AppSettings.Load(Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
-            "CreatorFlow", "settings.json")));
+        var repoRoot = WorkspacePaths.FindRepositoryRoot(AppContext.BaseDirectory);
+        var workspaceRoot = repoRoot is not null
+            ? WorkspacePaths.GetDevRoot(repoRoot)
+            : WorkspacePaths.GetDefaultRoot();
+        var settingsPath = repoRoot is not null
+            ? Path.Combine(repoRoot, "data", "settings.json")
+            : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "CreatorFlow", "settings.json");
+
+        builder.Services.AddSingleton(new ProjectStore(workspaceRoot));
+        builder.Services.AddSingleton(AppSettings.LoadOrDefault(settingsPath));
 
         return builder.Build();
     }

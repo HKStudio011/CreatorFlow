@@ -12,21 +12,66 @@ public sealed class WorkspaceFiles : IWorkspaceFiles
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
         WriteIndented = true,
+        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+        PropertyNameCaseInsensitive = true,
     };
 
     /// <summary>Binds the service to an existing or new workspace root.</summary>
     public WorkspaceFiles(string rootDirectory)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(rootDirectory);
-        RootDirectory = Path.GetFullPath(rootDirectory);
+        RootDirectory = WorkspacePaths.ResolveWithin(rootDirectory, "");
     }
 
     /// <inheritdoc />
     public string RootDirectory { get; }
 
-    private string Resolve(string path) => WorkspacePaths.ResolveWithin(RootDirectory, path);
+    private string Resolve(string path)
+    {
+        var full = WorkspacePaths.ResolveWithin(RootDirectory, path);
+        EnsureNoReparsePoints(full);
+        return full;
+    }
 
-    private string Relativize(string fullPath) => Path.GetRelativePath(RootDirectory, fullPath);
+    /// <summary>Rejects operations that would target the workspace root itself (except listing).</summary>
+    private void EnsureNotRoot(string fullPath)
+    {
+        var comparison = OperatingSystem.IsWindows()
+            ? StringComparison.OrdinalIgnoreCase
+            : StringComparison.Ordinal;
+        if (fullPath.Equals(RootDirectory, comparison))
+            throw new ArgumentException("This operation is not allowed on the workspace root itself.");
+    }
+
+    /// <summary>
+    /// Blocks symlink/junction escapes: any reparse point on the path from the
+    /// workspace root to the target is rejected (FR-005 containment).
+    /// </summary>
+    private void EnsureNoReparsePoints(string fullPath)
+    {
+        var comparison = OperatingSystem.IsWindows()
+            ? StringComparison.OrdinalIgnoreCase
+            : StringComparison.Ordinal;
+
+        var current = fullPath;
+        while (!current.Equals(RootDirectory, comparison))
+        {
+            if ((Directory.Exists(current) || File.Exists(current))
+                && File.GetAttributes(current).HasFlag(FileAttributes.ReparsePoint))
+            {
+                throw new ArgumentException(
+                    $"Reparse points (symlink/junction) are not allowed inside the workspace: '{current}'.");
+            }
+
+            var parent = Path.GetDirectoryName(current);
+            if (parent is null || parent.Length < RootDirectory.Length)
+                break;
+            current = parent;
+        }
+    }
+
+    private string Relativize(string fullPath) =>
+        Path.GetRelativePath(RootDirectory, fullPath).Replace('\\', '/');
 
     /// <inheritdoc />
     public Task<(string Directory, IReadOnlyList<WorkspaceEntry> Entries)> ListAsync(
@@ -52,8 +97,8 @@ public sealed class WorkspaceFiles : IWorkspaceFiles
     /// <inheritdoc />
     public async Task<T> ReadJsonAsync<T>(string path, CancellationToken ct = default)
     {
-        var json = await ReadTextAsync(path, ct);
-        return JsonSerializer.Deserialize<T>(json)
+        var json = await ReadTextAsync(path, ct).ConfigureAwait(false);
+        return JsonSerializer.Deserialize<T>(json, JsonOptions)
             ?? throw new JsonException($"JSON file '{path}' is empty.");
     }
 
@@ -61,6 +106,8 @@ public sealed class WorkspaceFiles : IWorkspaceFiles
     public Task WriteAsync(string path, string content, bool exclusive = false, CancellationToken ct = default)
     {
         var full = Resolve(path);
+        EnsureNotRoot(full);
+
         var directory = Path.GetDirectoryName(full)
             ?? throw new InvalidOperationException("Cannot write to the workspace root itself.");
         if (!Directory.Exists(directory))
@@ -82,7 +129,7 @@ public sealed class WorkspaceFiles : IWorkspaceFiles
         var tempPath = fullPath + "." + Guid.NewGuid().ToString("N") + ".tmp";
         try
         {
-            await File.WriteAllTextAsync(tempPath, content, ct);
+            await File.WriteAllTextAsync(tempPath, content, ct).ConfigureAwait(false);
             // overwrite: false for exclusive so a racing create still fails.
             File.Move(tempPath, fullPath, overwrite: !exclusive);
         }
@@ -98,6 +145,8 @@ public sealed class WorkspaceFiles : IWorkspaceFiles
     {
         var source = Resolve(path);
         var destination = Resolve(target);
+        EnsureNotRoot(source);
+        EnsureNotRoot(destination);
 
         if (File.Exists(source))
         {
@@ -122,6 +171,7 @@ public sealed class WorkspaceFiles : IWorkspaceFiles
     public Task RemoveAsync(string path, bool recursive = false, CancellationToken ct = default)
     {
         var full = Resolve(path);
+        EnsureNotRoot(full);
         if (File.Exists(full))
         {
             File.Delete(full);
@@ -139,6 +189,7 @@ public sealed class WorkspaceFiles : IWorkspaceFiles
     public Task MkdirAsync(string path, CancellationToken ct = default)
     {
         var full = Resolve(path);
+        EnsureNotRoot(full);
         var parent = Path.GetDirectoryName(full);
         if (parent is null || !Directory.Exists(parent))
             throw new DirectoryNotFoundException($"Parent directory does not exist: '{parent}'.");

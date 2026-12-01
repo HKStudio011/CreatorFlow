@@ -33,20 +33,19 @@ public sealed class ProjectStore
     /// <summary>
     /// Creates a project directory and initializes an empty <c>canvas.json</c>.
     /// </summary>
-    /// <exception cref="ArgumentException">The name is empty or contains invalid characters.</exception>
+    /// <exception cref="ArgumentException">The name is empty, is "."/"..", has a trailing dot/space, or contains invalid characters.</exception>
     /// <exception cref="IOException">A project with the same name already exists.</exception>
-    public ProjectInfo CreateProject(string name)
+    public async Task<ProjectInfo> CreateProjectAsync(string name)
     {
-        ValidateName(name);
-        var directory = Path.Combine(RootDirectory, name.Trim());
+        var directory = ResolveProjectDirectory(name);
 
         if (Directory.Exists(directory))
             throw new IOException($"Project '{name}' already exists.");
 
         Directory.CreateDirectory(directory);
         var files = new WorkspaceFiles(directory);
-        files.WriteJsonAsync("canvas.json", new { nodes = Array.Empty<object>(), edges = Array.Empty<object>() }, exclusive: true)
-            .GetAwaiter().GetResult();
+        await files.WriteJsonAsync("canvas.json", new { nodes = Array.Empty<object>(), edges = Array.Empty<object>() }, exclusive: true)
+            .ConfigureAwait(false);
 
         return new ProjectInfo(name.Trim(), directory);
     }
@@ -54,17 +53,45 @@ public sealed class ProjectStore
     /// <summary>Opens an existing project and returns its file service.</summary>
     public WorkspaceFiles OpenProject(string name)
     {
-        ValidateName(name);
-        var directory = Path.Combine(RootDirectory, name.Trim());
+        var directory = ResolveProjectDirectory(name);
         if (!Directory.Exists(directory))
             throw new DirectoryNotFoundException($"Project '{name}' not found.");
 
         return new WorkspaceFiles(directory);
     }
 
+    /// <summary>
+    /// Resolves a project name to its directory and guarantees the result is a
+    /// DIRECT child of the workspace root (blocks "."/".." and any escape).
+    /// </summary>
+    private string ResolveProjectDirectory(string name)
+    {
+        ValidateName(name);
+        var directory = Path.GetFullPath(Path.Combine(RootDirectory, name.Trim()));
+        var comparison = OperatingSystem.IsWindows()
+            ? StringComparison.OrdinalIgnoreCase
+            : StringComparison.Ordinal;
+
+        var parent = Path.GetDirectoryName(directory);
+        if (!string.Equals(parent, RootDirectory, comparison))
+            throw new ArgumentException($"Project name '{name}' is not a direct child of the workspace root.", nameof(name));
+
+        return directory;
+    }
+
     private static void ValidateName(string name)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(name);
+
+        var trimmed = name.Trim();
+        if (trimmed is "." or "..")
+            throw new ArgumentException($"Project name '{name}' is not allowed.", nameof(name));
+
+        if (name.EndsWith('.') || name.EndsWith(' '))
+            throw new ArgumentException(
+                $"Project name '{name}' must not end with a dot or a space (Windows-unsafe).",
+                nameof(name));
+
         if (name.IndexOfAny(InvalidNameChars) >= 0)
             throw new ArgumentException(
                 $"Project name '{name}' contains invalid characters ( / \\ : * ? \" < > | ).",

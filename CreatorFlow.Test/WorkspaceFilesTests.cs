@@ -128,4 +128,69 @@ public class WorkspaceFilesTests
         }
         finally { Cleanup(root); }
     }
+
+    [Fact]
+    public async Task RootOperations_WriteRenameRemove_Rejected()
+    {
+        var (files, root) = Create();
+        try
+        {
+            await Assert.ThrowsAsync<ArgumentException>(() => files.WriteAsync("", "x"));
+            await Assert.ThrowsAsync<ArgumentException>(() => files.RemoveAsync("", recursive: true));
+            await Assert.ThrowsAsync<ArgumentException>(() => files.RemoveAsync(".", recursive: true));
+            await Assert.ThrowsAsync<ArgumentException>(() => files.RenameAsync("", "other"));
+
+            // Root is still allowed for listing only.
+            var (_, entries) = await files.ListAsync();
+            Assert.NotNull(entries);
+        }
+        finally { Cleanup(root); }
+    }
+
+    [Fact]
+    public async Task SymlinkEscape_Rejected()
+    {
+        if (!OperatingSystem.IsWindows()) return; // junction creation differs per OS
+
+        var (files, root) = Create();
+        var outside = Path.Combine(Path.GetTempPath(), "cf-outside-" + Guid.NewGuid().ToString("N"));
+        var link = Path.Combine(root, "link");
+        try
+        {
+            Directory.CreateDirectory(outside);
+            var psi = new System.Diagnostics.ProcessStartInfo("cmd", $"/c mklink /J \"{link}\" \"{outside}\"")
+            {
+                CreateNoWindow = true,
+                UseShellExecute = false,
+            };
+            System.Diagnostics.Process.Start(psi)!.WaitForExit();
+
+            if (!Directory.Exists(link)) return; // environment cannot create junctions -> skip
+
+            await Assert.ThrowsAsync<ArgumentException>(() => files.WriteAsync("link/escape.txt", "x"));
+            Assert.Empty(Directory.GetFiles(outside));
+        }
+        finally
+        {
+            // Delete the junction itself first (recursive delete through it fails).
+            if (Directory.Exists(link)) Directory.Delete(link);
+            Cleanup(root);
+            if (Directory.Exists(outside)) Directory.Delete(outside, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task EntryPath_UsesForwardSlash()
+    {
+        var (files, root) = Create();
+        try
+        {
+            await files.MkdirAsync("assets");
+            await files.WriteAsync("assets/img.png", "x");
+
+            var (_, entries) = await files.ListAsync("assets");
+            Assert.Equal("assets/img.png", entries[0].Path);
+        }
+        finally { Cleanup(root); }
+    }
 }

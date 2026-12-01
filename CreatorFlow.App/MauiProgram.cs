@@ -21,10 +21,17 @@ namespace CreatorFlow.App
             builder.Services.AddMauiBlazorWebView();
 
             // Workspace (M0): project store + app settings (file-based, local-first).
-            builder.Services.AddSingleton(new ProjectStore(WorkspacePaths.GetDefaultRoot()));
-            builder.Services.AddSingleton(AppSettings.Load(Path.Combine(
-                Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
-                "CreatorFlow", "settings.json")));
+            // Dev uses <repo>/data (never touches real user data); packaged uses %AppData%.
+            var repoRoot = WorkspacePaths.FindRepositoryRoot(AppContext.BaseDirectory);
+            var workspaceRoot = repoRoot is not null
+                ? WorkspacePaths.GetDevRoot(repoRoot)
+                : WorkspacePaths.GetDefaultRoot();
+            var settingsPath = repoRoot is not null
+                ? Path.Combine(repoRoot, "data", "settings.json")
+                : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "CreatorFlow", "settings.json");
+
+            builder.Services.AddSingleton(new ProjectStore(workspaceRoot));
+            builder.Services.AddSingleton(AppSettings.LoadOrDefault(settingsPath));
 
 #if DEBUG
     		builder.Services.AddBlazorWebViewDeveloperTools();

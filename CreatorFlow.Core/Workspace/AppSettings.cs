@@ -19,8 +19,19 @@ public sealed class AppSettings
     /// <summary>UI language code (e.g. <c>vi</c>, <c>en</c>).</summary>
     public string Language { get; set; } = "vi";
 
-    /// <summary>Absolute path of the settings file this instance is bound to.</summary>
+    /// <summary>Absolute path of the settings file this instance is bound to. Not serialized.</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
     public string SettingsPath { get; private set; } = "";
+
+    /// <summary>
+    /// Set when <see cref="LoadOrDefault"/> had to fall back to defaults because
+    /// the settings file was unreadable. Null when loading succeeded or the file
+    /// did not exist. Not serialized.
+    /// </summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public string? LoadError { get; private set; }
+
+    private readonly object _sync = new();
 
     /// <summary>Creates a default settings instance (also used by the JSON serializer).</summary>
     public AppSettings() { }
@@ -51,14 +62,38 @@ public sealed class AppSettings
         return values;
     }
 
-    /// <summary>Rewrites the whole settings file atomically.</summary>
+    /// <summary>
+    /// Like <see cref="Load"/>, but never throws for a broken settings file:
+    /// returns defaults and sets <see cref="LoadError"/> so the app can surface
+    /// the problem instead of crashing at startup. The broken file is kept
+    /// untouched for user recovery.
+    /// </summary>
+    public static AppSettings LoadOrDefault(string settingsPath)
+    {
+        try
+        {
+            return Load(settingsPath);
+        }
+        catch (System.Text.Json.JsonException ex)
+        {
+            return new AppSettings(settingsPath)
+            {
+                LoadError = $"settings.json is invalid and was left unchanged: {ex.Message}",
+            };
+        }
+    }
+
+    /// <summary>Rewrites the whole settings file atomically (thread-safe snapshot).</summary>
     public void Save()
     {
-        var directory = Path.GetDirectoryName(SettingsPath)
-            ?? throw new InvalidOperationException("Settings path must include a directory.");
-        Directory.CreateDirectory(directory);
+        lock (_sync)
+        {
+            var directory = Path.GetDirectoryName(SettingsPath)
+                ?? throw new InvalidOperationException("Settings path must include a directory.");
+            Directory.CreateDirectory(directory);
 
-        var files = new WorkspaceFiles(directory);
-        files.WriteJsonAsync(Path.GetFileName(SettingsPath), this).GetAwaiter().GetResult();
+            var files = new WorkspaceFiles(directory);
+            files.WriteJsonAsync(Path.GetFileName(SettingsPath), this).GetAwaiter().GetResult();
+        }
     }
 }
