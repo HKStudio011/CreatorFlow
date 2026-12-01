@@ -1,0 +1,93 @@
+@page "/workspace/{Name}"
+@using CreatorFlow.Core.Workspace
+@inject WorkspaceService Workspace
+
+<h1 class="text-2xl font-bold">📁 @Name</h1>
+<p class="mt-1 text-sm text-gray-500"><a class="text-blue-600 hover:underline" href="/workspace">← Workspace</a></p>
+
+<div class="mt-4 flex flex-wrap items-end gap-2">
+    <input class="rounded border px-3 py-2" placeholder="tên file/thư mục mới" @bind="_newEntryName" @bind:event="oninput" />
+    <button class="rounded bg-blue-600 px-3 py-2 text-white hover:bg-blue-700" @onclick="() => CreateEntry(false)">+ File</button>
+    <button class="rounded bg-gray-600 px-3 py-2 text-white hover:bg-gray-700" @onclick="() => CreateEntry(true)">+ Thư mục</button>
+</div>
+@if (_error is not null)
+{
+    <p class="mt-2 text-sm text-red-600">@_error</p>
+}
+
+<div class="mt-4 grid gap-4 lg:grid-cols-2">
+    <div class="rounded border p-2">
+        <h2 class="px-2 py-1 text-sm font-semibold text-gray-600">Files</h2>
+        @if (_files is null)
+        {
+            <p class="p-2 text-sm text-gray-500">Đang mở project…</p>
+        }
+        else
+        {
+            <FileTreeNode Files="_files" Path="" Depth="0" OnSelectFile="ViewFile" OnChanged="Refresh" />
+        }
+    </div>
+
+    <div class="rounded border p-3">
+        <h2 class="text-sm font-semibold text-gray-600">@(_viewingPath ?? "Xem file")</h2>
+        @if (_viewingText is not null)
+        {
+            <pre class="mt-2 max-h-96 overflow-auto whitespace-pre-wrap text-sm">@_viewingText</pre>
+        }
+        else
+        {
+            <p class="mt-2 text-sm text-gray-500">Chọn một file text để xem nội dung.</p>
+        }
+    </div>
+</div>
+
+@code {
+    [Parameter] public string Name { get; set; } = "";
+
+    private IWorkspaceFiles? _files;
+    private string _newEntryName = "";
+    private string? _error;
+    private string? _viewingPath;
+    private string? _viewingText;
+
+    protected override void OnParametersSet()
+    {
+        _files = Workspace.OpenProject(Name);
+    }
+
+    private void Refresh() => StateHasChanged();
+
+    private async Task CreateEntry(bool directory)
+    {
+        if (_files is null || string.IsNullOrWhiteSpace(_newEntryName)) return;
+        _error = null;
+        try
+        {
+            if (directory)
+                await _files.Mkdir(_newEntryName);
+            else
+                await _files.WriteText(_newEntryName, "", exclusive: true);
+            _newEntryName = "";
+        }
+        catch (Exception ex)
+        {
+            _error = ex.Message;
+        }
+    }
+
+    private async Task ViewFile(string path)
+    {
+        if (_files is null) return;
+        _error = null;
+        _viewingPath = path;
+        try
+        {
+            _viewingText = await _files.ReadText(path);
+        }
+        catch (Exception ex)
+        {
+            _viewingText = null;
+            _error = ex.Message;
+        }
+    }
+}

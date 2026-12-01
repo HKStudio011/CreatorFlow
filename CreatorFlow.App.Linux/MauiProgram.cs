@@ -1,4 +1,5 @@
 using CreatorFlow.Core.Platform;
+using CreatorFlow.Core.Workspace;
 using Microsoft.Maui.Hosting;
 using Microsoft.Maui.Platforms.Linux.Gtk4.BlazorWebView;
 using Microsoft.Maui.Platforms.Linux.Gtk4.Hosting;
@@ -26,6 +27,12 @@ public static class MauiProgram
         // Linux BlazorWebView registration (WebKitGTK) — template-authoritative.
         // No AddBlazorWebViewDeveloperTools: that package has no pure net10.0 asset.
         builder.Services.AddLinuxGtk4BlazorWebView();
+
+        var appRoot = WorkspacePaths.FindAppRoot(AppContext.BaseDirectory);
+        builder.Services.AddSingleton(new WorkspaceService(WorkspacePaths.ResolveWorkspacesRoot(appRoot)));
+        var settings = new SettingsService(WorkspacePaths.ResolveSettingsPath(appRoot));
+        settings.Load().GetAwaiter().GetResult();
+        builder.Services.AddSingleton(settings);
 
         return builder.Build();
     }

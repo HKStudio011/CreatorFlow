@@ -1,4 +1,5 @@
 ﻿using CreatorFlow.Core.Platform;
+using CreatorFlow.Core.Workspace;
 using Microsoft.Extensions.Logging;
 
 namespace CreatorFlow.App
@@ -18,6 +19,12 @@ namespace CreatorFlow.App
                 });
 
             builder.Services.AddMauiBlazorWebView();
+
+            var appRoot = WorkspacePaths.FindAppRoot(AppContext.BaseDirectory);
+            builder.Services.AddSingleton(new WorkspaceService(WorkspacePaths.ResolveWorkspacesRoot(appRoot)));
+            var settings = new SettingsService(WorkspacePaths.ResolveSettingsPath(appRoot));
+            settings.Load().GetAwaiter().GetResult();
+            builder.Services.AddSingleton(settings);
 
 #if DEBUG
     		builder.Services.AddBlazorWebViewDeveloperTools();

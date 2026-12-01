@@ -38,4 +38,21 @@ public static class WorkspacePaths
             Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
             "CreatorFlow", "settings.json");
     }
+
+    /// <summary>
+    /// Walks up from <paramref name="startDirectory"/> looking for the solution file
+    /// (CreatorFlow.slnx). Returns null in packaged installs (no solution around),
+    /// which makes <see cref="ResolveWorkspacesRoot"/> fall back to %AppData%.
+    /// </summary>
+    public static string? FindAppRoot(string startDirectory)
+    {
+        var dir = new DirectoryInfo(startDirectory);
+        while (dir is not null)
+        {
+            if (File.Exists(Path.Combine(dir.FullName, "CreatorFlow.slnx")))
+                return dir.FullName;
+            dir = dir.Parent;
+        }
+        return null;
+    }
 }
