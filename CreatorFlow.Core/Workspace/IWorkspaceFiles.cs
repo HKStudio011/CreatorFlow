@@ -1,45 +1,49 @@
 namespace CreatorFlow.Core.Workspace;
 
 /// <summary>
-/// File service scoped to ONE project directory. Every path parameter is relative
-/// to that project root; absolute paths, ".." segments and any path that would
-/// escape the root are rejected (contract C3).
-/// All writes are ATOMIC (tmp file + rename on the same volume); exclusive creates
-/// use OS-level CreateNew (contract C2). Modules must not do their own file IO
-/// inside a workspace (contract C1).
+/// File operations scoped to one workspace (project) directory. All paths are
+/// workspace-relative; implementations must guard against escaping the root
+/// and must never leave partially-written files behind.
 /// </summary>
 public interface IWorkspaceFiles
 {
-    /// <summary>Absolute path of the project root this service is scoped to.</summary>
-    string Root { get; }
+    /// <summary>Absolute path of the workspace root this instance is bound to.</summary>
+    string RootDirectory { get; }
 
-    /// <summary>Lists one level of a directory ("" = project root).</summary>
-    Task<IReadOnlyList<WorkspaceEntry>> List(string path = "", CancellationToken ct = default);
+    /// <summary>
+    /// Lists one level of a directory. Returns the normalized directory and its
+    /// entries. An empty <paramref name="path"/> lists the workspace root.
+    /// </summary>
+    Task<(string Directory, IReadOnlyList<WorkspaceEntry> Entries)> ListAsync(
+        string path = "", CancellationToken ct = default);
 
-    /// <summary>Reads a file as bytes.</summary>
-    Task<byte[]> Read(string path, CancellationToken ct = default);
+    /// <summary>Reads a text file as UTF-8.</summary>
+    Task<string> ReadTextAsync(string path, CancellationToken ct = default);
 
-    /// <summary>Reads a file as UTF-8 text.</summary>
-    Task<string> ReadText(string path, CancellationToken ct = default);
+    /// <summary>Reads and deserializes a JSON file. Throws on invalid JSON.</summary>
+    Task<T> ReadJsonAsync<T>(string path, CancellationToken ct = default);
 
-    /// <summary>Reads and parses a JSON file (no schema validation).</summary>
-    Task<T?> ReadJson<T>(string path, CancellationToken ct = default);
+    /// <summary>
+    /// Writes a whole file atomically (temp file + rename). When
+    /// <paramref name="exclusive"/> is true, fails if the file already exists.
+    /// </summary>
+    Task WriteAsync(string path, string content, bool exclusive = false, CancellationToken ct = default);
 
-    /// <summary>Atomically writes bytes. exclusive=true fails if the file exists.</summary>
-    Task Write(string path, byte[] content, bool exclusive = false, CancellationToken ct = default);
+    /// <summary>Serializes <paramref name="data"/> to JSON and writes it atomically.</summary>
+    Task WriteJsonAsync<T>(string path, T data, bool exclusive = false, CancellationToken ct = default);
 
-    /// <summary>Atomically writes UTF-8 text. exclusive=true fails if the file exists.</summary>
-    Task WriteText(string path, string content, bool exclusive = false, CancellationToken ct = default);
+    /// <summary>
+    /// Renames or moves an entry inside the workspace. Never overwrites an
+    /// existing target.
+    /// </summary>
+    Task RenameAsync(string path, string target, CancellationToken ct = default);
 
-    /// <summary>Atomically writes indented JSON. exclusive=true fails if the file exists.</summary>
-    Task WriteJson<T>(string path, T data, bool exclusive = false, CancellationToken ct = default);
+    /// <summary>
+    /// Deletes a file or an empty directory. Recursive deletion of a non-empty
+    /// directory requires <paramref name="recursive"/> = true.
+    /// </summary>
+    Task RemoveAsync(string path, bool recursive = false, CancellationToken ct = default);
 
-    /// <summary>Renames/moves a file or directory inside the workspace. Fails if target exists.</summary>
-    Task Rename(string path, string target, CancellationToken ct = default);
-
-    /// <summary>Deletes a file or empty directory; recursive=true deletes a directory tree.</summary>
-    Task Remove(string path, bool recursive = false, CancellationToken ct = default);
-
-    /// <summary>Creates a directory (its parent must already exist).</summary>
-    Task Mkdir(string path, CancellationToken ct = default);
+    /// <summary>Creates a directory. The parent directory must already exist.</summary>
+    Task MkdirAsync(string path, CancellationToken ct = default);
 }

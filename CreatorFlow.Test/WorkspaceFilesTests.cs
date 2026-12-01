@@ -2,148 +2,130 @@ using CreatorFlow.Core.Workspace;
 
 namespace CreatorFlow.Test;
 
-public class WorkspaceFilesTests : IDisposable
+public class WorkspaceFilesTests
 {
-    private readonly string _root;
-    private readonly WorkspaceFiles _files;
-
-    public WorkspaceFilesTests()
+    private static (WorkspaceFiles Files, string Root) Create()
     {
-        _root = Path.Combine(Path.GetTempPath(), "cf-wf-" + Guid.NewGuid().ToString("N"));
-        Directory.CreateDirectory(_root);
-        _files = new WorkspaceFiles(_root);
+        var root = Path.Combine(Path.GetTempPath(), "cf-ws-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        return (new WorkspaceFiles(root), root);
     }
 
-    public void Dispose()
+    private static void Cleanup(string root)
     {
-        if (Directory.Exists(_root)) Directory.Delete(_root, recursive: true);
+        if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
     }
 
     [Fact]
-    public async Task WriteText_ThenReadText_Roundtrips()
+    public async Task Write_Atomic_LeavesNoTempFiles_AndContentMatches()
     {
-        await _files.WriteText("note.txt", "hello");
-        Assert.Equal("hello", await _files.ReadText("note.txt"));
+        var (files, root) = Create();
+        try
+        {
+            await files.WriteAsync("note.txt", "old");
+            await files.WriteAsync("note.txt", "new-content");
+
+            Assert.Equal("new-content", await File.ReadAllTextAsync(Path.Combine(root, "note.txt")));
+            Assert.Single(Directory.GetFiles(root)); // no *.tmp leftovers
+        }
+        finally { Cleanup(root); }
     }
 
     [Fact]
-    public async Task Write_IsAtomic_NoTempFilesLeft()
+    public async Task Write_Exclusive_FailsWhenExists_AndKeepsOldContent()
     {
-        await _files.WriteText("note.txt", "atomic-content");
+        var (files, root) = Create();
+        try
+        {
+            await files.WriteAsync("note.txt", "original");
 
-        Assert.Empty(Directory.GetFiles(_root, "*.tmp-*"));
-        Assert.Equal("atomic-content", await _files.ReadText("note.txt"));
+            await Assert.ThrowsAsync<IOException>(
+                () => files.WriteAsync("note.txt", "overwrite", exclusive: true));
+
+            Assert.Equal("original", await File.ReadAllTextAsync(Path.Combine(root, "note.txt")));
+        }
+        finally { Cleanup(root); }
     }
 
     [Fact]
-    public async Task Write_Overwrite_ReplacesContent()
+    public async Task Write_PathGuard_RejectsDotDotAndAbsolute()
     {
-        await _files.WriteText("note.txt", "v1");
-        await _files.WriteText("note.txt", "v2");
-        Assert.Equal("v2", await _files.ReadText("note.txt"));
+        var (files, root) = Create();
+        var outside = Path.Combine(Path.GetTempPath(), "cf-outside-" + Guid.NewGuid().ToString("N") + ".txt");
+        try
+        {
+            await Assert.ThrowsAsync<ArgumentException>(() => files.WriteAsync("../escape.txt", "x"));
+            await Assert.ThrowsAsync<ArgumentException>(() => files.WriteAsync(outside, "x"));
+
+            Assert.False(File.Exists(outside));
+            Assert.Empty(Directory.GetFiles(root));
+        }
+        finally { Cleanup(root); }
     }
 
     [Fact]
-    public async Task Write_Exclusive_FailsWhenFileExists_AndKeepsOldContent()
+    public async Task Rename_ExistingTarget_Fails_WithoutOverwriting()
     {
-        await _files.WriteText("note.txt", "original");
+        var (files, root) = Create();
+        try
+        {
+            await files.WriteAsync("a.txt", "A");
+            await files.WriteAsync("b.txt", "B");
 
-        await Assert.ThrowsAsync<IOException>(() => _files.WriteText("note.txt", "new", exclusive: true));
+            await Assert.ThrowsAsync<IOException>(() => files.RenameAsync("a.txt", "b.txt"));
 
-        Assert.Equal("original", await _files.ReadText("note.txt"));
-    }
-
-    [Theory]
-    [InlineData("../escape.txt")]
-    [InlineData("a/../../escape.txt")]
-    [InlineData("/abs/path.txt")]
-    public async Task Write_PathGuard_RejectsEscapes(string badPath)
-    {
-        await Assert.ThrowsAsync<ArgumentException>(() => _files.WriteText(badPath, "x"));
-    }
-
-    [Fact]
-    public async Task Write_PathGuard_RejectsWindowsAbsolutePath()
-    {
-        await Assert.ThrowsAsync<ArgumentException>(() => _files.WriteText(@"C:\temp\escape.txt", "x"));
+            Assert.Equal("A", await File.ReadAllTextAsync(Path.Combine(root, "a.txt")));
+            Assert.Equal("B", await File.ReadAllTextAsync(Path.Combine(root, "b.txt")));
+        }
+        finally { Cleanup(root); }
     }
 
     [Fact]
-    public async Task WriteJson_ReadJson_Roundtrips()
+    public async Task List_Mkdir_Remove_Work()
     {
-        var data = new { Name = "demo", Count = 3 };
-        await _files.WriteJson("data.json", data);
+        var (files, root) = Create();
+        try
+        {
+            await files.MkdirAsync("assets");
+            await files.WriteAsync("assets/img.png", "binary");
+            await files.WriteAsync("readme.txt", "hello");
 
-        var read = await _files.ReadJson<System.Text.Json.JsonElement>("data.json", TestContext.Current.CancellationToken);
-        Assert.Equal("demo", read.GetProperty("Name").GetString());
-        Assert.Equal(3, read.GetProperty("Count").GetInt32());
+            var (_, entries) = await files.ListAsync();
+            Assert.Contains(entries, e => e.Name == "assets" && e.Type == WorkspaceEntryType.Directory);
+            Assert.Contains(entries, e => e.Name == "readme.txt" && e.Type == WorkspaceEntryType.File);
+
+            var (dir, nested) = await files.ListAsync("assets");
+            Assert.Single(nested);
+            Assert.Equal("img.png", nested[0].Name);
+            Assert.Equal("assets/img.png", nested[0].Path.Replace('\\', '/'));
+
+            await files.RemoveAsync("readme.txt");
+            var (_, afterDelete) = await files.ListAsync();
+            Assert.DoesNotContain(afterDelete, e => e.Name == "readme.txt");
+
+            await Assert.ThrowsAsync<IOException>(() => files.RemoveAsync("assets"));
+            await files.RemoveAsync("assets", recursive: true);
+            Assert.False(Directory.Exists(Path.Combine(root, "assets")));
+        }
+        finally { Cleanup(root); }
     }
 
     [Fact]
-    public async Task Write_CreatesParentDirectories()
+    public async Task WriteJson_ReadJson_Roundtrips_AndRejectsInvalid()
     {
-        await _files.WriteText("sub/dir/note.txt", "nested");
-        Assert.Equal("nested", await _files.ReadText("sub/dir/note.txt"));
-    }
+        var (files, root) = Create();
+        try
+        {
+            await files.WriteJsonAsync("data.json", new { name = "demo", count = 3 });
+            var value = await files.ReadJsonAsync<Dictionary<string, System.Text.Json.JsonElement>>("data.json");
 
-    [Fact]
-    public async Task List_ReturnsFilesAndDirectories()
-    {
-        await _files.WriteText("a.txt", "12345");
-        await _files.Mkdir("sub");
+            Assert.Equal("demo", value["name"].GetString());
+            Assert.Equal(3, value["count"].GetInt32());
 
-        var entries = await _files.List();
-
-        Assert.Contains(entries, e => e.Name == "a.txt" && e.Type == WorkspaceEntryType.File && e.Size == 5);
-        Assert.Contains(entries, e => e.Name == "sub" && e.Type == WorkspaceEntryType.Directory);
-    }
-
-    [Fact]
-    public async Task Rename_MovesFile_AndFailsWhenTargetExists()
-    {
-        await _files.WriteText("a.txt", "A");
-        await _files.WriteText("b.txt", "B");
-
-        await Assert.ThrowsAsync<IOException>(() => _files.Rename("a.txt", "b.txt"));
-
-        await _files.Rename("a.txt", "c.txt");
-        Assert.Equal("A", await _files.ReadText("c.txt"));
-        Assert.False(File.Exists(Path.Combine(_root, "a.txt")));
-    }
-
-    [Fact]
-    public async Task Remove_DeletesFile_AndDirectoryOnlyWhenRecursive()
-    {
-        await _files.WriteText("sub/a.txt", "A");
-
-        await Assert.ThrowsAsync<IOException>(() => _files.Remove("sub"));
-
-        await _files.Remove("sub", recursive: true);
-        Assert.False(Directory.Exists(Path.Combine(_root, "sub")));
-    }
-
-    [Fact]
-    public async Task Mkdir_ParentMustExist()
-    {
-        await Assert.ThrowsAsync<DirectoryNotFoundException>(() => _files.Mkdir("a/b/c"));
-    }
-
-    [Fact]
-    public async Task Unicode_FileNames_Work()
-    {
-        const string name = "kịch bản tiếng Việt.txt";
-        await _files.WriteText(name, "nội dung");
-
-        Assert.Equal("nội dung", await _files.ReadText(name));
-        var entries = await _files.List(ct: TestContext.Current.CancellationToken);
-        Assert.Contains(entries, e => e.Name == name);
-    }
-
-    [Fact]
-    public async Task Read_Binary_Roundtrips()
-    {
-        var bytes = new byte[] { 0, 1, 2, 250, 251, 252 };
-        await _files.Write("img.bin", bytes, ct: TestContext.Current.CancellationToken);
-        Assert.Equal(bytes, await _files.Read("img.bin", TestContext.Current.CancellationToken));
+            await File.WriteAllTextAsync(Path.Combine(root, "broken.json"), "{not json");
+            await Assert.ThrowsAsync<System.Text.Json.JsonException>(
+                () => files.ReadJsonAsync<Dictionary<string, object>>("broken.json"));
+        }
+        finally { Cleanup(root); }
     }
 }

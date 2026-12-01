@@ -1,58 +1,60 @@
 namespace CreatorFlow.Core.Workspace;
 
-/// <summary>Resolves where workspaces and app-level settings live (research R3).</summary>
+/// <summary>
+/// Resolves the workspace root and guards relative paths so no operation can
+/// escape the workspace directory.
+/// </summary>
 public static class WorkspacePaths
 {
-    /// <summary>Environment variable that overrides the workspaces root (tests, custom setups).</summary>
-    public const string WorkspacesOverrideVariable = "CREATORFLOW_WORKSPACES";
+    /// <summary>
+    /// Root used by the packaged app: <c>%AppData%/CreatorFlow/workspaces</c>.
+    /// </summary>
+    public static string GetDefaultRoot() =>
+        Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
+            "CreatorFlow",
+            "workspaces");
 
     /// <summary>
-    /// Workspaces root: env override → dev `data/workspaces` under the app root →
-    /// packaged `%AppData%/CreatorFlow/workspaces`.
+    /// Root used during development: <c>&lt;repo&gt;/data/workspaces</c>.
     /// </summary>
-    public static string ResolveWorkspacesRoot(string? appRoot = null)
+    public static string GetDevRoot(string repositoryRoot)
     {
-        var overridePath = Environment.GetEnvironmentVariable(WorkspacesOverrideVariable);
-        if (!string.IsNullOrWhiteSpace(overridePath))
-            return Path.GetFullPath(overridePath);
-
-        if (appRoot is not null)
-            return Path.Combine(appRoot, "data", "workspaces");
-
-        return Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
-            "CreatorFlow", "workspaces");
-    }
-
-    /// <summary>App-level settings file (outside any single project, research R4).</summary>
-    public static string ResolveSettingsPath(string? appRoot = null)
-    {
-        var overridePath = Environment.GetEnvironmentVariable(WorkspacesOverrideVariable);
-        if (!string.IsNullOrWhiteSpace(overridePath))
-            return Path.Combine(Path.GetFullPath(overridePath), "settings.json");
-
-        if (appRoot is not null)
-            return Path.Combine(appRoot, "data", "settings.json");
-
-        return Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
-            "CreatorFlow", "settings.json");
+        ArgumentException.ThrowIfNullOrWhiteSpace(repositoryRoot);
+        return Path.Combine(repositoryRoot, "data", "workspaces");
     }
 
     /// <summary>
-    /// Walks up from <paramref name="startDirectory"/> looking for the solution file
-    /// (CreatorFlow.slnx). Returns null in packaged installs (no solution around),
-    /// which makes <see cref="ResolveWorkspacesRoot"/> fall back to %AppData%.
+    /// Resolves a workspace-relative path to an absolute path, rejecting rooted
+    /// paths and anything that would escape <paramref name="root"/>.
+    /// Empty string resolves to <paramref name="root"/> itself.
     /// </summary>
-    public static string? FindAppRoot(string startDirectory)
+    /// <exception cref="ArgumentException">
+    /// Thrown when <paramref name="relativePath"/> is rooted or escapes the root.
+    /// </exception>
+    public static string ResolveWithin(string root, string relativePath)
     {
-        var dir = new DirectoryInfo(startDirectory);
-        while (dir is not null)
-        {
-            if (File.Exists(Path.Combine(dir.FullName, "CreatorFlow.slnx")))
-                return dir.FullName;
-            dir = dir.Parent;
-        }
-        return null;
+        ArgumentException.ThrowIfNullOrWhiteSpace(root);
+
+        if (Path.IsPathRooted(relativePath))
+            throw new ArgumentException(
+                $"Workspace paths must be relative, got '{relativePath}'.",
+                nameof(relativePath));
+
+        var rootFull = Path.GetFullPath(root);
+        var full = Path.GetFullPath(Path.Combine(rootFull, relativePath));
+        var comparison = OperatingSystem.IsWindows()
+            ? StringComparison.OrdinalIgnoreCase
+            : StringComparison.Ordinal;
+
+        if (full.Equals(rootFull, comparison))
+            return full;
+
+        if (!full.StartsWith(rootFull + Path.DirectorySeparatorChar, comparison))
+            throw new ArgumentException(
+                $"Path '{relativePath}' escapes the workspace root.",
+                nameof(relativePath));
+
+        return full;
     }
 }
