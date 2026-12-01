@@ -1,4 +1,5 @@
 ﻿using CreatorFlow.Core.Platform;
+using CreatorFlow.Core.Workspace;
 using Microsoft.Extensions.Logging;
 
 namespace CreatorFlow.App
@@ -18,6 +19,12 @@ namespace CreatorFlow.App
                 });
 
             builder.Services.AddMauiBlazorWebView();
+
+            // Workspace (M0): project store + app settings (file-based, local-first).
+            builder.Services.AddSingleton(new ProjectStore(WorkspacePaths.GetDefaultRoot()));
+            builder.Services.AddSingleton(AppSettings.Load(Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
+                "CreatorFlow", "settings.json")));
 
 #if DEBUG
     		builder.Services.AddBlazorWebViewDeveloperTools();
