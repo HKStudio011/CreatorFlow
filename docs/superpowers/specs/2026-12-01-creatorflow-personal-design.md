@@ -30,12 +30,13 @@ ComfyUI chạy local `http://127.0.0.1:8188`, REST + WebSocket (docs Comfy-Org):
 - `POST /api/prompt` — submit **workflow JSON dạng API** (`{ "<nodeId>": { "class_type": ..., "inputs": {...} } }`) → trả `prompt_id` + vị trí queue; có `client_id` để nhận progress riêng.
 - `GET /api/prompt` — trạng thái queue; `/history` — kết quả theo `prompt_id`; `/view` — tải file output (ảnh/video); `/upload` — upload ảnh input.
 - **`GET /ws?clientId=…`** — WebSocket progress: `status`, `execution_start`, `executing`, `progress` (step N/M), `executed`, `execution_success`, `execution_error`.
-- Lưu ý: bare path `/prompt` và `/api/prompt` đều tồn tại (canonical = `/api/...`); raw API **không cam kết tương thích giữa các release** → provider phải có lớp adapter riêng.
+- Lưu ý: local ComfyUI dùng **bare path** `/prompt`, `/history`, `/view`, `/upload/image`, `/ws` (docs local Server Routes); các route `/api/...` thuộc tài liệu Cloud/API khác — adapter phải bắt đầu từ local API thực tế, không hard-code giả định `/api`.
+- Raw API **không cam kết tương thích giữa các release** → provider phải có lớp adapter riêng.
 - Workflow template (text→image, image→image, text→video Wan/LTXV…) là **JSON lấy từ ComfyUI "Export API"**, lưu trong workspace/assets; app điền tham số vào node inputs.
 
 ### Unsloth cho diffusion?
 
-Unsloth Studio cũng chạy được diffusion image/video local, nhưng **tài liệu API cho diffusion chưa rõ** (phần được document mạnh là chat/LLM). Quyết định: **ComfyUI = primary cho ảnh/video**; Unsloth diffusion = research ở phase sau (không chặn).
+Unsloth Studio đã có tài liệu diffusion API (`/v1/images/generations`, `/v1/videos`) — có thể làm provider phụ ở phase sau. Quyết định vẫn: **ComfyUI = primary cho ảnh/video** (workflow tùy biến mạnh, docs local rõ).
 
 ### MCP
 
@@ -46,8 +47,8 @@ User cho phép "API hoặc MCP". Thiết kế: **REST trước** (đơn giản, 
 ## 3. Goals / Non-goals / Anti-goals
 
 **Goals**
-1. App Windows chạy được **toàn bộ workflow cá nhân**: workspace → canvas → agent → media → export.
-2. Local-first: dữ liệu file trong `data/workspaces/<project>`; model local; offline được (trừ lúc cần model cloud nếu user tự thêm).
+1. App Windows chạy được **toàn bộ workflow cá nhân**: workspace → canvas → agent → media → **timeline → export MP4**.
+2. Local-first: dữ liệu file trong `data/workspaces/<project>`; model local; offline được (ngoại trừ tool online tùy chọn như webSearch/webFetch và model cloud nếu user tự thêm).
 3. Kiến trúc đủ để mở rộng tới D (3D previs) và C/G nâng cao mà **không phải viết lại**.
 4. Mỗi phase có evidence chạy thật (theo AGENTS.md — không đánh dấu xong khi chưa kiểm chứng).
 
@@ -55,6 +56,10 @@ User cho phép "API hoặc MCP". Thiết kế: **REST trước** (đơn giản, 
 - Multi-tenant/SaaS, tài khoản, OSS/cloud DB.
 - Mobile, device interconnect, plugin **market online**.
 - Port nguyên code TypeScript của Toonflow (chỉ học **pattern**).
+- Timeline nâng cao: transition phức tạp, subtitle editor, multi-track audio mixing chuyên sâu (v1 = ghép shot theo thứ tự + 1 audio track cơ bản).
+- Chạy automation khi app đã đóng (Windows service/scheduled task) — v1 automation chỉ trong app.
+- Plugin có UI Razor riêng — v1 plugin chỉ logic + schema (renderer built-in).
+- Quản lý cài đặt/runtime/model của ComfyUI — v1 chỉ kết nối ComfyUI user đã cài.
 
 **Anti-goals**
 - "Rebuild một lần xong hết A–H" — không khả thi; phải theo lộ trình.
@@ -120,7 +125,14 @@ Một `Core` duy nhất chia theo **feature folder** (tránh project sprawl); t�
 - Task = file `mediaTasks/<id>.json` (pending/running/done/error + output paths) để app khôi phục khi mở lại.
 - FFmpeg (nếu cần ghép/tách audio/export) — process wrapper, binary do user cài (hiển thị hướng dẫn nếu thiếu).
 
-### 5.6 3D previs (D — phase sau)
+### 5.6 Timeline & export MP4 (đã chốt với user — v1 bắt buộc)
+
+- **`TimelineDocument`** (Core): `tracks[]` (1 video track + 1 audio track) với `clips[]` = `{ assetPath, start, duration, order }`; shot từ canvas/generation kéo vào timeline.
+- Preview: play tuần tự các clip theo `order` (player cơ bản, không cần scrubbing chính xác frame ở v1).
+- **Export MP4**: FFmpeg concat theo thứ tự + mux audio track nếu có (re-encode khi codec lệch nhau); task export có progress, file ra `exports/<timestamp>.mp4`.
+- Acceptance: từ ≥2 shot (ảnh→video clip hoặc video có sẵn) xuất được **1 file MP4 đúng thứ tự**, có/không audio; mở lại project vẫn thấy timeline.
+
+### 5.7 3D previs (D — phase sau)
 
 - **Three.js qua JS interop** (giống Toonflow) load theo scene JSON; scene/shot/blocking model trong `Core/Previs`.
 - Phạm vi tối thiểu khả dụng: dựng scene từ mô tả, đặt camera theo shot, play blocking theo thoại, export ảnh storyboard. Không nhắm 64 bộ cảnh/80k assets của Toonflow — dùng asset do user cung cấp + vài bộ mẫu.
@@ -144,9 +156,10 @@ Một `Core` duy nhất chia theo **feature folder** (tránh project sprawl); t�
 | **M1 — Canvas cơ bản** | B: node text/image/video/audio, edges, zoom/pan/link, asset library | Kéo-thả node, nối dây, preview asset, lưu/mở canvas.json |
 | **M2 — Agent cơ bản** | C: chat session trên canvas, LLM local, tools (canvas/workspace/webFetch/webSearch/memory) | Chat với model local (Unsloth/LM Studio), agent tạo/sửa được node trên canvas |
 | **M3 — Media generation** | E: ComfyUI provider + imageGeneration/videoGeneration nodes + task tracking | Sinh ảnh từ text bằng ComfyUI local, xem progress, lưu vào assets; video nếu model có sẵn |
-| **M4 — Agent nâng cao** | C: sub-agent, storyboard flow, automations, skills, MCP | Agent tự chia shot từ kịch bản; automation chạy theo lịch |
-| **M5 — Plugins + Previs** | G: plugin loader local + ext built-in; D: 3D previs tối thiểu | Cài plugin từ folder; dựng scene 3D đơn giản + play blocking |
-| **M6 — Đóng gói & polish** | H: single-instance, protocol, auto-update, i18n, Linux parity | Bản cài Windows tự update, mở project từ protocol |
+| **M4 — Timeline & export** | Timeline model, preview, ghép shot + audio → MP4 | Từ ≥2 shot xuất được 1 MP4 đúng thứ tự, mở lại project thấy timeline |
+| **M5 — Agent nâng cao** | C: sub-agent, storyboard flow, automations (chỉ trong app), skills, MCP | Agent tự chia shot từ kịch bản; automation chạy theo lịch khi app đang mở |
+| **M6 — Plugins + Previs** | G: plugin loader local (logic+schema) + ext built-in; D: 3D previs tối thiểu | Cài plugin từ folder; dựng scene 3D đơn giản + play blocking |
+| **M7 — Đóng gói & polish** | H: single-instance, protocol, auto-update, i18n; Linux best-effort | Bản cài Windows tự update, mở project từ protocol |
 
 Mỗi phase: Spec Kit spec/plan/tasks riêng → Superpowers triển khai → evidence → convergence (đúng workflow AGENTS.md).
 
@@ -162,7 +175,27 @@ Mỗi phase: Spec Kit spec/plan/tasks riêng → Superpowers triển khai → ev
 | Plugin thực thi code không an toàn | Plugin local do user tự cài; sandbox (nếu có) ở phase nâng cao, cảnh báo rõ |
 | FFmpeg thiếu trên máy user | Detect + hướng dẫn cài; không bundle trong v1 |
 
-## 8. Còn để builder quyết ở từng phase
+## 8. Quyết định sau builder check (2026-12-01)
+
+**User chốt:**
+- **Export phim:** v1 **bắt buộc MP4 timeline** (nhiều shot theo thứ tự + audio cơ bản) → thêm mục 5.6 và phase M4.
+
+**Builder tự quyết (có thể override):**
+- **ComfyUI responsibility:** chỉ kết nối ComfyUI user đã cài/cấu hình; ship 1–2 workflow template known-good + hướng dẫn; **không** làm runtime/model manager.
+- **Automation:** chỉ chạy trong app (không Windows service khi app đóng).
+- **Plugin:** chỉ logic + schema, **không** UI Razor riêng (renderer built-in).
+- **webSearch/webFetch:** tool online **tùy chọn** — acceptance M2 phải pass offline (không cần search provider).
+- **Release:** GitHub Releases + NSIS (AppInstaller feed để sau); không yêu cầu cert trả phí (self-sign tùy chọn).
+- **Linux parity:** Windows chặn release; Linux best-effort kiểm tra định kỳ.
+
+**Sửa theo kiểm chứng của reviewer:**
+- ComfyUI local = bare path (không phải `/api/...`).
+- Unsloth diffusion API đã có tài liệu → có thể làm provider phụ sau.
+- `Z.Blazor.Diagrams` 3.0.5 có target `net10.0` (đủ tính năng M1 trên danh mục — cần spike hiệu năng trong WebView).
+- `Microsoft.Extensions.AI` có `IChatClient` + `AIFunctionFactory` + `FunctionInvokingChatClient` + adapter `Microsoft.Extensions.AI.OpenAI` → **dùng adapter chính thức thay vì tự viết client** khi phù hợp.
+- MCP SDK: `ModelContextProtocol` (+ `.Core`, `.AspNetCore`).
+
+## 9. Còn để builder quyết ở từng phase
 
 - Version cụ thể của từng thư viện (Z.Blazor.Diagrams, MCP SDK, Microsoft.Extensions.AI).
 - UI/UX chi tiết từng màn hình (sẽ dùng frontend-design skill khi cần).
