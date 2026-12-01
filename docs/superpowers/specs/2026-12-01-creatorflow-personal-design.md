@@ -50,7 +50,7 @@ User cho phép "API hoặc MCP". Thiết kế: **REST trước** (đơn giản, 
 1. App Windows chạy được **toàn bộ workflow cá nhân**: workspace → canvas → agent → media → **timeline → export MP4**.
 2. Local-first: dữ liệu file trong `data/workspaces/<project>`; model local; offline được (ngoại trừ tool online tùy chọn như webSearch/webFetch và model cloud nếu user tự thêm).
 3. Kiến trúc đủ để mở rộng tới D (3D previs) và C/G nâng cao mà **không phải viết lại**.
-4. Mỗi phase có evidence chạy thật (theo AGENTS.md — không đánh dấu xong khi chưa kiểm chứng).
+4. Mỗi phase có evidence chạy thật (theo AGENTS.md — không đánh dấu xong khi chưa kiểm chứng). **Chuẩn evidence (user chốt 2026-12-01): KHÔNG chụp screenshot** (tốn thời gian + dễ vướng phần mềm bảo mật). Thay bằng: test suite pass, log build/run, **file artifact kiểm chứng được** (canvas.json, ảnh/MP4 sinh ra, MP4 mở được), và xác nhận trực tiếp của user khi cần kiểm tra trực quan.
 
 **Non-goals (v1)**
 - Multi-tenant/SaaS, tài khoản, OSS/cloud DB.
