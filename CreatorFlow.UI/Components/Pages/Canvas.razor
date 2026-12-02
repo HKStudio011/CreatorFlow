@@ -1,0 +1,42 @@
+@page "/canvas/{ProjectName}"
+@using Blazor.Diagrams
+@using Blazor.Diagrams.Core.Geometry
+@using Blazor.Diagrams.Core.Models
+@using Blazor.Diagrams.Components
+
+<h1 class="text-2xl font-bold">Canvas — @ProjectName</h1>
+
+<div class="mt-4" style="height: 70vh; border: 1px solid #ddd;">
+    <CascadingValue Value="_diagram">
+        <DiagramCanvas />
+    </CascadingValue>
+</div>
+
+@code {
+    /// <summary>Project whose canvas is displayed (route parameter).</summary>
+    [Parameter]
+    public string? ProjectName { get; set; }
+
+    private BlazorDiagram? _diagram;
+
+    /// <summary>Spike: one node + one link to validate Z.Blazor.Diagrams in WebView.</summary>
+    protected override void OnInitialized()
+    {
+        _diagram = new BlazorDiagram();
+
+        var node1 = NewNode(50, 50);
+        var node2 = NewNode(300, 200);
+        _diagram.Nodes.Add(new[] { node1, node2 });
+        _diagram.Links.Add(new LinkModel(node1.GetPort(PortAlignment.Right)!, node2.GetPort(PortAlignment.Left)!));
+    }
+
+    private static NodeModel NewNode(double x, double y)
+    {
+        var node = new NodeModel(new Point(x, y)) { Title = "Node mẫu" };
+        node.AddPort(PortAlignment.Bottom);
+        node.AddPort(PortAlignment.Top);
+        node.AddPort(PortAlignment.Left);
+        node.AddPort(PortAlignment.Right);
+        return node;
+    }
+}

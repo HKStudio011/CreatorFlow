@@ -70,10 +70,13 @@
         <PackageReference Include="Microsoft.Maui.Controls" Version="$(MauiVersion)" />
         <PackageReference Include="Microsoft.AspNetCore.Components.WebView.Maui" Version="$(MauiVersion)" />
         <PackageReference Include="Microsoft.Extensions.Logging.Debug" Version="10.0.0" />
+        <PackageReference Include="Z.Blazor.Diagrams" Version="3.0.5" />
     </ItemGroup>
 
     <ItemGroup>
       <ProjectReference Include="..\CreatorFlow.UI\CreatorFlow.UI.csproj" />
     </ItemGroup>
+
+    <Import Project="..\eng\ZBlazorDiagrams.targets" />
 
 </Project>

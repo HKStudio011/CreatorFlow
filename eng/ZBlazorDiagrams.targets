@@ -1,0 +1,38 @@
+<Project>
+  <!-- Z.Blazor.Diagrams assets: the package's older StaticWebAssetPackageManifest
+       mechanism is not honored by the current SDK, so declare its assets with
+       DefineStaticWebAssets (same pattern as Microsoft.AspNetCore.Components.WebView).
+       Imported by CreatorFlow.UI and both hosts because referenced-project merge
+       does not carry these discovered assets to the app.
+       Path pins package version 3.0.5 — update on upgrade. -->
+  <PropertyGroup>
+    <ResolveStaticWebAssetsInputsDependsOn>
+      $(ResolveStaticWebAssetsInputsDependsOn);
+      _AddBlazorDiagramsAssets;
+    </ResolveStaticWebAssetsInputsDependsOn>
+  </PropertyGroup>
+
+  <Target Name="_AddBlazorDiagramsAssets">
+    <PropertyGroup>
+      <_DiagramAssetsRoot>$(NuGetPackageRoot)z.blazor.diagrams\3.0.5\staticwebassets\</_DiagramAssetsRoot>
+    </PropertyGroup>
+    <ItemGroup>
+      <_DiagramAssetCandidates Include="$(_DiagramAssetsRoot)**" />
+    </ItemGroup>
+    <DefineStaticWebAssets
+      CandidateAssets="@(_DiagramAssetCandidates)"
+      SourceId="Z.Blazor.Diagrams"
+      ContentRoot="$(_DiagramAssetsRoot)"
+      SourceType="Discovered"
+      AssetKind="All"
+      AssetMode="All"
+      AssetRole="Primary"
+      FingerprintCandidates="true"
+      BasePath="_content/Z.Blazor.Diagrams">
+      <Output TaskParameter="Assets" ItemName="_DiagramStaticWebAsset" />
+    </DefineStaticWebAssets>
+    <ItemGroup>
+      <StaticWebAsset Include="@(_DiagramStaticWebAsset)" />
+    </ItemGroup>
+  </Target>
+</Project>
