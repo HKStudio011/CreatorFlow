@@ -40,3 +40,15 @@
 - **`BlazorDiagram`** (không phải `Diagram` — abstract trong v3); nodes qua `CanvasNodeModel : NodeModel` + `RegisterComponent<CanvasNodeModel, CanvasNodeWidget>`; link qua `LinkModel` với `SinglePortAnchor`.
 - **Assets Z.Blazor.Diagrams không tự merge** (cơ chế `StaticWebAssetPackageManifest` cũ không được SDK xử lý) → `eng/ZBlazorDiagrams.targets` khai báo bằng `DefineStaticWebAssets` (pattern của Microsoft.AspNetCore.Components.WebView) + `CompressionEnabled=false`.
 - Asset preview bằng **data URI** (project files không phải static web assets); `ReadBytesAsync` thêm vào `IWorkspaceFiles`.
+
+## Review pass (2026-12-03)
+
+Fresh reviewer bắt 3 Critical + 7 Important + 4 Minor → đã fix toàn bộ (commit `a9325f5`):
+
+- C1/C2/C3: null diagram render, widget parameter contract (`Node`), lifecycle khi đổi project (generation token + @key + disable khi loading).
+- I4–I9: preview URL vào model, edge Id ổn định, enum JSON string, preview cap 25MB, asset IO qua `WriteBytesAsync` (đủ guard), Delete trong textarea không xóa node.
+- M11–M13: stream dispose, MIME .mov/.mkv, tách loadError/operationError.
+- Tests mới: enum raw JSON, duplicate edge, asset symlink guard → **57/57 pass**.
+- Artifact `canvas.json` sinh bằng chính `CreatorFlow.Core` (camelCase + `"type":"text"`).
+
+Còn lại (ghi nhận): chưa có UI integration test bằng bUnit (chưa thêm framework); preview dùng data URI có cap 25MB (file lớn chỉ hiện tên); `IWorkspaceFiles` mở rộng interface có chủ đích (`ReadBytesAsync`/`WriteBytesAsync`).
