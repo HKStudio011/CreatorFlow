@@ -123,4 +123,36 @@ public sealed class CanvasStore
 
         return target;
     }
+
+    /// <summary>
+    /// Stream-based variant of <see cref="AddAssetAsync"/> (used by the Blazor
+    /// file picker, which provides a stream instead of a filesystem path).
+    /// </summary>
+    public async Task<string> AddAssetStreamAsync(string fileName, Stream content)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(fileName);
+        ArgumentNullException.ThrowIfNull(content);
+
+        var target = "assets/" + fileName;
+        var full = WorkspacePaths.ResolveWithin(_files.RootDirectory, target);
+        if (File.Exists(full))
+            throw new IOException($"Asset already exists: '{target}'.");
+
+        Directory.CreateDirectory(Path.GetDirectoryName(full)!);
+
+        var tempPath = full + "." + Guid.NewGuid().ToString("N") + ".tmp";
+        try
+        {
+            await using (var output = File.Create(tempPath))
+                await content.CopyToAsync(output).ConfigureAwait(false);
+            File.Move(tempPath, full, overwrite: false);
+        }
+        finally
+        {
+            if (File.Exists(tempPath))
+                File.Delete(tempPath);
+        }
+
+        return target;
+    }
 }

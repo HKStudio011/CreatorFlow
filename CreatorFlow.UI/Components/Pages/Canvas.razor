@@ -1,10 +1,33 @@
 @page "/canvas/{ProjectName}"
+@using System.Text.Json
 @using Blazor.Diagrams
 @using Blazor.Diagrams.Core.Geometry
 @using Blazor.Diagrams.Core.Models
 @using Blazor.Diagrams.Components
+@using CreatorFlow.Core.Canvas
+@using CreatorFlow.Core.Workspace
+@using CreatorFlow.UI.Components.Canvas
+@inject ProjectStore ProjectStore
 
 <h1 class="text-2xl font-bold">Canvas — @ProjectName</h1>
+
+<div class="mt-3 flex flex-wrap items-center gap-2 text-sm">
+    <button class="rounded bg-blue-600 px-3 py-1 text-white hover:bg-blue-700" @onclick="AddTextNode">+ Text</button>
+    <label class="rounded border px-3 py-1 hover:bg-gray-100">
+        + Asset (ảnh/video/audio)
+        <InputFile OnChange="AddAssetAsync" class="hidden" accept="image/*,video/*,audio/*" />
+    </label>
+    <button class="rounded bg-green-600 px-3 py-1 text-white hover:bg-green-700" @onclick="SaveAsync">Lưu</button>
+    @if (!string.IsNullOrEmpty(status))
+    {
+        <span class="text-gray-600">@status</span>
+    }
+</div>
+@if (!string.IsNullOrEmpty(error))
+{
+    <p class="mt-2 text-sm text-red-600">@error</p>
+    <button class="mt-1 rounded border px-3 py-1 text-sm" @onclick="ResetCanvas">Tạo canvas mới</button>
+}
 
 <div class="mt-4" style="height: 70vh; border: 1px solid #ddd;">
     <CascadingValue Value="_diagram">
@@ -18,25 +41,173 @@
     public string? ProjectName { get; set; }
 
     private BlazorDiagram? _diagram;
+    private CanvasStore? _store;
+    private CanvasDocument _document = new();
+    private readonly Dictionary<string, string> _assetUrls = new();
+    private string? error;
+    private string? status;
 
-    /// <summary>Spike: one node + one link to validate Z.Blazor.Diagrams in WebView.</summary>
-    protected override void OnInitialized()
+    /// <summary>Loads the project's canvas (or reports a broken canvas.json).</summary>
+    protected override async Task OnInitializedAsync()
+    {
+        if (ProjectName is null) return;
+
+        var files = ProjectStore.OpenProject(ProjectName);
+        _store = new CanvasStore(files);
+        try
+        {
+            _document = await _store.LoadAsync();
+        }
+        catch (JsonException ex)
+        {
+            error = $"canvas.json bị hỏng: {ex.Message}. Bạn có thể tạo canvas mới.";
+            return;
+        }
+
+        BuildDiagram();
+        await BuildAssetUrlsAsync(files);
+    }
+
+    private void BuildDiagram()
     {
         _diagram = new BlazorDiagram();
+        _diagram.RegisterComponent<CanvasNodeModel, CanvasNodeWidget>();
 
-        var node1 = NewNode(50, 50);
-        var node2 = NewNode(300, 200);
-        _diagram.Nodes.Add(new[] { node1, node2 });
-        _diagram.Links.Add(new LinkModel(node1.GetPort(PortAlignment.Right)!, node2.GetPort(PortAlignment.Left)!));
+        foreach (var node in _document.Nodes)
+            _diagram.Nodes.Add(new CanvasNodeModel(node));
+
+        var modelsById = _diagram.Nodes.OfType<CanvasNodeModel>().ToDictionary(m => m.Node.Id);
+        foreach (var edge in _document.Edges)
+        {
+            if (modelsById.TryGetValue(edge.Source, out var source)
+                && modelsById.TryGetValue(edge.Target, out var target))
+            {
+                _diagram.Links.Add(new LinkModel(
+                    source.GetPort(PortAlignment.Right)!,
+                    target.GetPort(PortAlignment.Left)!));
+            }
+        }
     }
 
-    private static NodeModel NewNode(double x, double y)
+    private async Task BuildAssetUrlsAsync(IWorkspaceFiles files)
     {
-        var node = new NodeModel(new Point(x, y)) { Title = "Node mẫu" };
-        node.AddPort(PortAlignment.Bottom);
-        node.AddPort(PortAlignment.Top);
-        node.AddPort(PortAlignment.Left);
-        node.AddPort(PortAlignment.Right);
-        return node;
+        foreach (var node in _document.Nodes.Where(n => n.Data.AssetPath is not null))
+        {
+            var path = node.Data.AssetPath!;
+            try
+            {
+                var bytes = await files.ReadBytesAsync(path);
+                _assetUrls[path] = $"data:{MimeType(path)};base64,{Convert.ToBase64String(bytes)}";
+            }
+            catch (Exception ex)
+            {
+                status = $"Không đọc được asset {path}: {ex.Message}";
+            }
+        }
     }
+
+    private void AddTextNode()
+    {
+        if (_diagram is null) return;
+        var node = _store!.AddNode(_document, CanvasNodeType.Text, x: 80 + _document.Nodes.Count * 40, y: 80 + _document.Nodes.Count * 30);
+        node.Data.TextContent = "";
+        _diagram.Nodes.Add(new CanvasNodeModel(node));
+    }
+
+    private async Task AddAssetAsync(InputFileChangeEventArgs args)
+    {
+        if (_diagram is null || _store is null) return;
+
+        try
+        {
+            foreach (var file in args.GetMultipleFiles(maximumFileCount: 10))
+            {
+                var assetPath = await _store.AddAssetStreamAsync(file.Name, file.OpenReadStream(maxAllowedSize: 100 * 1024 * 1024));
+                var type = NodeTypeFor(file.Name);
+                var node = _store.AddNode(_document, type, x: 120, y: 120);
+                node.Data.AssetPath = assetPath;
+                _diagram.Nodes.Add(new CanvasNodeModel(node));
+
+                var files = ProjectStore.OpenProject(ProjectName!);
+                var bytes = await files.ReadBytesAsync(assetPath);
+                _assetUrls[assetPath] = $"data:{MimeType(assetPath)};base64,{Convert.ToBase64String(bytes)}";
+            }
+
+            status = "Đã thêm asset.";
+            error = null;
+        }
+        catch (Exception ex)
+        {
+            error = ex.Message;
+        }
+    }
+
+    private async Task SaveAsync()
+    {
+        if (_diagram is null || _store is null) return;
+
+        // Sync diagram -> document (positions, new/removed nodes and links).
+        var models = _diagram.Nodes.OfType<CanvasNodeModel>().ToList();
+        foreach (var model in models)
+        {
+            model.Node.X = model.Position.X;
+            model.Node.Y = model.Position.Y;
+        }
+        _document.Nodes = models.Select(m => m.Node).ToList();
+
+        _document.Edges = _diagram.Links
+            .OfType<LinkModel>()
+            .Select(l => (Source: NodeIdOf(l.Source), Target: NodeIdOf(l.Target)))
+            .Where(e => e.Source is not null && e.Target is not null)
+            .Select(e => new CanvasEdge { Source = e.Source!, Target = e.Target! })
+            .ToList();
+
+        await _store.SaveAsync(_document);
+        status = $"Đã lưu lúc {DateTime.Now:HH:mm:ss}";
+    }
+
+    private void ResetCanvas()
+    {
+        _document = new CanvasDocument();
+        BuildDiagram();
+        error = null;
+        status = "Canvas mới đã sẵn sàng (bấm Lưu để ghi đè).";
+    }
+
+    private static string? NodeIdOf(Blazor.Diagrams.Core.Anchors.Anchor anchor) => anchor switch
+    {
+        Blazor.Diagrams.Core.Anchors.SinglePortAnchor spa =>
+            (spa.Port.Parent as CanvasNodeModel)?.Node.Id,
+        Blazor.Diagrams.Core.Anchors.ShapeIntersectionAnchor sia =>
+            (sia.Node as CanvasNodeModel)?.Node.Id,
+        _ => null,
+    };
+
+    private static CanvasNodeType NodeTypeFor(string fileName)
+    {
+        var ext = Path.GetExtension(fileName).ToLowerInvariant();
+        return ext switch
+        {
+            ".mp4" or ".webm" or ".mov" or ".mkv" => CanvasNodeType.Video,
+            ".mp3" or ".wav" or ".ogg" or ".m4a" or ".flac" => CanvasNodeType.Audio,
+            _ => CanvasNodeType.Image,
+        };
+    }
+
+    private static string MimeType(string path) => Path.GetExtension(path).ToLowerInvariant() switch
+    {
+        ".png" => "image/png",
+        ".jpg" or ".jpeg" => "image/jpeg",
+        ".gif" => "image/gif",
+        ".webp" => "image/webp",
+        ".svg" => "image/svg+xml",
+        ".mp4" => "video/mp4",
+        ".webm" => "video/webm",
+        ".mp3" => "audio/mpeg",
+        ".wav" => "audio/wav",
+        ".ogg" => "audio/ogg",
+        ".m4a" => "audio/mp4",
+        ".flac" => "audio/flac",
+        _ => "application/octet-stream",
+    };
 }

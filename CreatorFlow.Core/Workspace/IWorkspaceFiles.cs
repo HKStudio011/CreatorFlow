@@ -20,6 +20,9 @@ public interface IWorkspaceFiles
     /// <summary>Reads a text file as UTF-8.</summary>
     Task<string> ReadTextAsync(string path, CancellationToken ct = default);
 
+    /// <summary>Reads a file as raw bytes (for images, audio, video and other binary assets).</summary>
+    Task<byte[]> ReadBytesAsync(string path, CancellationToken ct = default);
+
     /// <summary>Reads and deserializes a JSON file. Throws on invalid JSON.</summary>
     Task<T> ReadJsonAsync<T>(string path, CancellationToken ct = default);
 

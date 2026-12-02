@@ -1,0 +1,62 @@
+@using CreatorFlow.Core.Canvas
+@using Blazor.Diagrams.Components.Renderers
+
+<div class="cf-node cf-node-@Model.Node.Type.ToString().ToLowerInvariant()">
+    <div class="cf-node-title">@Model.Title</div>
+
+    @switch (Model.Node.Type)
+    {
+        case CanvasNodeType.Text:
+            <textarea class="cf-node-text" rows="4" placeholder="Nội dung…"
+                      @bind="Model.Node.Data.TextContent" @bind:event="oninput" />
+            break;
+
+        case CanvasNodeType.Image:
+            @if (!string.IsNullOrEmpty(AssetUrl))
+            {
+                <img class="cf-node-media" src="@AssetUrl" alt="@Model.Node.Data.AssetPath" />
+            }
+            else
+            {
+                <small>@Model.Node.Data.AssetPath</small>
+            }
+            break;
+
+        case CanvasNodeType.Video:
+            @if (!string.IsNullOrEmpty(AssetUrl))
+            {
+                <video class="cf-node-media" src="@AssetUrl" controls />
+            }
+            else
+            {
+                <small>@Model.Node.Data.AssetPath</small>
+            }
+            break;
+
+        case CanvasNodeType.Audio:
+            @if (!string.IsNullOrEmpty(AssetUrl))
+            {
+                <audio src="@AssetUrl" controls />
+            }
+            else
+            {
+                <small>@Model.Node.Data.AssetPath</small>
+            }
+            break;
+    }
+
+    @foreach (var port in Model.Ports)
+    {
+        <PortRenderer Port="port" />
+    }
+</div>
+
+@code {
+    /// <summary>Node model (domain node + diagram state).</summary>
+    [Parameter, EditorRequired]
+    public CanvasNodeModel Model { get; set; } = null!;
+
+    /// <summary>Data URI for the node's asset (image/video/audio), if available.</summary>
+    [Parameter]
+    public string? AssetUrl { get; set; }
+}

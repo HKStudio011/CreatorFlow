@@ -95,6 +95,10 @@ public sealed class WorkspaceFiles : IWorkspaceFiles
         File.ReadAllTextAsync(Resolve(path), ct);
 
     /// <inheritdoc />
+    public Task<byte[]> ReadBytesAsync(string path, CancellationToken ct = default) =>
+        File.ReadAllBytesAsync(Resolve(path), ct);
+
+    /// <inheritdoc />
     public async Task<T> ReadJsonAsync<T>(string path, CancellationToken ct = default)
     {
         var json = await ReadTextAsync(path, ct).ConfigureAwait(false);
