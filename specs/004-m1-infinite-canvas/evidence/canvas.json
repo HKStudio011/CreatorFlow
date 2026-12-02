@@ -1,0 +1,31 @@
+{
+  "nodes": [
+    {
+      "id": "3e82c5f13eaa4744b46e7ff8ae9c21d9",
+      "type": "text",
+      "x": 120,
+      "y": 160,
+      "data": {
+        "textContent": "C\u1EA3nh 1: bu\u1ED5i s\u00E1ng \u1EDF b\u1EDD s\u00F4ng",
+        "assetPath": null
+      }
+    },
+    {
+      "id": "c3da966759cc47edba7db665db503011",
+      "type": "image",
+      "x": 460,
+      "y": 200,
+      "data": {
+        "textContent": null,
+        "assetPath": "assets/photo.png"
+      }
+    }
+  ],
+  "edges": [
+    {
+      "id": "44399ecccd3942aabb51b26c309c019c",
+      "source": "3e82c5f13eaa4744b46e7ff8ae9c21d9",
+      "target": "c3da966759cc47edba7db665db503011"
+    }
+  ]
+}

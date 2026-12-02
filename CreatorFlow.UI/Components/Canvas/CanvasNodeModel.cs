@@ -32,4 +32,7 @@ public sealed class CanvasNodeModel : NodeModel
 
     /// <summary>The domain node this model wraps.</summary>
     public CanvasNode Node { get; }
+
+    /// <summary>Data URI for the asset preview (set once the asset is read, for small assets only).</summary>
+    public string? AssetUrl { get; set; }
 }

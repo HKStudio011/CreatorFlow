@@ -1,62 +1,59 @@
 @using CreatorFlow.Core.Canvas
 @using Blazor.Diagrams.Components.Renderers
 
-<div class="cf-node cf-node-@Model.Node.Type.ToString().ToLowerInvariant()">
-    <div class="cf-node-title">@Model.Title</div>
+<div class="cf-node cf-node-@Node.Node.Type.ToString().ToLowerInvariant()">
+    <div class="cf-node-title">@Node.Title</div>
 
-    @switch (Model.Node.Type)
+    @switch (Node.Node.Type)
     {
         case CanvasNodeType.Text:
             <textarea class="cf-node-text" rows="4" placeholder="Nội dung…"
-                      @bind="Model.Node.Data.TextContent" @bind:event="oninput" />
+                      @bind="Node.Node.Data.TextContent" @bind:event="oninput"
+                      @onkeydown:stopPropagation />
             break;
 
         case CanvasNodeType.Image:
-            @if (!string.IsNullOrEmpty(AssetUrl))
+            @if (!string.IsNullOrEmpty(Node.AssetUrl))
             {
-                <img class="cf-node-media" src="@AssetUrl" alt="@Model.Node.Data.AssetPath" />
+                <img class="cf-node-media" src="@Node.AssetUrl" alt="@Node.Node.Data.AssetPath" />
             }
             else
             {
-                <small>@Model.Node.Data.AssetPath</small>
+                <small>@Node.Node.Data.AssetPath</small>
             }
             break;
 
         case CanvasNodeType.Video:
-            @if (!string.IsNullOrEmpty(AssetUrl))
+            @if (!string.IsNullOrEmpty(Node.AssetUrl))
             {
-                <video class="cf-node-media" src="@AssetUrl" controls />
+                <video class="cf-node-media" src="@Node.AssetUrl" controls />
             }
             else
             {
-                <small>@Model.Node.Data.AssetPath</small>
+                <small>@Node.Node.Data.AssetPath</small>
             }
             break;
 
         case CanvasNodeType.Audio:
-            @if (!string.IsNullOrEmpty(AssetUrl))
+            @if (!string.IsNullOrEmpty(Node.AssetUrl))
             {
-                <audio src="@AssetUrl" controls />
+                <audio src="@Node.AssetUrl" controls />
             }
             else
             {
-                <small>@Model.Node.Data.AssetPath</small>
+                <small>@Node.Node.Data.AssetPath</small>
             }
             break;
     }
 
-    @foreach (var port in Model.Ports)
+    @foreach (var port in Node.Ports)
     {
         <PortRenderer Port="port" />
     }
 </div>
 
 @code {
-    /// <summary>Node model (domain node + diagram state).</summary>
+    /// <summary>Node model (Z.Blazor.Diagrams NodeRenderer passes it as "Node").</summary>
     [Parameter, EditorRequired]
-    public CanvasNodeModel Model { get; set; } = null!;
-
-    /// <summary>Data URI for the node's asset (image/video/audio), if available.</summary>
-    [Parameter]
-    public string? AssetUrl { get; set; }
+    public CanvasNodeModel Node { get; set; } = null!;
 }

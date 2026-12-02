@@ -23,6 +23,12 @@ public interface IWorkspaceFiles
     /// <summary>Reads a file as raw bytes (for images, audio, video and other binary assets).</summary>
     Task<byte[]> ReadBytesAsync(string path, CancellationToken ct = default);
 
+    /// <summary>
+    /// Writes binary content atomically (temp file + rename) with the same
+    /// path/reparse-point guards as <see cref="WriteAsync"/>.
+    /// </summary>
+    Task WriteBytesAsync(string path, byte[] content, bool exclusive = false, CancellationToken ct = default);
+
     /// <summary>Reads and deserializes a JSON file. Throws on invalid JSON.</summary>
     Task<T> ReadJsonAsync<T>(string path, CancellationToken ct = default);
 

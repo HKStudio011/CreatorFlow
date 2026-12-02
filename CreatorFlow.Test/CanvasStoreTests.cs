@@ -148,4 +148,76 @@ public class CanvasStoreTests
         }
         finally { Cleanup(root); }
     }
+
+    [Fact]
+    public async Task SaveLoad_NodeType_SerializedAsString()
+    {
+        var (store, _, root) = Create();
+        try
+        {
+            var doc = new CanvasDocument();
+            store.AddNode(doc, CanvasNodeType.Text, 10, 20);
+            store.AddNode(doc, CanvasNodeType.Image, 40, 60);
+            await store.SaveAsync(doc);
+
+            var raw = await File.ReadAllTextAsync(Path.Combine(root, "canvas.json"));
+            Assert.Contains("\"type\": \"text\"", raw);
+            Assert.Contains("\"type\": \"image\"", raw);
+            Assert.DoesNotContain("\"type\": 0", raw);
+
+            var loaded = await store.LoadAsync();
+            Assert.Equal(CanvasNodeType.Text, loaded.Nodes[0].Type);
+            Assert.Equal(CanvasNodeType.Image, loaded.Nodes[1].Type);
+        }
+        finally { Cleanup(root); }
+    }
+
+    [Fact]
+    public void AddEdge_Duplicate_Throws()
+    {
+        var (store, _, root) = Create();
+        try
+        {
+            var doc = new CanvasDocument();
+            var a = store.AddNode(doc, CanvasNodeType.Text, 0, 0);
+            var b = store.AddNode(doc, CanvasNodeType.Text, 50, 50);
+            store.AddEdge(doc, a.Id, b.Id);
+
+            Assert.Throws<ArgumentException>(() => store.AddEdge(doc, a.Id, b.Id));
+        }
+        finally { Cleanup(root); }
+    }
+
+    [Fact]
+    public async Task AddAsset_SymlinkAssetsDir_Rejected()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+
+        var (store, _, root) = Create();
+        var outside = Path.Combine(Path.GetTempPath(), "cf-assets-out-" + Guid.NewGuid().ToString("N"));
+        var link = Path.Combine(root, "assets");
+        var source = Path.Combine(Path.GetTempPath(), "cf-asset-src-" + Guid.NewGuid().ToString("N") + ".png");
+        try
+        {
+            Directory.CreateDirectory(outside);
+            await File.WriteAllTextAsync(source, "x");
+            var psi = new System.Diagnostics.ProcessStartInfo("cmd", $"/c mklink /J \"{link}\" \"{outside}\"")
+            {
+                CreateNoWindow = true,
+                UseShellExecute = false,
+            };
+            System.Diagnostics.Process.Start(psi)!.WaitForExit();
+            if (!Directory.Exists(link)) return;
+
+            await Assert.ThrowsAsync<ArgumentException>(() => store.AddAssetAsync(source));
+            Assert.Empty(Directory.GetFiles(outside));
+        }
+        finally
+        {
+            if (Directory.Exists(link)) Directory.Delete(link);
+            Cleanup(root);
+            if (Directory.Exists(outside)) Directory.Delete(outside, recursive: true);
+            if (File.Exists(source)) File.Delete(source);
+        }
+    }
 }

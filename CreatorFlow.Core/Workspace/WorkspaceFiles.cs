@@ -14,6 +14,7 @@ public sealed class WorkspaceFiles : IWorkspaceFiles
         WriteIndented = true,
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
         PropertyNameCaseInsensitive = true,
+        Converters = { new System.Text.Json.Serialization.JsonStringEnumConverter(JsonNamingPolicy.CamelCase) },
     };
 
     /// <summary>Binds the service to an existing or new workspace root.</summary>
@@ -97,6 +98,33 @@ public sealed class WorkspaceFiles : IWorkspaceFiles
     /// <inheritdoc />
     public Task<byte[]> ReadBytesAsync(string path, CancellationToken ct = default) =>
         File.ReadAllBytesAsync(Resolve(path), ct);
+
+    /// <inheritdoc />
+    public async Task WriteBytesAsync(string path, byte[] content, bool exclusive = false, CancellationToken ct = default)
+    {
+        var full = Resolve(path);
+        EnsureNotRoot(full);
+
+        var directory = Path.GetDirectoryName(full)
+            ?? throw new InvalidOperationException("Cannot write to the workspace root itself.");
+        if (!Directory.Exists(directory))
+            throw new DirectoryNotFoundException($"Parent directory does not exist: '{directory}'.");
+
+        if (exclusive && File.Exists(full))
+            throw new IOException($"File already exists: '{path}'.");
+
+        var tempPath = full + "." + Guid.NewGuid().ToString("N") + ".tmp";
+        try
+        {
+            await File.WriteAllBytesAsync(tempPath, content, ct).ConfigureAwait(false);
+            File.Move(tempPath, full, overwrite: !exclusive);
+        }
+        finally
+        {
+            if (File.Exists(tempPath))
+                File.Delete(tempPath);
+        }
+    }
 
     /// <inheritdoc />
     public async Task<T> ReadJsonAsync<T>(string path, CancellationToken ct = default)

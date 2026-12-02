@@ -102,25 +102,9 @@ public sealed class CanvasStore
             throw new FileNotFoundException($"Asset file not found: '{sourcePath}'.", sourcePath);
 
         var target = "assets/" + Path.GetFileName(sourcePath);
-        var full = WorkspacePaths.ResolveWithin(_files.RootDirectory, target);
-        if (File.Exists(full))
-            throw new IOException($"Asset already exists: '{target}'.");
-
-        var directory = Path.GetDirectoryName(full)!;
-        Directory.CreateDirectory(directory);
-
-        var tempPath = full + "." + Guid.NewGuid().ToString("N") + ".tmp";
-        try
-        {
-            await Task.Run(() => File.Copy(sourcePath, tempPath)).ConfigureAwait(false);
-            File.Move(tempPath, full, overwrite: false);
-        }
-        finally
-        {
-            if (File.Exists(tempPath))
-                File.Delete(tempPath);
-        }
-
+        await _files.MkdirAsync("assets").ConfigureAwait(false);
+        var bytes = await File.ReadAllBytesAsync(sourcePath).ConfigureAwait(false);
+        await _files.WriteBytesAsync(target, bytes, exclusive: true).ConfigureAwait(false);
         return target;
     }
 
@@ -134,25 +118,11 @@ public sealed class CanvasStore
         ArgumentNullException.ThrowIfNull(content);
 
         var target = "assets/" + fileName;
-        var full = WorkspacePaths.ResolveWithin(_files.RootDirectory, target);
-        if (File.Exists(full))
-            throw new IOException($"Asset already exists: '{target}'.");
+        await _files.MkdirAsync("assets").ConfigureAwait(false);
 
-        Directory.CreateDirectory(Path.GetDirectoryName(full)!);
-
-        var tempPath = full + "." + Guid.NewGuid().ToString("N") + ".tmp";
-        try
-        {
-            await using (var output = File.Create(tempPath))
-                await content.CopyToAsync(output).ConfigureAwait(false);
-            File.Move(tempPath, full, overwrite: false);
-        }
-        finally
-        {
-            if (File.Exists(tempPath))
-                File.Delete(tempPath);
-        }
-
+        using var buffer = new MemoryStream();
+        await content.CopyToAsync(buffer).ConfigureAwait(false);
+        await _files.WriteBytesAsync(target, buffer.ToArray(), exclusive: true).ConfigureAwait(false);
         return target;
     }
 }
