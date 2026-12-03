@@ -17,7 +17,24 @@
       <_DiagramAssetsRoot>$(NuGetPackageRoot)z.blazor.diagrams\3.0.5\staticwebassets\</_DiagramAssetsRoot>
     </PropertyGroup>
     <ItemGroup>
-      <_DiagramAssetCandidates Include="$(_DiagramAssetsRoot)**" />
+      <_DiagramAssetCandidates Include="$(_DiagramAssetsRoot)style.min.css">
+        <RelativePath>style.min.css</RelativePath>
+      </_DiagramAssetCandidates>
+      <_DiagramAssetCandidates Include="$(_DiagramAssetsRoot)default.styles.min.css">
+        <RelativePath>default.styles.min.css</RelativePath>
+      </_DiagramAssetCandidates>
+      <_DiagramAssetCandidates Include="$(_DiagramAssetsRoot)script.min.js">
+        <RelativePath>script.min.js</RelativePath>
+      </_DiagramAssetCandidates>
+      <_DiagramAssetCandidates Include="$(_DiagramAssetsRoot)style.css">
+        <RelativePath>style.css</RelativePath>
+      </_DiagramAssetCandidates>
+      <_DiagramAssetCandidates Include="$(_DiagramAssetsRoot)default.styles.css">
+        <RelativePath>default.styles.css</RelativePath>
+      </_DiagramAssetCandidates>
+      <_DiagramAssetCandidates Include="$(_DiagramAssetsRoot)script.js">
+        <RelativePath>script.js</RelativePath>
+      </_DiagramAssetCandidates>
     </ItemGroup>
     <DefineStaticWebAssets
       CandidateAssets="@(_DiagramAssetCandidates)"
