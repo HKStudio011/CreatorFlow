@@ -1,0 +1,47 @@
+@page "/timeline"
+@using CreatorFlow.Core.Workspace
+@inject ProjectStore ProjectStore
+
+<h1 class="text-2xl font-bold">Timeline — Dựng phim</h1>
+
+<div class="mt-4 flex h-44 items-center justify-center rounded border border-[var(--cf-border)] bg-[var(--cf-panel)] cf-muted">
+    preview player (shot đang chọn)
+</div>
+
+<div class="mt-4">
+    <div class="cf-section-title">VIDEO TRACK</div>
+    <div class="mt-2 flex gap-2">
+        @foreach (var shot in shots)
+        {
+            <div class="flex-1 rounded border @(shot.Selected ? "border-[var(--cf-accent)]" : "border-[var(--cf-border)]") bg-[var(--cf-panel)] p-3 text-center">
+                <div class="text-xs @(shot.Selected ? "cf-accent" : "cf-amber")">SHOT @shot.Index</div>
+                <div class="cf-muted mt-1 text-xs">@shot.Duration</div>
+            </div>
+        }
+    </div>
+</div>
+
+<div class="mt-4">
+    <div class="cf-section-title">AUDIO TRACK</div>
+    <div class="mt-2 rounded border border-[var(--cf-border)] bg-[var(--cf-panel)] p-3 text-sm cf-muted">
+        🎵 voice.mp3 — narration (12.5s)
+    </div>
+</div>
+
+<div class="mt-4 flex flex-wrap items-center gap-4 text-sm cf-muted">
+    <span>Tổng: <b class="text-[var(--cf-text)]">12.5s</b></span>
+    <span>1080p · 24fps · H.264 + AAC</span>
+    <button class="cf-btn-primary">Export MP4</button>
+    <span class="cf-accent">exports/canh1-1203.mp4</span>
+</div>
+
+@code {
+    private sealed record Shot(int Index, string Duration, bool Selected);
+
+    private readonly List<Shot> shots =
+    [
+        new(1, "4.0s", true),
+        new(2, "5.0s", false),
+        new(3, "3.5s", false),
+    ];
+}

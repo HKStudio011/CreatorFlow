@@ -372,6 +372,3 @@ CreatorFlow.App.Linux/wwwroot/index.html
 
 # Dev workspace + settings (chứa dữ liệu user và có thể là API key)
 data/
-
-# Superpowers scratch (sdd workspaces, brainstorm mockups)
-.superpowers/

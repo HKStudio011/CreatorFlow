@@ -1,0 +1,47 @@
+<div style="background:#14161A;color:#E6E8EC;font-family:system-ui,-apple-system,'Segoe UI',sans-serif;padding:16px;min-height:70vh">
+  <div style="display:flex;align-items:center;justify-content:space-between;border-bottom:1px solid #2A2E37;padding-bottom:10px">
+    <div>
+      <div style="font-size:11px;letter-spacing:1px;color:#8B93A3">MEDIA GENERATION</div>
+      <div style="font-size:20px;font-weight:600">Tạo ảnh / video — ComfyUI</div>
+    </div>
+    <button style="background:#3FC7B2;color:#14161A;border:none;padding:6px 16px;border-radius:4px;font-weight:600">Tạo</button>
+  </div>
+
+  <div style="display:flex;gap:16px;margin-top:16px">
+    <div style="flex:1">
+      <div style="font-size:11px;color:#8B93A3;margin-bottom:6px">WORKFLOW</div>
+      <select style="width:100%;background:#1D2026;border:1px solid #2A2E37;color:#E6E8EC;padding:8px;border-radius:4px;font-size:13px">
+        <option>text2img — SDXL base</option>
+        <option>img2img — biến thể</option>
+        <option>text2video — Wan 2.1</option>
+      </select>
+
+      <div style="font-size:11px;color:#8B93A3;margin:14px 0 6px">PROMPT</div>
+      <textarea rows="4" style="width:100%;background:#1D2026;border:1px solid #2A2E37;color:#E6E8EC;border-radius:4px;padding:8px;font-size:13px">Bờ sông lúc bình minh, sương mờ, phong cách anime, ánh sáng dịu</textarea>
+
+      <div style="display:flex;gap:14px;margin-top:12px;font-size:12px;color:#8B93A3">
+        <span>model: <b style="color:#E6E8EC">sdxl-base-1.0</b></span>
+        <span>steps: <b style="color:#E6E8EC">28</b></span>
+        <span>cfg: <b style="color:#E6E8EC">6.5</b></span>
+        <span>seed: <b style="color:#E6E8EC">42</b></span>
+      </div>
+
+      <div style="margin-top:14px;display:flex;align-items:center;gap:10px">
+        <span style="font-size:12px;color:#3FC7B2">● running · step 14/28 (50%)</span>
+        <div style="flex:1;height:6px;background:#1D2026;border-radius:3px;overflow:hidden">
+          <div style="width:50%;height:100%;background:#3FC7B2"></div>
+        </div>
+      </div>
+    </div>
+
+    <div style="width:280px;flex-shrink:0">
+      <div style="font-size:11px;color:#8B93A3;margin-bottom:6px">KẾT QUẢ</div>
+      <div style="height:200px;background:#1D2026;border:1px solid #2A2E37;border-radius:4px;display:flex;align-items:center;justify-content:center;color:#8B93A3;font-size:12px">preview ảnh/video output</div>
+      <div style="display:flex;gap:8px;margin-top:10px">
+        <button style="background:#1D2026;border:1px solid #2A2E37;color:#E6E8EC;padding:6px 12px;border-radius:4px;font-size:12px">Lưu vào assets</button>
+        <button style="background:#1D2026;border:1px solid #2A2E37;color:#E6E8EC;padding:6px 12px;border-radius:4px;font-size:12px">Tạo lại</button>
+      </div>
+      <div style="font-size:11px;color:#8B93A3;margin-top:10px">outputs/image_0001.png</div>
+    </div>
+  </div>
+</div>

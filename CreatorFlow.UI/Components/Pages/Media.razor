@@ -1,0 +1,89 @@
+@page "/media"
+@using CreatorFlow.Core.Workspace
+@inject ProjectStore ProjectStore
+
+<h1 class="text-2xl font-bold">Media generation — ComfyUI</h1>
+
+<div class="mt-4 flex gap-6 text-sm">
+    <div class="flex-1">
+        <div class="cf-section-title">WORKFLOW</div>
+        <select class="cf-select mt-1 w-full" @bind="workflow">
+            <option value="text2img">text2img — SDXL base</option>
+            <option value="img2img">img2img — biến thể</option>
+            <option value="text2video">text2video — Wan 2.1</option>
+        </select>
+
+        <div class="cf-section-title mt-4">PROMPT</div>
+        <textarea class="cf-input mt-1 w-full" rows="4" @bind="prompt" @bind:event="oninput"></textarea>
+
+        <div class="mt-3 flex flex-wrap gap-4 cf-muted text-xs">
+            <span>model: <b>sdxl-base-1.0</b></span>
+            <span>steps: <b>28</b></span>
+            <span>cfg: <b>6.5</b></span>
+            <span>seed: <b>42</b></span>
+        </div>
+
+        <div class="mt-4 flex items-center gap-3">
+            <button class="cf-btn-primary" @onclick="StartGeneration">Tạo</button>
+            @if (running)
+            {
+                <span class="cf-accent text-xs">● running · step @step/28</span>
+            }
+        </div>
+        @if (running)
+        {
+            <div class="mt-3 h-2 w-full overflow-hidden rounded bg-[var(--cf-panel)]">
+                <div class="h-full bg-[var(--cf-accent)]" style="width:@(step * 100 / 28)%"></div>
+            </div>
+        }
+    </div>
+
+    <div style="width:280px;flex-shrink:0">
+        <div class="cf-section-title">KẾT QUẢ</div>
+        <div class="mt-1 flex h-48 items-center justify-center rounded border border-[var(--cf-border)] bg-[var(--cf-panel)] cf-muted text-xs">
+            @if (hasResult)
+            {
+                <span>outputs/image_0001.png</span>
+            }
+            else
+            {
+                <span>preview ảnh/video output</span>
+            }
+        </div>
+        <div class="mt-2 flex gap-2">
+            <button class="cf-btn text-xs" disabled="@(!hasResult)">Lưu vào assets</button>
+            <button class="cf-btn text-xs" @onclick="StartGeneration">Tạo lại</button>
+        </div>
+        @if (!string.IsNullOrEmpty(note))
+        {
+            <div class="cf-muted mt-2 text-xs">@note</div>
+        }
+    </div>
+</div>
+
+@code {
+    private string workflow = "text2img";
+    private string prompt = "Bờ sông lúc bình minh, sương mờ, phong cách anime, ánh sáng dịu";
+    private bool running;
+    private bool hasResult;
+    private int step;
+    private string? note;
+
+    /// <summary>Demo progress until the ComfyUI provider (M3) is implemented.</summary>
+    private async Task StartGeneration()
+    {
+        if (running) return;
+        running = true;
+        hasResult = false;
+        note = null;
+        step = 0;
+        for (step = 1; step <= 28; step++)
+        {
+            await Task.Delay(60);
+            await InvokeAsync(StateHasChanged);
+        }
+        hasResult = true;
+        running = false;
+        note = "Demo progress — provider ComfyUI thật sẽ nối ở M3.";
+    }
+}

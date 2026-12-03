@@ -1,0 +1,76 @@
+@page "/settings"
+@using CreatorFlow.Core.Workspace
+@inject AppSettings AppSettings
+
+<h1 class="text-2xl font-bold">Settings</h1>
+
+<div class="mt-4 max-w-xl space-y-6 text-sm">
+    <section>
+        <div class="cf-section-title">LLM (TEXT)</div>
+        <div class="mt-2 space-y-3 rounded border border-[var(--cf-border)] bg-[var(--cf-panel)] p-4">
+            <label class="block">
+                <span class="cf-muted block">Base URL</span>
+                <input class="cf-input mt-1 w-full" @bind="AppSettings.LlmBaseUrl" />
+            </label>
+            <label class="block">
+                <span class="cf-muted block">API key (optional)</span>
+                <input class="cf-input mt-1 w-full" type="password" @bind="AppSettings.LlmApiKey" />
+            </label>
+            <label class="block">
+                <span class="cf-muted block">Model</span>
+                <input class="cf-input mt-1 w-full" @bind="AppSettings.LlmModel" />
+            </label>
+        </div>
+    </section>
+
+    <section>
+        <div class="cf-section-title">COMFYUI (ẢNH / VIDEO)</div>
+        <div class="mt-2 space-y-3 rounded border border-[var(--cf-border)] bg-[var(--cf-panel)] p-4">
+            <label class="block">
+                <span class="cf-muted block">Server URL</span>
+                <input class="cf-input mt-1 w-full" @bind="AppSettings.ComfyUiUrl" />
+            </label>
+            <div class="cf-muted text-xs">Workflows: text2img · img2img · text2video</div>
+        </div>
+    </section>
+
+    <section>
+        <div class="cf-section-title">KHÁC</div>
+        <div class="mt-2 space-y-3 rounded border border-[var(--cf-border)] bg-[var(--cf-panel)] p-4">
+            <label class="block">
+                <span class="cf-muted block">Ngôn ngữ</span>
+                <select class="cf-select mt-1 w-full" @bind="AppSettings.Language">
+                    <option value="vi">Tiếng Việt</option>
+                    <option value="en">English</option>
+                </select>
+            </label>
+            <label class="cf-muted block">
+                <input type="checkbox" @bind="webToolsEnabled" /> webFetch / webSearch (tùy chọn online)
+            </label>
+        </div>
+    </section>
+
+    <div class="flex items-center gap-3">
+        <button class="cf-btn-primary" @onclick="Save">Lưu settings</button>
+        @if (!string.IsNullOrEmpty(savedMessage))
+        {
+            <span class="cf-muted">@savedMessage</span>
+        }
+        @if (!string.IsNullOrEmpty(AppSettings.LoadError))
+        {
+            <span class="cf-error">@AppSettings.LoadError</span>
+        }
+    </div>
+</div>
+
+@code {
+    private bool webToolsEnabled;
+    private string? savedMessage;
+
+    /// <summary>Persists settings to settings.json (full overwrite, atomic).</summary>
+    private void Save()
+    {
+        AppSettings.Save();
+        savedMessage = $"Đã lưu lúc {DateTime.Now:HH:mm:ss}";
+    }
+}

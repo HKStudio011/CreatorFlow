@@ -1,0 +1,92 @@
+@page "/assets"
+@using CreatorFlow.Core.Workspace
+@inject ProjectStore ProjectStore
+
+<div class="flex items-center justify-between">
+    <h1 class="text-2xl font-bold">Asset library</h1>
+    <input class="cf-input" placeholder="Tìm asset…" @bind="search" @bind:event="oninput" />
+</div>
+
+<div class="mt-3 flex flex-wrap gap-2 text-xs">
+    @foreach (var f in filters)
+    {
+        <button class="cf-btn @(filter == f ? "cf-btn-primary" : "")" @onclick="() => filter = f">@f</button>
+    }
+</div>
+
+<div class="mt-4 grid grid-cols-2 gap-3 md:grid-cols-4">
+    @foreach (var asset in GetVisibleAssets())
+    {
+        <div class="rounded border border-[var(--cf-border)] bg-[var(--cf-panel)] p-3">
+            <div class="flex h-24 items-center justify-center rounded bg-[#17191E] cf-muted text-xs">
+                @if (asset.IsImage)
+                {
+                    <img src="@asset.DataUri" alt="@asset.Name" style="max-height:100%;max-width:100%" />
+                }
+                else
+                {
+                    <span>@asset.Icon</span>
+                }
+            </div>
+            <div class="mt-2 text-sm">@asset.Name</div>
+            <div class="cf-muted text-xs">@asset.Kind</div>
+        </div>
+    }
+</div>
+@if (GetVisibleAssets().Count() == 0)
+{
+    <p class="cf-muted mt-4 text-sm">Chưa có asset nào trong project này. Thêm asset từ trang Canvas.</p>
+}
+
+@code {
+    private string filter = "Tất cả";
+    private string search = "";
+    private readonly string[] filters = ["Tất cả", "Nhân vật", "Bối cảnh", "Đạo cụ", "Clips"];
+    private readonly List<AssetCard> assets = [];
+    private string? projectName;
+
+    private sealed record AssetCard(string Name, string Kind, string Icon, bool IsImage, string? DataUri);
+
+    private IEnumerable<AssetCard> GetVisibleAssets()
+    {
+        foreach (var a in assets)
+        {
+            if (filter != "Tất cả" && a.Kind != filter) continue;
+            if (!string.IsNullOrWhiteSpace(search) && !a.Name.Contains(search, StringComparison.OrdinalIgnoreCase)) continue;
+            yield return a;
+        }
+    }
+
+    /// <summary>Loads real assets from the first project's assets/ folder.</summary>
+    protected override async Task OnInitializedAsync()
+    {
+        var project = ProjectStore.ListProjects().FirstOrDefault();
+        if (project is null) return;
+        projectName = project.Name;
+
+        var files = ProjectStore.OpenProject(project.Name);
+        try
+        {
+            var (_, entries) = await files.ListAsync("assets");
+            foreach (var entry in entries.Where(e => e.Type == WorkspaceEntryType.File))
+            {
+                var ext = Path.GetExtension(entry.Name).ToLowerInvariant();
+                var kind = ext switch
+                {
+                    ".mp4" or ".webm" or ".mov" or ".mkv" => "Clips",
+                    _ => "Bối cảnh",
+                };
+                string? dataUri = null;
+                var isImage = kind == "Bối cảnh" && ext is ".png" or ".jpg" or ".jpeg" or ".webp" or ".gif";
+                if (isImage)
+                {
+                    var bytes = await files.ReadBytesAsync(entry.Path);
+                    dataUri = $"data:image/{ext.TrimStart('.')};base64,{Convert.ToBase64String(bytes)}";
+                }
+
+                assets.Add(new AssetCard(entry.Name, kind, isImage ? "" : "▶", isImage, dataUri));
+            }
+        }
+        catch (DirectoryNotFoundException) { }
+    }
+}
