@@ -94,6 +94,10 @@ public class AgentTests
             Assert.Throws<ArgumentException>(() => tools.CreateTextNode(""));
             Assert.Throws<ArgumentException>(() => tools.UpdateTextNode("missing", "x"));
 
+            var id = tools.CreateTextNode("tạm");
+            Assert.Throws<ArgumentException>(() => tools.UpdateTextNode(id, ""));
+            Assert.Throws<ArgumentException>(() => tools.UpdateTextNode(id, "   "));
+
             var imageId = tools.CreateTextNode("tạm");
             var otherDoc = new CanvasDocument();
             var otherStore = new CanvasStore(files);

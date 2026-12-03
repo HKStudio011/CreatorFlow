@@ -53,17 +53,27 @@ public sealed class AgentRuntime
         var options = tools is null ? null : new ChatOptions { Tools = tools };
 
         var full = new StringBuilder();
-        await foreach (var update in _chatClient.GetStreamingResponseAsync(history, options, ct).ConfigureAwait(false))
+        try
         {
-            var text = update.Text;
-            if (!string.IsNullOrEmpty(text))
+            await foreach (var update in _chatClient.GetStreamingResponseAsync(history, options, ct).ConfigureAwait(false))
             {
-                full.Append(text);
-                yield return text;
+                var text = update.Text;
+                if (!string.IsNullOrEmpty(text))
+                {
+                    full.Append(text);
+                    yield return text;
+                }
             }
         }
-
-        session.Messages.Add(new AgentMessage { Role = AgentMessageRole.Assistant, Content = full.ToString() });
-        await _sessions.SaveAsync(session).ConfigureAwait(false);
+        finally
+        {
+            // Save whatever the assistant produced (full response, or a partial
+            // one when the connection died mid-stream).
+            if (full.Length > 0)
+            {
+                session.Messages.Add(new AgentMessage { Role = AgentMessageRole.Assistant, Content = full.ToString() });
+                await _sessions.SaveAsync(session).ConfigureAwait(false);
+            }
+        }
     }
 }

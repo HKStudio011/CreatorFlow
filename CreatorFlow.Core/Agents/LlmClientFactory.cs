@@ -23,11 +23,30 @@ public static class LlmClientFactory
         var credential = new ApiKeyCredential(string.IsNullOrWhiteSpace(settings.LlmApiKey) ? "not-needed" : settings.LlmApiKey);
         var options = new OpenAIClientOptions { Endpoint = new Uri(settings.LlmBaseUrl) };
 
+        if (string.IsNullOrWhiteSpace(settings.LlmApiKey))
+        {
+            // No API key configured: do not send any Authorization header at all
+            // (some local servers reject a fake one).
+            options.Transport = new System.ClientModel.Primitives.HttpClientPipelineTransport(
+                new HttpClient(new StripAuthorizationHandler()));
+        }
+
         var openAi = new OpenAIClient(credential, options);
         var chatClient = openAi.GetChatClient(settings.LlmModel).AsIChatClient();
 
         // Wrap with the function-invoking loop so AIFunction tools are executed
         // when the model requests them.
         return new FunctionInvokingChatClient(chatClient);
+    }
+
+    /// <summary>Removes the Authorization header for keyless local servers.</summary>
+    private sealed class StripAuthorizationHandler : DelegatingHandler
+    {
+        /// <inheritdoc />
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            request.Headers.Remove("Authorization");
+            return base.SendAsync(request, cancellationToken);
+        }
     }
 }

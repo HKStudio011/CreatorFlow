@@ -44,7 +44,7 @@
 
 @if (_store is not null)
 {
-    <AgentChat ProjectName="@ProjectName" Document="_document" Store="_store" OnChanged="HandleAgentChanged" />
+    <AgentChat @key="ProjectName" ProjectName="@ProjectName" Document="_document" Store="_store" OnChanged="HandleAgentChanged" />
 }
 
 @code {
@@ -202,6 +202,14 @@
     private async Task SaveAsync()
     {
         if (_diagram is null || _store is null || _loading) return;
+
+        // The agent may have changed the document since the diagram was built
+        // (e.g. tool calls) — refresh before syncing so nothing is lost.
+        if (_document.Nodes.Count != _diagram.Nodes.Count)
+        {
+            BuildDiagram();
+            await BuildAssetUrlsAsync(ProjectStore.OpenProject(ProjectName!), _generation);
+        }
 
         var models = _diagram.Nodes.OfType<CanvasNodeModel>().ToList();
         foreach (var model in models)

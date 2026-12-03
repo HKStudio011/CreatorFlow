@@ -24,11 +24,11 @@ public class AgentRuntimeTests
         public async IAsyncEnumerable<ChatResponseUpdate> GetStreamingResponseAsync(
             IEnumerable<ChatMessage> messages, ChatOptions? options = null, CancellationToken cancellationToken = default)
         {
-            if (_throw) throw new InvalidOperationException("server unreachable");
             foreach (var chunk in _chunks)
             {
                 yield return new ChatResponseUpdate(ChatRole.Assistant, chunk);
             }
+            if (_throw) throw new InvalidOperationException("server unreachable");
             await Task.CompletedTask;
         }
 
@@ -91,6 +91,27 @@ public class AgentRuntimeTests
             var loaded = await sessions.LoadAsync(session.Id);
             Assert.Single(loaded.Messages);
             Assert.Equal(AgentMessageRole.User, loaded.Messages[0].Role);
+        }
+        finally { Cleanup(root); }
+    }
+
+    [Fact]
+    public async Task SendAsync_ErrorAfterChunk_KeepsPartialAssistant()
+    {
+        var (sessions, session, root) = Create();
+        try
+        {
+            var runtime = new AgentRuntime(new FakeChatClient(new[] { "phần đầu" }, throwOnCall: true), sessions);
+
+            await Assert.ThrowsAsync<InvalidOperationException>(async () =>
+            {
+                await foreach (var _ in runtime.SendAsync(session, "Xin chào")) { }
+            });
+
+            var loaded = await sessions.LoadAsync(session.Id);
+            Assert.Equal(2, loaded.Messages.Count);
+            Assert.Equal(AgentMessageRole.Assistant, loaded.Messages[1].Role);
+            Assert.Equal("phần đầu", loaded.Messages[1].Content);
         }
         finally { Cleanup(root); }
     }

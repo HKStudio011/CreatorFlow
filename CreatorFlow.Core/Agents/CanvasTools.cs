@@ -65,6 +65,8 @@ public sealed class CanvasTools
             ?? throw new ArgumentException($"Text node '{id}' not found.", nameof(id));
         if (node.Type != CanvasNodeType.Text)
             throw new ArgumentException($"Node '{id}' is not a text node.", nameof(id));
+        if (string.IsNullOrWhiteSpace(content))
+            throw new ArgumentException("Content must not be empty.", nameof(content));
 
         node.Data.TextContent = content;
         return "ok";
