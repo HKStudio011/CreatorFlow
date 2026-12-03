@@ -369,3 +369,6 @@ CreatorFlow.UI/wwwroot/build/
 .codegraph/
 # Auto-copied from CreatorFlow.App/wwwroot/index.html by the SyncHostPage build target
 CreatorFlow.App.Linux/wwwroot/index.html
+
+# Dev workspace + settings (chứa dữ liệu user và có thể là API key)
+data/
