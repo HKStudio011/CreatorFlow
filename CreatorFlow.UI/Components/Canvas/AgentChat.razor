@@ -152,16 +152,17 @@
 
             var message = input;
             input = "";
-            var lastKnownNodeCount = Document.Nodes.Count;
+            var lastKnownSignature = CanvasSignature.Compute(Document);
             await foreach (var chunk in _runtime!.SendAsync(current, message, tools))
             {
                 streaming += chunk;
 
-                // Refresh the diagram as soon as the agent mutates the canvas
-                // (not only after the whole stream completed).
-                if (Document.Nodes.Count != lastKnownNodeCount)
+                // Refresh the diagram as soon as the agent mutates the canvas —
+                // including update_text_node, which does not change the count.
+                var signature = CanvasSignature.Compute(Document);
+                if (signature != lastKnownSignature)
                 {
-                    lastKnownNodeCount = Document.Nodes.Count;
+                    lastKnownSignature = signature;
                     await OnChanged.InvokeAsync();
                 }
 

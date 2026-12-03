@@ -19,6 +19,19 @@ public static class LlmClientFactory
         if (string.IsNullOrWhiteSpace(settings.LlmBaseUrl))
             throw new ArgumentException("llmBaseUrl must be configured before using the agent.", nameof(settings));
 
+        Uri endpoint;
+        try
+        {
+            endpoint = new Uri(settings.LlmBaseUrl);
+        }
+        catch (UriFormatException ex)
+        {
+            throw new ArgumentException(
+                $"llmBaseUrl '{settings.LlmBaseUrl}' is not a valid URL (expected e.g. http://localhost:1234/v1).",
+                nameof(settings),
+                ex);
+        }
+
         // Local servers without auth (Ollama/LM Studio) still need a non-empty credential.
         var credential = new ApiKeyCredential(string.IsNullOrWhiteSpace(settings.LlmApiKey) ? "not-needed" : settings.LlmApiKey);
         var options = new OpenAIClientOptions { Endpoint = new Uri(settings.LlmBaseUrl) };

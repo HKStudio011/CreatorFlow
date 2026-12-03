@@ -224,13 +224,13 @@
 
         // The agent may have changed the document since the diagram was built
         // (e.g. tool calls) — refresh before syncing so nothing is lost.
-        if (_document.Nodes.Count != _diagram.Nodes.Count)
+        var models = _diagram.Nodes.OfType<CanvasNodeModel>().ToList();
+        if (CanvasSignature.Compute(_document.Nodes) != CanvasSignature.Compute(models.Select(m => m.Node))
+            || _document.Edges.Count != _diagram.Links.Count)
         {
             BuildDiagram();
             await BuildAssetUrlsAsync(ProjectStore.OpenProject(ProjectName!), _generation);
         }
-
-        var models = _diagram.Nodes.OfType<CanvasNodeModel>().ToList();
         foreach (var model in models)
         {
             model.Node.X = model.Position.X;
