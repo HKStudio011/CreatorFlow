@@ -7,15 +7,15 @@
 
 <div class="agent-chat mt-4 rounded border p-3">
     <div class="flex items-center gap-2 text-sm">
-        <select class="rounded border px-2 py-1" value="@sessionId" @onchange="SelectSession" disabled="@sending">
+        <select class="cf-select" value="@sessionId" @onchange="SelectSession" disabled="@sending">
             @foreach (var s in sessions)
             {
                 <option value="@s.Id">@s.Title</option>
             }
         </select>
-        <button class="rounded border px-2 py-1" title="Phiên mới" disabled="@sending" @onclick="NewSession">+</button>
-        <button class="rounded border px-2 py-1" title="Đổi tên phiên" disabled="@sending" @onclick="RenameSession">✎</button>
-        <button class="rounded border px-2 py-1" title="Xóa phiên" disabled="@sending" @onclick="DeleteSession">🗑</button>
+        <button class="cf-btn" title="Phiên mới" disabled="@sending" @onclick="NewSession">+</button>
+        <button class="cf-btn" title="Đổi tên phiên" disabled="@sending" @onclick="RenameSession">✎</button>
+        <button class="cf-btn" title="Xóa phiên" disabled="@sending" @onclick="DeleteSession">🗑</button>
     </div>
 
     <div class="messages mt-2 space-y-1 overflow-y-auto rounded bg-gray-50 p-2 text-sm" style="height: 240px;">
@@ -36,10 +36,9 @@
     </div>
 
     <div class="mt-2 flex gap-2">
-        <input class="flex-1 rounded border px-2 py-1 text-sm" placeholder="Nhắn agent… (vd: tạo node text 'cảnh 1')"
+        <input class="cf-input flex-1" placeholder="Nhắn agent… (vd: tạo node text 'cảnh 1')"
                @bind="input" @bind:event="oninput" />
-        <button class="rounded bg-blue-600 px-3 py-1 text-sm text-white hover:bg-blue-700 disabled:opacity-50"
-                disabled="@sending" @onclick="Send">Gửi</button>
+        <button class="cf-btn-primary" disabled="@sending" @onclick="Send">Gửi</button>
     </div>
 </div>
 

@@ -1,0 +1,7 @@
+{
+  "llmBaseUrl": "http://127.0.0.1:8317/v1",
+  "llmApiKey": "sk-rb--hI4VgF3uveOXbP_mB9NdJBtCznIC2DtGMDYixOI9Yk",
+  "llmModel": "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free",
+  "comfyUiUrl": "http://127.0.0.1:8188",
+  "language": "vi"
+}

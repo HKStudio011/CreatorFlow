@@ -1,0 +1,129 @@
+/* Studio Dark — CreatorFlow Personal design system.
+   Palette: charcoal background, dense tool panels, teal + amber accents.
+   Used by Projects, Canvas, and the agent chat. */
+:root {
+  --cf-bg: #14161A;
+  --cf-panel: #1D2026;
+  --cf-border: #2A2E37;
+  --cf-text: #E6E8EC;
+  --cf-muted: #8B93A3;
+  --cf-accent: #3FC7B2;
+  --cf-amber: #E8A33D;
+}
+
+body {
+  background: var(--cf-bg);
+  color: var(--cf-text);
+  font-family: system-ui, -apple-system, 'Segoe UI', sans-serif;
+}
+
+/* Shared controls */
+.cf-btn,
+.cf-btn-primary,
+.cf-btn-amber {
+  border: 1px solid var(--cf-border);
+  background: var(--cf-panel);
+  color: var(--cf-text);
+  padding: 6px 14px;
+  border-radius: 4px;
+  font-size: 13px;
+  cursor: pointer;
+}
+.cf-btn:hover { border-color: var(--cf-accent); }
+.cf-btn-primary {
+  background: var(--cf-accent);
+  border-color: var(--cf-accent);
+  color: #14161A;
+  font-weight: 600;
+}
+.cf-btn-amber {
+  background: var(--cf-amber);
+  border-color: var(--cf-amber);
+  color: #14161A;
+  font-weight: 600;
+}
+.cf-input,
+.cf-select {
+  background: var(--cf-bg);
+  border: 1px solid var(--cf-border);
+  color: var(--cf-text);
+  padding: 6px 10px;
+  border-radius: 4px;
+  font-size: 13px;
+}
+.cf-input::placeholder { color: var(--cf-muted); }
+.cf-muted { color: var(--cf-muted); }
+.cf-error { color: #F08A7E; }
+.cf-section-title {
+  font-size: 11px;
+  letter-spacing: 1px;
+  color: var(--cf-muted);
+  text-transform: uppercase;
+}
+
+/* Projects page */
+.cf-projects-list button {
+  background: transparent;
+  border: 1px solid transparent;
+  color: var(--cf-text);
+}
+.cf-projects-list button:hover { background: var(--cf-panel); }
+.cf-projects-list button.active {
+  background: var(--cf-panel);
+  border-color: var(--cf-accent);
+}
+.cf-projects-list a { color: var(--cf-accent); }
+
+/* Canvas nodes */
+.cf-node {
+  background: var(--cf-panel);
+  border: 1px solid var(--cf-border);
+  border-radius: 4px;
+  padding: 10px;
+  color: var(--cf-text);
+  min-width: 150px;
+}
+.cf-node-title {
+  font-size: 11px;
+  letter-spacing: 1px;
+  color: var(--cf-accent);
+  text-transform: uppercase;
+}
+.cf-node-image .cf-node-title,
+.cf-node-video .cf-node-title { color: var(--cf-amber); }
+.cf-node-text textarea {
+  background: var(--cf-bg);
+  border: 1px solid var(--cf-border);
+  color: var(--cf-text);
+  width: 100%;
+  border-radius: 3px;
+  padding: 4px 6px;
+  font-size: 12px;
+}
+.cf-node-media {
+  display: block;
+  max-width: 200px;
+  border-radius: 3px;
+}
+
+/* Agent chat */
+.agent-chat {
+  background: var(--cf-panel);
+  border: 1px solid var(--cf-border);
+  border-radius: 4px;
+  color: var(--cf-text);
+}
+.agent-chat .messages {
+  background: #17191E;
+  border: 1px solid var(--cf-border);
+  color: var(--cf-text);
+}
+.agent-chat .assistant { color: var(--cf-accent); }
+.agent-chat .user { color: var(--cf-muted); }
+.agent-chat input,
+.agent-chat select {
+  background: var(--cf-bg);
+  border: 1px solid var(--cf-border);
+  color: var(--cf-text);
+}
+.agent-chat .error { color: #F08A7E; }

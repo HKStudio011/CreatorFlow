@@ -5,28 +5,27 @@
 <h1 class="text-2xl font-bold">Projects</h1>
 
 <div class="mt-4 flex items-center gap-2">
-    <input class="rounded border px-2 py-1 text-sm" placeholder="Tên project mới"
+    <input class="cf-input" placeholder="Tên project mới"
            @bind="newName" @bind:event="oninput" />
-    <button class="rounded bg-blue-600 px-3 py-1 text-sm text-white hover:bg-blue-700"
-            @onclick="CreateProject">Tạo project</button>
+    <button class="cf-btn-primary" @onclick="CreateProject">Tạo project</button>
 </div>
 @if (!string.IsNullOrEmpty(error))
 {
-    <p class="mt-2 text-sm text-red-600">@error</p>
+    <p class="mt-2 text-sm cf-error">@error</p>
 }
 
 <div class="mt-6 flex gap-8">
     <section>
         <h2 class="text-sm font-semibold uppercase text-gray-500">Danh sách project</h2>
-        <ul class="mt-2 w-56 space-y-1">
+        <ul class="cf-projects-list mt-2 w-56 space-y-1">
             @foreach (var p in projects)
             {
                 <li>
-                    <button class="w-full rounded px-2 py-1 text-left text-sm hover:bg-gray-100 @(selected == p.Name ? "bg-blue-50 font-semibold" : "")"
+                    <button class="w-full rounded px-2 py-1 text-left text-sm @(selected == p.Name ? "active" : "")"
                             @onclick="() => OpenProject(p.Name)">
                         @p.Name
                     </button>
-                    <a class="ml-2 text-xs text-blue-600 hover:underline" href="/canvas/@p.Name">Canvas →</a>
+                    <a class="ml-2 text-xs hover:underline" href="/canvas/@p.Name">Canvas →</a>
                 </li>
             }
         </ul>

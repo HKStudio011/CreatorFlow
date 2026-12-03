@@ -12,25 +12,25 @@
 <h1 class="text-2xl font-bold">Canvas — @ProjectName</h1>
 
 <div class="mt-3 flex flex-wrap items-center gap-2 text-sm">
-    <button class="rounded bg-blue-600 px-3 py-1 text-white hover:bg-blue-700" disabled="@_loading" @onclick="AddTextNode">+ Text</button>
-    <label class="rounded border px-3 py-1 hover:bg-gray-100">
+    <button class="cf-btn" disabled="@_loading" @onclick="AddTextNode">+ Text</button>
+    <label class="cf-btn">
         + Asset (ảnh/video/audio)
         <InputFile OnChange="AddAssetAsync" class="hidden" accept="image/*,video/*,audio/*" />
     </label>
-    <button class="rounded bg-green-600 px-3 py-1 text-white hover:bg-green-700" disabled="@_loading" @onclick="SaveAsync">Lưu</button>
+    <button class="cf-btn-primary" disabled="@_loading" @onclick="SaveAsync">Lưu</button>
     @if (!string.IsNullOrEmpty(status))
     {
-        <span class="text-gray-600">@status</span>
+        <span class="cf-muted">@status</span>
     }
 </div>
 @if (!string.IsNullOrEmpty(loadError))
 {
-    <p class="mt-2 text-sm text-red-600">@loadError</p>
-    <button class="mt-1 rounded border px-3 py-1 text-sm" @onclick="ResetCanvas">Tạo canvas mới (ghi đè)</button>
+    <p class="mt-2 text-sm cf-error">@loadError</p>
+    <button class="cf-btn mt-1" @onclick="ResetCanvas">Tạo canvas mới (ghi đè)</button>
 }
 @if (!string.IsNullOrEmpty(error))
 {
-    <p class="mt-2 text-sm text-red-600">@error</p>
+    <p class="mt-2 text-sm cf-error">@error</p>
 }
 
 <div class="mt-4" style="height: 70vh; border: 1px solid #ddd;">
