@@ -1,0 +1,33 @@
+using System.ClientModel;
+using Microsoft.Extensions.AI;
+using CreatorFlow.Core.Workspace;
+using OpenAI;
+
+namespace CreatorFlow.Core.Agents;
+
+/// <summary>
+/// Builds an <see cref="IChatClient"/> for any local OpenAI-compatible server
+/// (Unsloth, LM Studio, Ollama, llama.cpp) from <see cref="AppSettings"/>.
+/// The returned client includes the function-invoking loop for tool calling.
+/// </summary>
+public static class LlmClientFactory
+{
+    /// <summary>Creates a chat client from the given settings.</summary>
+    public static IChatClient Create(AppSettings settings)
+    {
+        ArgumentNullException.ThrowIfNull(settings);
+        if (string.IsNullOrWhiteSpace(settings.LlmBaseUrl))
+            throw new ArgumentException("llmBaseUrl must be configured before using the agent.", nameof(settings));
+
+        // Local servers without auth (Ollama/LM Studio) still need a non-empty credential.
+        var credential = new ApiKeyCredential(string.IsNullOrWhiteSpace(settings.LlmApiKey) ? "not-needed" : settings.LlmApiKey);
+        var options = new OpenAIClientOptions { Endpoint = new Uri(settings.LlmBaseUrl) };
+
+        var openAi = new OpenAIClient(credential, options);
+        var chatClient = openAi.GetChatClient(settings.LlmModel).AsIChatClient();
+
+        // Wrap with the function-invoking loop so AIFunction tools are executed
+        // when the model requests them.
+        return new FunctionInvokingChatClient(chatClient);
+    }
+}

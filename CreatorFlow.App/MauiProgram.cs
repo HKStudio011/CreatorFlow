@@ -1,5 +1,6 @@
 ﻿using CreatorFlow.Core.Platform;
 using CreatorFlow.Core.Workspace;
+using CreatorFlow.Core.Agents;
 using Microsoft.Extensions.Logging;
 
 namespace CreatorFlow.App
@@ -32,6 +33,9 @@ namespace CreatorFlow.App
 
             builder.Services.AddSingleton(new ProjectStore(workspaceRoot));
             builder.Services.AddSingleton(AppSettings.LoadOrDefault(settingsPath));
+
+            // AI agent (M2): OpenAI-compatible local LLM client (Unsloth/LM Studio/Ollama).
+            builder.Services.AddSingleton(sp => LlmClientFactory.Create(sp.GetRequiredService<AppSettings>()));
 
 #if DEBUG
     		builder.Services.AddBlazorWebViewDeveloperTools();

@@ -13,6 +13,9 @@ public sealed class AppSettings
     /// <summary>Optional API key for the LLM server (e.g. Unsloth <c>sk-unsloth-…</c>).</summary>
     public string? LlmApiKey { get; set; }
 
+    /// <summary>Model identifier sent to the server (many local servers accept any value).</summary>
+    public string LlmModel { get; set; } = "local-model";
+
     /// <summary>Base URL of the local ComfyUI server.</summary>
     public string ComfyUiUrl { get; set; } = "http://127.0.0.1:8188";
 

@@ -1,0 +1,155 @@
+@using CreatorFlow.Core.Agents
+@using CreatorFlow.Core.Canvas
+@using CreatorFlow.Core.Workspace
+@using Microsoft.Extensions.AI
+@inject IChatClient ChatClient
+@inject ProjectStore ProjectStore
+
+<div class="agent-chat mt-4 rounded border p-3">
+    <div class="flex items-center gap-2 text-sm">
+        <select class="rounded border px-2 py-1" @bind="sessionId">
+            @foreach (var s in sessions)
+            {
+                <option value="@s.Id">@s.Title</option>
+            }
+        </select>
+        <button class="rounded border px-2 py-1" title="Phiên mới" @onclick="NewSession">+</button>
+        <button class="rounded border px-2 py-1" title="Xóa phiên" @onclick="DeleteSession">🗑</button>
+    </div>
+
+    <div class="messages mt-2 space-y-1 overflow-y-auto rounded bg-gray-50 p-2 text-sm" style="height: 240px;">
+        @foreach (var m in current.Messages)
+        {
+            <div class="@m.Role.ToString().ToLowerInvariant()">
+                <span class="font-semibold">@m.Role:</span> @m.Content
+            </div>
+        }
+        @if (!string.IsNullOrEmpty(streaming))
+        {
+            <div class="assistant"><span class="font-semibold">Assistant:</span> @streaming</div>
+        }
+        @if (!string.IsNullOrEmpty(error))
+        {
+            <div class="text-red-600">@error</div>
+        }
+    </div>
+
+    <div class="mt-2 flex gap-2">
+        <input class="flex-1 rounded border px-2 py-1 text-sm" placeholder="Nhắn agent… (vd: tạo node text 'cảnh 1')"
+               @bind="input" @bind:event="oninput" />
+        <button class="rounded bg-blue-600 px-3 py-1 text-sm text-white hover:bg-blue-700 disabled:opacity-50"
+                disabled="@sending" @onclick="Send">Gửi</button>
+    </div>
+</div>
+
+@code {
+    /// <summary>Project this chat belongs to.</summary>
+    [Parameter, EditorRequired]
+    public string ProjectName { get; set; } = "";
+
+    /// <summary>Shared canvas document the agent can modify.</summary>
+    [Parameter, EditorRequired]
+    public CanvasDocument Document { get; set; } = null!;
+
+    /// <summary>Canvas store used by canvas tools.</summary>
+    [Parameter, EditorRequired]
+    public CanvasStore Store { get; set; } = null!;
+
+    /// <summary>Raised after the agent finished so the parent can refresh the diagram.</summary>
+    [Parameter]
+    public EventCallback OnChanged { get; set; }
+
+    private AgentSessionStore? _sessionStore;
+    private AgentRuntime? _runtime;
+    private List<AgentSession> sessions = [];
+    private AgentSession current = new();
+    private string sessionId = "";
+    private string input = "";
+    private string streaming = "";
+    private string? error;
+    private bool sending;
+
+    /// <summary>Loads sessions and prepares the runtime.</summary>
+    protected override async Task OnInitializedAsync()
+    {
+        _sessionStore = new AgentSessionStore(ProjectStore.OpenProject(ProjectName));
+        _runtime = new AgentRuntime(ChatClient, _sessionStore);
+
+        sessions = (await _sessionStore.ListAsync()).ToList();
+        if (sessions.Count == 0)
+        {
+            var created = await _sessionStore.CreateAsync();
+            sessions.Add(created);
+        }
+
+        current = sessions[0];
+        sessionId = current.Id;
+    }
+
+    private async Task NewSession()
+    {
+        var created = await _sessionStore!.CreateAsync();
+        sessions.Add(created);
+        current = created;
+        sessionId = created.Id;
+    }
+
+    private async Task DeleteSession()
+    {
+        await _sessionStore!.DeleteAsync(current.Id);
+        sessions.Remove(current);
+        if (sessions.Count == 0)
+        {
+            await NewSession();
+        }
+        else
+        {
+            current = sessions[0];
+            sessionId = current.Id;
+        }
+    }
+
+    private async Task Send()
+    {
+        if (string.IsNullOrWhiteSpace(input) || sending) return;
+
+        sending = true;
+        error = null;
+        streaming = "";
+        try
+        {
+            var canvasTools = new CanvasTools(Store, Document);
+            var workspaceTools = new WorkspaceTools(ProjectStore.OpenProject(ProjectName));
+            var memoryTools = new MemoryTools(ProjectStore.OpenProject(ProjectName));
+            var tools = new List<AITool>
+            {
+                AIFunctionFactory.Create(canvasTools.CreateTextNode),
+                AIFunctionFactory.Create(canvasTools.UpdateTextNode),
+                AIFunctionFactory.Create(canvasTools.GetCanvasSummary),
+                AIFunctionFactory.Create(workspaceTools.ReadWorkspaceFile),
+                AIFunctionFactory.Create(workspaceTools.WriteWorkspaceFile),
+                AIFunctionFactory.Create(memoryTools.Remember),
+                AIFunctionFactory.Create(memoryTools.Recall),
+            };
+
+            var message = input;
+            input = "";
+            await foreach (var chunk in _runtime!.SendAsync(current, message, tools))
+            {
+                streaming += chunk;
+                await InvokeAsync(StateHasChanged);
+            }
+
+            streaming = "";
+            await OnChanged.InvokeAsync();
+        }
+        catch (Exception ex)
+        {
+            error = ex.Message;
+        }
+        finally
+        {
+            sending = false;
+        }
+    }
+}

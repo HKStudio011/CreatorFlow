@@ -42,6 +42,11 @@
     }
 </div>
 
+@if (_store is not null)
+{
+    <AgentChat ProjectName="@ProjectName" Document="_document" Store="_store" OnChanged="HandleAgentChanged" />
+}
+
 @code {
     private const int PreviewMaxBytes = 25 * 1024 * 1024;
 
@@ -227,6 +232,13 @@
         BuildDiagram();
         loadError = null;
         status = "Canvas mới đã sẵn sàng (bấm Lưu để ghi đè).";
+    }
+
+    /// <summary>Rebuilds the diagram after the agent modified the shared document.</summary>
+    private void HandleAgentChanged()
+    {
+        BuildDiagram();
+        _ = BuildAssetUrlsAsync(ProjectStore.OpenProject(ProjectName!), _generation);
     }
 
     private static string? NodeIdOf(Blazor.Diagrams.Core.Anchors.Anchor anchor) => anchor switch
