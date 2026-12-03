@@ -9,20 +9,52 @@
 @using CreatorFlow.UI.Components.Canvas
 @inject ProjectStore ProjectStore
 
-<h1 class="text-2xl font-bold">Canvas — @ProjectName</h1>
+<div class="canvas-page" style="position:relative;height:85vh">
+    <div class="cf-overlay cf-overlay-topleft cf-overlay-menu">
+        <span class="cf-section-title">PROJECT</span>
+        <strong>@ProjectName</strong>
+        <span class="cf-muted">@_document.Nodes.Count nodes · @_document.Edges.Count edges</span>
+    </div>
 
-<div class="mt-3 flex flex-wrap items-center gap-2 text-sm">
-    <button class="cf-btn" disabled="@_loading" @onclick="AddTextNode">+ Text</button>
-    <label class="cf-btn">
-        + Asset (ảnh/video/audio)
-        <InputFile OnChange="AddAssetAsync" class="hidden" accept="image/*,video/*,audio/*" />
-    </label>
-    <button class="cf-btn-primary" disabled="@_loading" @onclick="SaveAsync">Lưu</button>
-    @if (!string.IsNullOrEmpty(status))
+    <div style="position:absolute;inset:0">
+        @if (_diagram is not null)
+        {
+            <CascadingValue Value="_diagram" @key="_diagram">
+                <DiagramCanvas />
+            </CascadingValue>
+        }
+    </div>
+
+    <div class="cf-overlay-bottomcenter">
+        <div class="cf-overlay cf-overlay-menu">
+            <button class="cf-btn" disabled="@_loading" @onclick="AddTextNode">+ Text</button>
+            <label class="cf-btn">
+                + Asset
+                <InputFile OnChange="AddAssetAsync" class="hidden" accept="image/*,video/*,audio/*" />
+            </label>
+            <button class="cf-btn-primary" disabled="@_loading" @onclick="SaveAsync">Lưu</button>
+        </div>
+    </div>
+
+    <button class="cf-agent-orb" title="Toonflow Agent" @onclick="() => agentVisible = !agentVisible">✦</button>
+
+    @if (_store is not null)
     {
-        <span class="cf-muted">@status</span>
+        <div class="cf-agent-panel" hidden="@(!agentVisible)">
+            <div class="cf-agent-panel-header">
+                <span class="cf-section-title">AGENT</span>
+            </div>
+            <div class="cf-agent-panel-body">
+                <AgentChat @key="ProjectName" ProjectName="@ProjectName" Document="_document" Store="_store" OnChanged="HandleAgentChanged" />
+            </div>
+        </div>
     }
 </div>
+
+@if (!string.IsNullOrEmpty(status))
+{
+    <div class="cf-muted mt-2 text-sm">@status</div>
+}
 @if (!string.IsNullOrEmpty(loadError))
 {
     <p class="mt-2 text-sm cf-error">@loadError</p>
@@ -33,21 +65,8 @@
     <p class="mt-2 text-sm cf-error">@error</p>
 }
 
-<div class="mt-4" style="height: 70vh; border: 1px solid #ddd;">
-    @if (_diagram is not null)
-    {
-        <CascadingValue Value="_diagram" @key="_diagram">
-            <DiagramCanvas />
-        </CascadingValue>
-    }
-</div>
-
-@if (_store is not null)
-{
-    <AgentChat @key="ProjectName" ProjectName="@ProjectName" Document="_document" Store="_store" OnChanged="HandleAgentChanged" />
-}
-
 @code {
+    private bool agentVisible = true;
     private const int PreviewMaxBytes = 25 * 1024 * 1024;
 
     /// <summary>Project whose canvas is displayed (route parameter).</summary>

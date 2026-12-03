@@ -151,4 +151,127 @@ body {
   background: rgba(63, 199, 178, 0.15) !important;
   color: var(--cf-accent) !important;
 }
+/* Sidebar brand + footer (Toonflow-like). */
+.sidebar {
+  display: flex;
+  flex-direction: column;
+  padding: 14px 10px;
+}
+.sidebar-brand {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 0 8px 18px;
+}
+.brand-dot {
+  width: 26px;
+  height: 26px;
+  border-radius: 8px;
+  background: linear-gradient(145deg, var(--cf-accent), #3765c6 70%, #765bd3);
+  box-shadow: inset 0 1px 0 #ffffff52;
+  flex-shrink: 0;
+}
+.brand-name {
+  font-size: 18px;
+  font-weight: 650;
+  letter-spacing: -0.5px;
+  color: var(--cf-text);
+}
+.sidebar-footer {
+  margin-top: auto;
+  padding: 12px 8px 0;
+  font-size: 11px;
+  border-top: 1px solid var(--cf-border);
+}
 main article.content { background: var(--cf-bg); }
+
+/* Toonflow-style floating overlays on the canvas. */
+.cf-overlay {
+  position: absolute;
+  z-index: 5;
+  background: color-mix(in srgb, var(--cf-panel) 85%, transparent);
+  backdrop-filter: blur(6px);
+  border: 1px solid var(--cf-border);
+  border-radius: 6px;
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.35);
+  color: var(--cf-text);
+}
+.cf-overlay-topleft { top: 15px; left: 15px; }
+.cf-overlay-bottomcenter {
+  bottom: 15px;
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.cf-overlay-menu {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 10px;
+  font-size: 12px;
+}
+
+/* The agent orb: Toonflow's signature gradient button that toggles the floating agent panel. */
+.cf-agent-orb {
+  position: absolute;
+  bottom: 15px;
+  right: 15px;
+  z-index: 6;
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  border: 1px solid color-mix(in srgb, var(--cf-accent) 40%, var(--cf-border));
+  cursor: pointer;
+  background:
+    radial-gradient(ellipse at 22% 15%, #adfff0, transparent 50%),
+    radial-gradient(ellipse at 85% 85%, #b29aff, transparent 55%),
+    linear-gradient(150deg, #10aec1, #3765c6 60%, #765bd3);
+  box-shadow: inset 0 1px 0 #ffffff52, 0 2px 10px rgba(0, 0, 0, 0.4);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: #f4fffe;
+  font-size: 16px;
+  transition: transform 180ms ease, box-shadow 180ms ease;
+}
+.cf-agent-orb:hover {
+  transform: translateY(-1px);
+  box-shadow: inset 0 1px 0 #ffffff70, 0 4px 14px rgba(0, 0, 0, 0.5);
+}
+.cf-agent-orb:active { transform: scale(0.95); }
+
+/* Floating agent panel on the right, resizable by CSS variable --agentWidth. */
+.cf-agent-panel {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  width: var(--agentWidth, 300px);
+  background: color-mix(in srgb, var(--cf-panel) 92%, transparent);
+  backdrop-filter: blur(8px);
+  border-left: 1px solid var(--cf-border);
+  display: flex;
+  flex-direction: column;
+  z-index: 7;
+}
+.cf-agent-panel[hidden] { display: none; }
+.cf-agent-panel-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--cf-border);
+}
+.cf-agent-panel-header .cf-section-title { margin: 0; }
+.cf-agent-panel-body {
+  flex: 1;
+  overflow-y: auto;
+  padding: 10px 12px;
+}
+.cf-agent-panel-footer {
+  padding: 10px 12px;
+  border-top: 1px solid var(--cf-border);
+}
+
