@@ -1,0 +1,25 @@
+{
+  "videoClips": [
+    {
+      "id": "ec7674426fa0425291621744f432bd7b",
+      "assetPath": "assets/a-red.png",
+      "duration": 2,
+      "order": 0,
+      "start": 0
+    },
+    {
+      "id": "d2470c7a4abe448b946b35dcd5313cff",
+      "assetPath": "assets/b-blue.png",
+      "duration": 3,
+      "order": 1,
+      "start": 2
+    }
+  ],
+  "audioClip": {
+    "id": "3cff708197cb4542a22348c5f52141f5",
+    "assetPath": "assets/test-tone-2s.wav",
+    "duration": 0,
+    "order": 0,
+    "start": 0
+  }
+}

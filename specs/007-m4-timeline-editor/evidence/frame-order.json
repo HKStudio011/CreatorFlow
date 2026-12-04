@@ -1,0 +1,109 @@
+{
+  "method": "FFmpeg decoded one frame at each timestamp, scaled the full frame to 1x1 with flags=area, and emitted exactly three rgb24 raw bytes to memory. No screenshot or extracted frame image was written.",
+  "pixelFormat": "rgb24",
+  "sampleFrameSize": "1x1",
+  "tolerancePerChannel": 8,
+  "expectedClips": [
+    {
+      "id": "A",
+      "color": "red",
+      "rgb": [
+        255,
+        0,
+        0
+      ],
+      "startSeconds": 0,
+      "endSeconds": 2
+    },
+    {
+      "id": "B",
+      "color": "blue",
+      "rgb": [
+        0,
+        0,
+        255
+      ],
+      "startSeconds": 2,
+      "endSeconds": 5
+    }
+  ],
+  "files": [
+    {
+      "fileName": "no-audio.mp4",
+      "samples": [
+        {
+          "timeSeconds": 1,
+          "expectedClip": "A",
+          "expectedRgb": [
+            255,
+            0,
+            0
+          ],
+          "actualRgb": [
+            252,
+            2,
+            2
+          ],
+          "maximumAbsoluteChannelError": 3,
+          "passed": true
+        },
+        {
+          "timeSeconds": 4,
+          "expectedClip": "B",
+          "expectedRgb": [
+            0,
+            0,
+            255
+          ],
+          "actualRgb": [
+            0,
+            0,
+            250
+          ],
+          "maximumAbsoluteChannelError": 5,
+          "passed": true
+        }
+      ],
+      "passed": true
+    },
+    {
+      "fileName": "with-audio.mp4",
+      "samples": [
+        {
+          "timeSeconds": 1,
+          "expectedClip": "A",
+          "expectedRgb": [
+            255,
+            0,
+            0
+          ],
+          "actualRgb": [
+            252,
+            2,
+            2
+          ],
+          "maximumAbsoluteChannelError": 3,
+          "passed": true
+        },
+        {
+          "timeSeconds": 4,
+          "expectedClip": "B",
+          "expectedRgb": [
+            0,
+            0,
+            255
+          ],
+          "actualRgb": [
+            0,
+            0,
+            250
+          ],
+          "maximumAbsoluteChannelError": 5,
+          "passed": true
+        }
+      ],
+      "passed": true
+    }
+  ],
+  "passed": true
+}
