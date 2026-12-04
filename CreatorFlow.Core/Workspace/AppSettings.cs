@@ -19,6 +19,12 @@ public sealed class AppSettings
     /// <summary>Base URL of the local ComfyUI server.</summary>
     public string ComfyUiUrl { get; set; } = "http://127.0.0.1:8188";
 
+    /// <summary>Executable name or absolute path of FFmpeg.</summary>
+    public string FFmpegPath { get; set; } = "ffmpeg";
+
+    /// <summary>Executable name or absolute path of FFprobe.</summary>
+    public string FFprobePath { get; set; } = "ffprobe";
+
     /// <summary>UI language code (e.g. <c>vi</c>, <c>en</c>).</summary>
     public string Language { get; set; } = "vi";
 

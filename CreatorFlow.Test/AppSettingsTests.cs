@@ -24,10 +24,14 @@ public class AppSettingsTests
         {
             var settings = AppSettings.Load(path); // defaults when missing
             Assert.Equal("http://localhost:1234/v1", settings.LlmBaseUrl);
+            Assert.Equal("ffmpeg", settings.FFmpegPath);
+            Assert.Equal("ffprobe", settings.FFprobePath);
 
             settings.LlmBaseUrl = "http://localhost:8000";
             settings.LlmApiKey = "sk-test";
             settings.ComfyUiUrl = "http://127.0.0.1:9999";
+            settings.FFmpegPath = @"C:\Media Tools\ffmpeg.exe";
+            settings.FFprobePath = @"C:\Media Tools\ffprobe.exe";
             settings.Save();
 
             var loaded = AppSettings.Load(path);
@@ -35,6 +39,8 @@ public class AppSettingsTests
             Assert.Equal("sk-test", loaded.LlmApiKey);
             Assert.Equal("http://127.0.0.1:9999", loaded.ComfyUiUrl);
             Assert.Equal("vi", loaded.Language);
+            Assert.Equal(@"C:\Media Tools\ffmpeg.exe", loaded.FFmpegPath);
+            Assert.Equal(@"C:\Media Tools\ffprobe.exe", loaded.FFprobePath);
         }
         finally { Cleanup(root); }
     }
