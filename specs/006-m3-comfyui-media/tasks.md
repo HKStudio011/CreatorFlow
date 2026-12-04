@@ -52,8 +52,9 @@
 
 ### Task 8: T008 Verify + commit
 
-- [ ] T008 Full suite pass (71 + mới); build 2 host 0 error; `npm run build` trước; commit theo nhóm (core+test / ui+acceptance / evidence).
-  - Verified 2026-12-04: **90/90 tests pass**, Windows + Linux build **0 warning/0 error**, Vite build thành công. Commit đang thực hiện; T007 vẫn mở.
+- [x] T008 Full suite pass (71 + mới); build 2 host 0 error; `npm run build` trước; commit theo nhóm (core+test / ui+acceptance / evidence).
+  - Verified 2026-12-04: **90/90 tests pass**, Windows + Linux build **0 warning/0 error**, Vite build thành công.
+  - Commits: `7ea2e17` (Core + tests), `c32305c` (UI + review/docs). Evidence commit chờ T007; acceptance ComfyUI thật vẫn mở.
 
 ---
 
