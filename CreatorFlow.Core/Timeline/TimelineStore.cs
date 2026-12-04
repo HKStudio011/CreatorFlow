@@ -141,6 +141,9 @@ public sealed class TimelineStore
         }
     }
 
+    internal string ResolveAssetPath(string assetPath) =>
+        WorkspacePaths.ResolveWithin(_files.RootDirectory, assetPath);
+
     private TimelineClip AddVideoClip(TimelineDocument document, string assetPath, double duration)
     {
         var clip = new TimelineClip
