@@ -16,7 +16,7 @@
         <label>
             <span>Project</span>
             <select class="cf-select" value="@_selectedProject" @onchange="ProjectChangedAsync"
-                    disabled="@(_loading || _busy || _playing)">
+                    disabled="@(_loading || _busy || _playing || _exporting)">
                 @if (string.IsNullOrEmpty(_selectedProject))
                 {
                     <option value="">Chọn project</option>
@@ -53,7 +53,7 @@
                     </div>
                     <button class="@(_playing ? "cf-btn-amber" : "cf-btn-primary")"
                             @onclick="TogglePlayAllAsync"
-                            disabled="@(_busy || _loading || !_timelineLoaded || _document.VideoClips.Count == 0)">
+                            disabled="@(_busy || _loading || _exporting || !_timelineLoaded || _document.VideoClips.Count == 0)">
                         @(_playing ? "Dừng phát" : "Phát tất cả")
                     </button>
                 </div>
@@ -268,6 +268,55 @@
             }
         </section>
 
+        <section class="timeline-export" aria-labelledby="timeline-export-heading">
+            <div class="timeline-export-heading">
+                <div>
+                    <h2 id="timeline-export-heading">Export MP4</h2>
+                    <p>1920×1080 · 24 fps · H.264/yuv420p · AAC khi có audio nền</p>
+                </div>
+                <button class="cf-btn-primary" @onclick="ExportTimelineAsync" disabled="@(!CanExport)">
+                    @(_exporting ? "Đang export…" : _exportTask?.Status == "error" ? "Thử export lại" : "Export MP4")
+                </button>
+            </div>
+
+            @if (_exportTask is not null)
+            {
+                <div class="timeline-export-state is-@_exportTask.Status">
+                    <div class="timeline-export-status" role="status" aria-live="polite">
+                        <strong>@ExportStatusText</strong>
+                        <span>@ExportProgressText</span>
+                    </div>
+                    <progress class="timeline-export-progress" max="1" value="@ExportProgressValue"
+                              aria-label="Tiến trình export">@ExportProgressText</progress>
+
+                    @if (!string.IsNullOrWhiteSpace(_exportTask.CurrentClip))
+                    {
+                        <div class="timeline-export-clip">
+                            <span>Clip hiện tại</span>
+                            <strong title="@_exportTask.CurrentClip">@Path.GetFileName(_exportTask.CurrentClip)</strong>
+                        </div>
+                    }
+                    else if (_exporting)
+                    {
+                        <p class="timeline-export-detail">Đang kiểm tra asset và probe lại duration video…</p>
+                    }
+
+                    @if (!string.IsNullOrWhiteSpace(_exportTask.OutputPath))
+                    {
+                        <div class="timeline-export-output">
+                            <span>Output</span>
+                            <code>@_exportTask.OutputPath</code>
+                        </div>
+                    }
+                    @if (!string.IsNullOrWhiteSpace(_exportTask.ErrorMessage))
+                    {
+                        <p class="cf-error timeline-export-error" role="alert">@_exportTask.ErrorMessage</p>
+                    }
+                </div>
+            }
+            <p class="timeline-export-note">Mỗi lần export tạo một MP4 mới trong <code>exports/</code>, không ghi đè file cũ.</p>
+        </section>
+
         <footer class="timeline-summary">
             <span>Tổng video: <strong>@FormatDuration(TotalDuration)</strong></span>
             <span>Phát tất cả là preview hình tuần tự; audio nền không được đồng bộ tại đây.</span>
@@ -285,6 +334,8 @@
     private IWorkspaceFiles? _files;
     private TimelineStore? _store;
     private CancellationTokenSource? _playCancellation;
+    private CancellationTokenSource? _exportCancellation;
+    private ExportTask? _exportTask;
     private string? _selectedProject;
     private string? _selectedAssetPath;
     private string? _selectedAudioPath;
@@ -300,9 +351,11 @@
     private int _generation;
     private int _previewGeneration;
     private int _audioPreviewGeneration;
+    private int _exportAttempt;
     private bool _loading;
     private bool _busy;
     private bool _playing;
+    private bool _exporting;
     private bool _timelineLoaded;
     private bool _previewLoading;
     private bool _audioPreviewLoading;
@@ -310,6 +363,10 @@
     private sealed record AssetOption(string Name, string Path, MediaAssetKind Kind);
 
     private sealed record PreviewResult(string? Url, string? Error);
+
+    private sealed record ProbedDuration(TimelineClip Clip, double Duration);
+
+    private sealed record ClipState(TimelineClip Clip, double Duration, int Order, double Start);
 
     private TimelineClip? SelectedClip => OrderedClips().FirstOrDefault(clip => clip.Id == _selectedClipId);
 
@@ -321,7 +378,30 @@
         .Where(asset => asset.Kind == MediaAssetKind.Audio)
         .ToList();
 
-    private bool CanEdit => _timelineLoaded && !_loading && !_busy && !_playing;
+    private bool CanEdit => _timelineLoaded && !_loading && !_busy && !_playing && !_exporting;
+
+    private bool CanExport => CanEdit && _files is not null && _store is not null;
+
+    private double ExportProgress
+    {
+        get
+        {
+            var progress = _exportTask?.Progress ?? 0;
+            return double.IsFinite(progress) ? Math.Clamp(progress, 0, 1) : 0;
+        }
+    }
+
+    private string ExportProgressText => $"{ExportProgress * 100:0}%";
+
+    private string ExportProgressValue => ExportProgress.ToString("0.###", CultureInfo.InvariantCulture);
+
+    private string ExportStatusText => _exportTask?.Status switch
+    {
+        "running" => "Đang export MP4",
+        "done" => "Export hoàn tất",
+        "error" => "Export chưa hoàn tất",
+        _ => "Đang chuẩn bị export",
+    };
 
     private double TotalDuration => _document.VideoClips.Sum(clip => clip.Duration);
 
@@ -339,9 +419,11 @@
 
     private async Task SelectProjectAsync(string? projectName)
     {
-        if (string.IsNullOrWhiteSpace(projectName)) return;
+        if (string.IsNullOrWhiteSpace(projectName) || _exporting) return;
 
         var generation = ++_generation;
+        _exportAttempt++;
+        _exportTask = null;
         StopPlayback();
         _previewGeneration++;
         _audioPreviewGeneration++;
@@ -603,6 +685,234 @@
         }
     }
 
+    private async Task ExportTimelineAsync()
+    {
+        if (!CanExport || _files is null || _store is null) return;
+
+        var files = _files;
+        var store = _store;
+        var document = _document;
+        var generation = _generation;
+        var attempt = ++_exportAttempt;
+        var ffmpegPath = AppSettings.FFmpegPath;
+        var ffprobePath = AppSettings.FFprobePath;
+        var cancellation = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
+        AutosaveExportProbe? probe = null;
+        string? serviceTaskId = null;
+        var validated = false;
+        var finished = false;
+
+        _exportCancellation = cancellation;
+        _exporting = true;
+        _error = null;
+        _notice = null;
+        _exportTask = new ExportTask { Status = "pending" };
+
+        try
+        {
+            ValidateTimelineForExport(document, files);
+            validated = true;
+
+            var exportDocument = CloneTimeline(document);
+            var videoClips = document.VideoClips
+                .OrderBy(clip => clip.Order)
+                .Where(clip => MediaAssetTypes.GetKind(clip.AssetPath) == MediaAssetKind.Video)
+                .ToList();
+            var runner = new ProcessRunner();
+            probe = new AutosaveExportProbe(
+                new FfprobeMediaProbe(runner, ffprobePath),
+                videoClips,
+                updates => InvokeAsync(async () =>
+                {
+                    await SaveProbedDurationsAsync(document, store, updates);
+                    StateHasChanged();
+                }));
+            var service = new FFmpegExportService(files, probe, runner, ffmpegPath);
+            var progress = new Progress<ExportTask>(task =>
+            {
+                serviceTaskId ??= task.Id;
+                if (finished || attempt != _exportAttempt || generation != _generation
+                    || !ReferenceEquals(document, _document)) return;
+
+                _exportTask = task;
+                _ = InvokeAsync(StateHasChanged);
+            });
+
+            var result = await service.ExportAsync(exportDocument, progress, cancellation.Token);
+            finished = true;
+            if (attempt != _exportAttempt || generation != _generation
+                || !ReferenceEquals(document, _document)) return;
+
+            _exportTask = new ExportTask
+            {
+                Id = serviceTaskId ?? _exportTask?.Id ?? Guid.NewGuid().ToString("N"),
+                Status = "done",
+                Progress = 1,
+                OutputPath = result.OutputPath,
+            };
+            if (probe.DurationsChanged)
+                _notice = "Duration video đã được probe lại và tự lưu trước export.";
+        }
+        catch (Exception ex)
+        {
+            finished = true;
+            if (attempt != _exportAttempt || generation != _generation
+                || !ReferenceEquals(document, _document)) return;
+
+            var previous = _exportTask;
+            var detail = ex is OperationCanceledException && cancellation.IsCancellationRequested
+                ? "Export đã bị hủy."
+                : previous?.Status == "error" && !string.IsNullOrWhiteSpace(previous.ErrorMessage)
+                    ? previous.ErrorMessage
+                    : ex.Message;
+            detail = detail.Trim().TrimEnd('.');
+            var preserved = probe?.DurationsChanged == true
+                ? "Các clip và thứ tự vẫn được giữ; duration video mới đã được tự lưu."
+                : "Timeline không bị thay đổi";
+            var message = validated
+                ? $"Không export được MP4. Kiểm tra đường dẫn FFmpeg '{ffmpegPath}', FFprobe '{ffprobePath}', file nguồn và quyền ghi exports/. Chi tiết: {detail}. {preserved}. Sửa lỗi rồi thử lại."
+                : $"Không thể bắt đầu export: {detail}. {preserved}.";
+            _exportTask = new ExportTask
+            {
+                Id = serviceTaskId ?? previous?.Id ?? Guid.NewGuid().ToString("N"),
+                Status = "error",
+                CurrentClip = previous?.CurrentClip,
+                Progress = previous?.Progress ?? 0,
+                ErrorMessage = message,
+            };
+            if (probe?.DurationsChanged == true)
+                _notice = "Duration video mới đã được tự lưu trước khi export gặp lỗi.";
+        }
+        finally
+        {
+            if (ReferenceEquals(_exportCancellation, cancellation))
+            {
+                _exportCancellation = null;
+                if (attempt == _exportAttempt)
+                    _exporting = false;
+            }
+            cancellation.Dispose();
+        }
+    }
+
+    private static void ValidateTimelineForExport(TimelineDocument document, IWorkspaceFiles files)
+    {
+        var clips = document.VideoClips.OrderBy(clip => clip.Order).ToList();
+        if (clips.Count == 0)
+            throw new InvalidOperationException("Timeline đang trống. Thêm ít nhất một shot trước khi export.");
+
+        foreach (var clip in clips)
+        {
+            var kind = MediaAssetTypes.GetKind(clip.AssetPath);
+            if (kind is not MediaAssetKind.Image and not MediaAssetKind.Video)
+                throw new InvalidOperationException($"Shot '{clip.AssetPath}' không phải là ảnh hoặc video được hỗ trợ.");
+            ValidateExportAsset(files, clip.AssetPath);
+            if (kind == MediaAssetKind.Image
+                && (!double.IsFinite(clip.Duration) || clip.Duration < 0.1 || clip.Duration > 60))
+            {
+                throw new InvalidOperationException(
+                    $"Duration ảnh '{clip.AssetPath}' phải từ 0,1 đến 60 giây.");
+            }
+        }
+
+        if (document.AudioClip is not null)
+        {
+            if (MediaAssetTypes.GetKind(document.AudioClip.AssetPath) != MediaAssetKind.Audio)
+                throw new InvalidOperationException($"Audio nền '{document.AudioClip.AssetPath}' không được hỗ trợ.");
+            ValidateExportAsset(files, document.AudioClip.AssetPath);
+        }
+    }
+
+    private static void ValidateExportAsset(IWorkspaceFiles files, string assetPath)
+    {
+        var fullPath = WorkspacePaths.ResolveWithin(files.RootDirectory, assetPath);
+        if (!File.Exists(fullPath))
+            throw new FileNotFoundException($"Không tìm thấy asset '{assetPath}'.", assetPath);
+    }
+
+    private static TimelineDocument CloneTimeline(TimelineDocument source) => new()
+    {
+        VideoClips = source.VideoClips.Select(CloneClip).ToList(),
+        AudioClip = source.AudioClip is null ? null : CloneClip(source.AudioClip),
+    };
+
+    private static TimelineClip CloneClip(TimelineClip clip) => new()
+    {
+        Id = clip.Id,
+        AssetPath = clip.AssetPath,
+        Duration = clip.Duration,
+        Order = clip.Order,
+        Start = clip.Start,
+    };
+
+    private static async Task SaveProbedDurationsAsync(
+        TimelineDocument document,
+        TimelineStore store,
+        IReadOnlyList<ProbedDuration> updates)
+    {
+        var states = document.VideoClips
+            .Select(clip => new ClipState(clip, clip.Duration, clip.Order, clip.Start))
+            .ToList();
+        try
+        {
+            foreach (var update in updates)
+                update.Clip.Duration = update.Duration;
+            store.RecalculateStarts(document);
+            await store.SaveAsync(document);
+        }
+        catch (Exception ex)
+        {
+            document.VideoClips.Clear();
+            document.VideoClips.AddRange(states.Select(state => state.Clip));
+            foreach (var state in states)
+            {
+                state.Clip.Duration = state.Duration;
+                state.Clip.Order = state.Order;
+                state.Clip.Start = state.Start;
+            }
+            throw new InvalidOperationException(
+                $"Không lưu được duration video đã probe lại vào timeline.json: {ex.Message}", ex);
+        }
+    }
+
+    private sealed class AutosaveExportProbe(
+        IMediaProbe inner,
+        IReadOnlyList<TimelineClip> clips,
+        Func<IReadOnlyList<ProbedDuration>, Task> save) : IMediaProbe
+    {
+        private readonly double?[] _durations = new double?[clips.Count];
+        private int _nextIndex;
+
+        public bool DurationsChanged { get; private set; }
+
+        public async Task<double> GetDurationAsync(
+            string absolutePath, CancellationToken cancellationToken = default)
+        {
+            var index = _nextIndex++;
+            if (index >= clips.Count)
+                throw new InvalidOperationException("FFprobe được gọi ngoài danh sách video của timeline.");
+
+            var duration = await inner.GetDurationAsync(absolutePath, cancellationToken);
+            if (!double.IsFinite(duration) || duration <= 0)
+                return duration;
+
+            _durations[index] = duration;
+            if (index == clips.Count - 1)
+            {
+                var updates = clips.Select((clip, clipIndex) => new ProbedDuration(
+                    clip,
+                    _durations[clipIndex] ?? throw new InvalidOperationException(
+                        $"Chưa probe xong video '{clip.AssetPath}'."))).ToList();
+                if (updates.Any(update => update.Clip.Duration != update.Duration))
+                {
+                    await save(updates);
+                    DurationsChanged = true;
+                }
+            }
+            return duration;
+        }
+    }
+
     private async Task SelectClipAsync(string clipId)
     {
         StopPlayback();
@@ -861,7 +1171,9 @@
         _generation++;
         _previewGeneration++;
         _audioPreviewGeneration++;
+        _exportAttempt++;
         StopPlayback();
+        _exportCancellation?.Cancel();
         _lifetime.Cancel();
         _lifetime.Dispose();
     }
