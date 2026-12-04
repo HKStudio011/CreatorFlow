@@ -13,19 +13,19 @@
 
 ### Task 1: T001 MediaTask model + store
 
-- [ ] T001 `MediaTask` (id, type, status, prompt, params, promptId, outputPaths[], errorMessage, createdUtc, updatedUtc), `MediaTaskStatus` enum, `MediaTaskStore`: load/save/list `mediaTasks/<id>.json` trong project.
+- [x] T001 `MediaTask` (id, type, status, prompt, params, promptId, outputPaths[], errorMessage, createdUtc, updatedUtc), `MediaTaskStatus` enum, `MediaTaskStore`: load/save/list `mediaTasks/<id>.json` trong project.
 
 ### Task 2: T002 ComfyUiClient (REST)
 
-- [ ] T002 `ComfyUiClient`: `SubmitPromptAsync(workflowJson, clientId)` → `prompt_id` (+ xử lý `node_errors`), `GetHistoryAsync(promptId)` → output paths, `DownloadAsync(path)` → bytes, `UploadImageAsync(path)` (optional cho img2img). Bare path `/prompt`, `/history`, `/view`.
+- [x] T002 `ComfyUiClient`: `SubmitPromptAsync(workflowJson, clientId)` → `prompt_id` (+ xử lý `node_errors`), `GetHistoryAsync(promptId)` → output paths, `DownloadAsync(path)` → bytes, `UploadImageAsync(path)` (optional cho img2img). Bare path `/prompt`, `/history`, `/view`.
 
 ### Task 3: T003 ComfyUiMediaProvider + WS progress
 
-- [ ] T003 `ComfyUiMediaProvider`: `SubmitAsync` → tạo MediaTask + prompt_id; WS `/ws?clientId=` cập nhật `executing`/`progress`/`execution_success`/`execution_error` vào task; `DownloadAsync` → lưu vào `assets/` (atomic, exclusive) + cập nhật task outputPaths.
+- [x] T003 `ComfyUiMediaProvider`: `SubmitAsync` → tạo MediaTask + prompt_id; WS `/ws?clientId=` cập nhật `executing`/`progress`/`execution_success`/`execution_error` vào task; `DownloadAsync` → lưu vào `assets/` (atomic, exclusive) + cập nhật task outputPaths.
 
 ### Task 4: T004 [P] Test provider với fake handler (RED trước)
 
-- [ ] T004 `ComfyUiClientTests`: submit → prompt_id đúng; node_errors → exception chi tiết; history → output paths; download → bytes. Provider: task transitions pending→running→done + outputPaths. Viết test TRƯỚC implementation, xem FAIL rồi code.
+- [x] T004 `ComfyUiClientTests`: submit → prompt_id đúng; node_errors → exception chi tiết; history → output paths; download → bytes. Provider: task transitions pending→running→done + outputPaths. Viết test TRƯỚC implementation, xem FAIL rồi code.
 
 **Checkpoint**: provider pass unit test với fake HTTP.
 
@@ -35,11 +35,11 @@
 
 ### Task 5: T005 Media.razor — real generation
 
-- [ ] T005 Media page: submit prompt → tạo task + progress từ WS (step N/M) → preview output (cap 25MB) → "Lưu vào assets" (ghi vào `assets/` của project hiện tại); task list với trạng thái + output path; lỗi mạng/kết nối báo rõ.
+- [x] T005 Media page: submit prompt → tạo task + progress từ WS (step N/M) → preview output (cap 25MB) → "Lưu vào assets" (ghi vào `assets/` của project hiện tại); task list với trạng thái + output path; lỗi mạng/kết nối báo rõ.
 
 ### Task 6: T006 Generation node trên canvas
 
-- [ ] T006 `GenerationNodeWidget.razor`: prompt + Run + progress ngay tại node; khi xong tạo asset node (image/video) có edge từ generation node; node lưu prompt/params/taskId trong `canvas.json`.
+- [x] T006 `GenerationNodeWidget.razor`: prompt + Run + progress ngay tại node; khi xong tạo asset node (image/video) có edge từ generation node; node lưu prompt/params/taskId trong `canvas.json`.
 
 ---
 
@@ -48,10 +48,12 @@
 ### Task 7: T007 Acceptance với ComfyUI thật
 
 - [ ] T007 Với ComfyUI local của user (hỏi nếu chưa chạy): sinh ảnh từ prompt đơn giản → artifact output + task json + log progress (không screenshot). Ghi `specs/006-m3-comfyui-media/evidence/`.
+  - **Blocked 2026-12-04:** `http://127.0.0.1:8188` trả `connection refused`; cần user khởi động ComfyUI + checkpoint/workflow phù hợp.
 
 ### Task 8: T008 Verify + commit
 
 - [ ] T008 Full suite pass (71 + mới); build 2 host 0 error; `npm run build` trước; commit theo nhóm (core+test / ui+acceptance / evidence).
+  - Verified 2026-12-04: **90/90 tests pass**, Windows + Linux build **0 warning/0 error**, Vite build thành công. Commit đang thực hiện; T007 vẫn mở.
 
 ---
 

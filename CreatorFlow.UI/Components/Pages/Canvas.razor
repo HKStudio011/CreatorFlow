@@ -20,7 +20,9 @@
         @if (_diagram is not null)
         {
             <CascadingValue Value="_diagram" @key="_diagram">
-                <DiagramCanvas />
+                <CascadingValue Value="_generationContext">
+                    <DiagramCanvas />
+                </CascadingValue>
             </CascadingValue>
         }
     </div>
@@ -28,6 +30,8 @@
     <div class="cf-overlay-bottomcenter">
         <div class="cf-overlay cf-overlay-menu">
             <button class="cf-btn" disabled="@_loading" @onclick="AddTextNode">+ Text</button>
+            <button class="cf-btn" disabled="@_loading" @onclick="() => AddGenerationNode(CanvasNodeType.ImageGeneration)">+ Image AI</button>
+            <button class="cf-btn" disabled="@_loading" @onclick="() => AddGenerationNode(CanvasNodeType.VideoGeneration)">+ Video AI</button>
             <label class="cf-btn">
                 + Asset
                 <InputFile OnChange="AddAssetAsync" class="hidden" accept="image/*,video/*,audio/*" />
@@ -75,6 +79,7 @@
 
     private BlazorDiagram? _diagram;
     private CanvasStore? _store;
+    private CanvasGenerationContext? _generationContext;
     private CanvasDocument _document = new();
     private readonly Dictionary<string, string> _assetUrls = new();
     private string? error;
@@ -115,6 +120,11 @@
         }
 
         if (generation != _generation) return; // stale: user switched project mid-load
+        _generationContext = new CanvasGenerationContext(
+            ProjectName,
+            _document,
+            _store,
+            EventCallback.Factory.Create<CanvasNode>(this, node => HandleGeneratedAsync(generation, node)));
         BuildDiagram();
         await BuildAssetUrlsAsync(files, generation);
         _loading = false;
@@ -124,9 +134,15 @@
     {
         _diagram = new BlazorDiagram();
         _diagram.RegisterComponent<CanvasNodeModel, CanvasNodeWidget>();
+        _diagram.RegisterComponent<GenerationNodeModel, GenerationNodeWidget>();
 
         foreach (var node in _document.Nodes)
-            _diagram.Nodes.Add(new CanvasNodeModel(node));
+        {
+            CanvasNodeModel model = node.Type is CanvasNodeType.ImageGeneration or CanvasNodeType.VideoGeneration
+                ? new GenerationNodeModel(node)
+                : new CanvasNodeModel(node);
+            _diagram.Nodes.Add(model);
+        }
 
         var modelsById = _diagram.Nodes.OfType<CanvasNodeModel>().ToDictionary(m => m.Node.Id);
         foreach (var edge in _document.Edges)
@@ -182,6 +198,17 @@
         _diagram.Nodes.Add(new CanvasNodeModel(node));
     }
 
+    private void AddGenerationNode(CanvasNodeType type)
+    {
+        if (_diagram is null || _loading) return;
+        var node = _store!.AddNode(_document, type,
+            x: 100 + _document.Nodes.Count * 35,
+            y: 100 + _document.Nodes.Count * 25);
+        node.Data.Prompt = "";
+        node.Data.Workflow = type == CanvasNodeType.VideoGeneration ? "text2video" : "text2img";
+        _diagram.Nodes.Add(new GenerationNodeModel(node));
+    }
+
     private async Task AddAssetAsync(InputFileChangeEventArgs args)
     {
         if (_diagram is null || _store is null || _loading) return;
@@ -224,13 +251,14 @@
 
         // The agent may have changed the document since the diagram was built
         // (e.g. tool calls) — refresh before syncing so nothing is lost.
-        var models = _diagram.Nodes.OfType<CanvasNodeModel>().ToList();
-        if (CanvasSignature.Compute(_document.Nodes) != CanvasSignature.Compute(models.Select(m => m.Node))
+        if (CanvasSignature.Compute(_document.Nodes) != CanvasSignature.Compute(
+                _diagram.Nodes.OfType<CanvasNodeModel>().Select(m => m.Node))
             || _document.Edges.Count != _diagram.Links.Count)
         {
             BuildDiagram();
             await BuildAssetUrlsAsync(ProjectStore.OpenProject(ProjectName!), _generation);
         }
+        var models = _diagram.Nodes.OfType<CanvasNodeModel>().ToList();
         foreach (var model in models)
         {
             model.Node.X = model.Position.X;
@@ -254,11 +282,43 @@
 
     private void ResetCanvas()
     {
+        var generation = ++_generation;
         _document = new CanvasDocument();
         _assetUrls.Clear();
+        if (ProjectName is not null && _store is not null)
+        {
+            _generationContext = new CanvasGenerationContext(
+                ProjectName,
+                _document,
+                _store,
+                EventCallback.Factory.Create<CanvasNode>(this, node => HandleGeneratedAsync(generation, node)));
+        }
         BuildDiagram();
         loadError = null;
         status = "Canvas mới đã sẵn sàng (bấm Lưu để ghi đè).";
+    }
+
+    private async Task HandleGeneratedAsync(int generation, CanvasNode outputNode)
+    {
+        if (_diagram is null || generation != _generation) return;
+
+        var outputModel = new CanvasNodeModel(outputNode);
+        _diagram.Nodes.Add(outputModel);
+        var edge = _document.Edges.LastOrDefault(e => e.Target == outputNode.Id);
+        var sourceModel = edge is null
+            ? null
+            : _diagram.Nodes.OfType<CanvasNodeModel>().FirstOrDefault(m => m.Node.Id == edge.Source);
+        if (edge is not null && sourceModel is not null)
+        {
+            _diagram.Links.Add(new LinkModel(
+                edge.Id,
+                sourceModel.GetPort(PortAlignment.Right)!,
+                outputModel.GetPort(PortAlignment.Left)!));
+        }
+
+        await BuildAssetUrlsAsync(ProjectStore.OpenProject(ProjectName!), _generation);
+        await SaveAsync();
+        status = $"Đã tạo output {outputNode.Data.AssetPath} và liên kết vào canvas.";
     }
 
     /// <summary>Rebuilds the diagram after the agent modified the shared document.</summary>

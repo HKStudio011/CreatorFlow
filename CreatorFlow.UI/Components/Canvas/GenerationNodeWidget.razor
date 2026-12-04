@@ -1,0 +1,163 @@
+@using Blazor.Diagrams.Components.Renderers
+@using CreatorFlow.Core.Canvas
+@using CreatorFlow.Core.Media
+@using CreatorFlow.Core.Workspace
+@inject ProjectStore ProjectStore
+@inject AppSettings AppSettings
+
+<div class="cf-node generation-node">
+    <div class="cf-node-title">@Node.Title</div>
+
+    <textarea class="generation-prompt" rows="4" placeholder="Prompt cho generation…"
+              @bind="Node.Node.Data.Prompt" @bind:event="oninput"
+              @onkeydown:stopPropagation />
+
+    <div class="generation-runline">
+        <input class="cf-input generation-workflow" @bind="Node.Node.Data.Workflow"
+               placeholder="Workflow" aria-label="Workflow" disabled="@_running" />
+        <button class="cf-btn-primary" @onclick="RunAsync"
+                disabled="@(_running || string.IsNullOrWhiteSpace(Node.Node.Data.Prompt))">
+            @(_running ? "…" : "Run")
+        </button>
+    </div>
+
+    @if (_task?.ProgressMax is > 0)
+    {
+        <div class="generation-progress" role="progressbar" aria-valuenow="@_task.ProgressValue" aria-valuemax="@_task.ProgressMax">
+            <span style="width:@ProgressPercent%"></span>
+        </div>
+        <small class="cf-muted">Step @_task.ProgressValue / @_task.ProgressMax</small>
+    }
+    else if (_task is not null)
+    {
+        <small class="cf-muted">@StatusText</small>
+    }
+
+    @if (!string.IsNullOrWhiteSpace(_error))
+    {
+        <small class="cf-error">@_error</small>
+    }
+
+    @foreach (var port in Node.Ports)
+    {
+        <PortRenderer Port="port" />
+    }
+</div>
+
+@code {
+    private MediaTask? _task;
+    private string? _loadedTaskId;
+    private string? _error;
+    private bool _running;
+
+    /// <summary>Generation node model supplied by Z.Blazor.Diagrams.</summary>
+    [Parameter, EditorRequired]
+    public GenerationNodeModel Node { get; set; } = null!;
+
+    /// <summary>Shared project, document, store, and output callback supplied by the canvas page.</summary>
+    [CascadingParameter]
+    public CanvasGenerationContext Context { get; set; } = null!;
+
+    /// <summary>Restores the latest task state when reopening a saved canvas.</summary>
+    protected override async Task OnParametersSetAsync()
+    {
+        var taskId = Node.Node.Data.TaskId;
+        if (string.IsNullOrWhiteSpace(taskId) || taskId == _loadedTaskId || string.IsNullOrWhiteSpace(Context.ProjectName))
+            return;
+
+        _loadedTaskId = taskId;
+        try
+        {
+            var files = ProjectStore.OpenProject(Context.ProjectName);
+            _task = await new MediaTaskStore(files).LoadAsync(taskId);
+        }
+        catch (FileNotFoundException)
+        {
+            _error = "Task đã lưu không còn tồn tại trong mediaTasks/.";
+        }
+    }
+
+    private async Task RunAsync()
+    {
+        var prompt = Node.Node.Data.Prompt?.Trim();
+        if (_running || string.IsNullOrWhiteSpace(prompt)) return;
+
+        _running = true;
+        _error = null;
+        var workflowName = string.IsNullOrWhiteSpace(Node.Node.Data.Workflow)
+            ? (Node.Node.Type == CanvasNodeType.VideoGeneration ? "text2video" : "text2img")
+            : Node.Node.Data.Workflow!;
+        Node.Node.Data.Workflow = workflowName;
+
+        try
+        {
+            var files = ProjectStore.OpenProject(Context.ProjectName);
+            var taskStore = new MediaTaskStore(files);
+            using var http = new HttpClient();
+            var provider = new ComfyUiMediaProvider(
+                new ComfyUiClient(http, AppSettings.ComfyUiUrl), taskStore, files);
+            var taskType = Node.Node.Type == CanvasNodeType.VideoGeneration
+                ? MediaTaskType.TextToVideo
+                : MediaTaskType.TextToImage;
+
+            using var workflow = await WorkflowTemplates.LoadAsync(files, workflowName, prompt);
+            _task = await provider.SubmitAsync(taskType, prompt, workflow);
+            _task.Workflow = workflowName;
+            _task.Params = new Dictionary<string, string>(Node.Node.Data.Params);
+            await taskStore.SaveAsync(_task);
+            Node.Node.Data.TaskId = _task.Id;
+            _loadedTaskId = _task.Id;
+            Node.Refresh();
+
+            while (_task.Status is MediaTaskStatus.Pending or MediaTaskStatus.Running)
+            {
+                await Task.Delay(400);
+                _task = await taskStore.LoadAsync(_task.Id);
+                Node.Refresh();
+            }
+
+            if (_task.Status == MediaTaskStatus.Error)
+            {
+                _error = _task.ErrorMessage ?? "ComfyUI generation thất bại.";
+                return;
+            }
+
+            await provider.DownloadAsync(_task);
+            if (_task.OutputPaths.Count == 0)
+                throw new InvalidOperationException("ComfyUI không trả output nào cho task này.");
+
+            for (var index = 0; index < _task.OutputPaths.Count; index++)
+            {
+                var outputNode = Context.Store.AddNode(Context.Document,
+                    Node.Node.Type == CanvasNodeType.VideoGeneration ? CanvasNodeType.Video : CanvasNodeType.Image,
+                    Node.Node.X + 340,
+                    Node.Node.Y + index * 240);
+                outputNode.Data.AssetPath = _task.OutputPaths[index];
+                Context.Store.AddEdge(Context.Document, Node.Node.Id, outputNode.Id);
+                await Context.OnGenerated.InvokeAsync(outputNode);
+            }
+        }
+        catch (Exception ex)
+        {
+            _error = ex.Message;
+        }
+        finally
+        {
+            _running = false;
+            Node.Refresh();
+        }
+    }
+
+    private int ProgressPercent => _task?.ProgressMax is > 0 && _task.ProgressValue is not null
+        ? Math.Clamp(_task.ProgressValue.Value * 100 / _task.ProgressMax.Value, 0, 100)
+        : 0;
+
+    private string StatusText => _task?.Status switch
+    {
+        MediaTaskStatus.Pending => "Chờ gửi",
+        MediaTaskStatus.Running => "Đang kết nối / chờ ComfyUI…",
+        MediaTaskStatus.Done => "Hoàn tất",
+        MediaTaskStatus.Error => "Lỗi",
+        _ => "",
+    };
+}

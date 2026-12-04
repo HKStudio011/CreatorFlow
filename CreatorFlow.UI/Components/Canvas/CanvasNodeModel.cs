@@ -8,7 +8,7 @@ namespace CreatorFlow.UI.Components.Canvas;
 /// <see cref="NodeModel"/> that carries the domain <see cref="CanvasNode"/> so
 /// the diagram can be synced back into <c>canvas.json</c> on save.
 /// </summary>
-public sealed class CanvasNodeModel : NodeModel
+public class CanvasNodeModel : NodeModel
 {
     /// <summary>Wraps a domain node, positioning it at its saved coordinates.</summary>
     public CanvasNodeModel(CanvasNode node)
@@ -21,6 +21,8 @@ public sealed class CanvasNodeModel : NodeModel
             CanvasNodeType.Image => "Image",
             CanvasNodeType.Video => "Video",
             CanvasNodeType.Audio => "Audio",
+            CanvasNodeType.ImageGeneration => "Image generation",
+            CanvasNodeType.VideoGeneration => "Video generation",
             _ => "Node",
         };
 

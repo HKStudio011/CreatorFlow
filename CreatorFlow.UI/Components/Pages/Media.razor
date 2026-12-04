@@ -1,89 +1,307 @@
 @page "/media"
+@using CreatorFlow.Core.Media
 @using CreatorFlow.Core.Workspace
+@implements IDisposable
 @inject ProjectStore ProjectStore
+@inject AppSettings AppSettings
 
-<h1 class="text-2xl font-bold">Media generation — ComfyUI</h1>
-
-<div class="mt-4 flex gap-6 text-sm">
-    <div class="flex-1">
-        <div class="cf-section-title">WORKFLOW</div>
-        <select class="cf-select mt-1 w-full" @bind="workflow">
-            <option value="text2img">text2img — SDXL base</option>
-            <option value="img2img">img2img — biến thể</option>
-            <option value="text2video">text2video — Wan 2.1</option>
-        </select>
-
-        <div class="cf-section-title mt-4">PROMPT</div>
-        <textarea class="cf-input mt-1 w-full" rows="4" @bind="prompt" @bind:event="oninput"></textarea>
-
-        <div class="mt-3 flex flex-wrap gap-4 cf-muted text-xs">
-            <span>model: <b>sdxl-base-1.0</b></span>
-            <span>steps: <b>28</b></span>
-            <span>cfg: <b>6.5</b></span>
-            <span>seed: <b>42</b></span>
-        </div>
-
-        <div class="mt-4 flex items-center gap-3">
-            <button class="cf-btn-primary" @onclick="StartGeneration">Tạo</button>
-            @if (running)
-            {
-                <span class="cf-accent text-xs">● running · step @step/28</span>
-            }
-        </div>
-        @if (running)
-        {
-            <div class="mt-3 h-2 w-full overflow-hidden rounded bg-[var(--cf-panel)]">
-                <div class="h-full bg-[var(--cf-accent)]" style="width:@(step * 100 / 28)%"></div>
-            </div>
-        }
+<div class="media-header">
+    <div>
+        <h1>Media generation</h1>
+        <p>Tạo ảnh bằng ComfyUI local và lưu output vào project.</p>
     </div>
-
-    <div style="width:280px;flex-shrink:0">
-        <div class="cf-section-title">KẾT QUẢ</div>
-        <div class="mt-1 flex h-48 items-center justify-center rounded border border-[var(--cf-border)] bg-[var(--cf-panel)] cf-muted text-xs">
-            @if (hasResult)
+    <label>
+        <span>Project</span>
+        <select class="cf-select" value="@_selectedProject" @onchange="ProjectChanged" disabled="@_submitting">
+            @foreach (var project in _projects)
             {
-                <span>outputs/image_0001.png</span>
+                <option value="@project.Name">@project.Name</option>
+            }
+        </select>
+    </label>
+</div>
+
+@if (_projects.Count == 0)
+{
+    <p class="cf-muted">Tạo một project ở trang Projects trước khi sinh media.</p>
+}
+else
+{
+    <div class="media-workspace">
+        <section class="media-composer" aria-label="Tạo media mới">
+            <label for="workflow">Workflow</label>
+            <select id="workflow" class="cf-select" @bind="_workflow" disabled="@_submitting">
+                <option value="text2img">Text → Image</option>
+            </select>
+            <small class="cf-muted">Dùng <code>assets/workflows/text2img.json</code> nếu có; nếu không sẽ dùng workflow mặc định.</small>
+
+            <label for="prompt">Prompt</label>
+            <textarea id="prompt" rows="10" @bind="_prompt" disabled="@_submitting"
+                      placeholder="Mô tả hình ảnh, bối cảnh, ánh sáng và chất liệu…" />
+
+            <button class="cf-btn-primary" @onclick="GenerateAsync"
+                    disabled="@(_submitting || string.IsNullOrWhiteSpace(_selectedProject))">
+                @(_submitting ? "Đang tạo…" : "Tạo ảnh")
+            </button>
+            <small class="cf-muted">ComfyUI: @AppSettings.ComfyUiUrl</small>
+        </section>
+
+        <section class="media-tasks" aria-label="Danh sách generation task">
+            <div class="media-tasks-heading">
+                <h2>Generation tasks</h2>
+                <span class="cf-muted">@_tasks.Count task</span>
+            </div>
+
+            @if (_tasks.Count == 0)
+            {
+                <p class="cf-muted">Chưa có task. Nhập prompt để tạo ảnh đầu tiên.</p>
             }
             else
             {
-                <span>preview ảnh/video output</span>
+                @foreach (var task in _tasks)
+                {
+                    <article class="media-task">
+                        <div class="media-task-topline">
+                            <strong>@(task.Prompt.Length > 90 ? task.Prompt[..90] + "…" : task.Prompt)</strong>
+                            <span class="media-status media-status-@task.Status.ToString().ToLowerInvariant()">@StatusText(task.Status)</span>
+                        </div>
+
+                        @if (task.ProgressMax is > 0)
+                        {
+                            <div class="media-progress" role="progressbar" aria-valuenow="@task.ProgressValue" aria-valuemax="@task.ProgressMax">
+                                <span style="width:@ProgressPercent(task)%"></span>
+                            </div>
+                            <small class="cf-muted">Step @task.ProgressValue / @task.ProgressMax</small>
+                        }
+
+                        @if (!string.IsNullOrWhiteSpace(task.ErrorMessage))
+                        {
+                            <p class="cf-error">@task.ErrorMessage</p>
+                        }
+
+                        @if ((task.Status is MediaTaskStatus.Running or MediaTaskStatus.Done) && task.OutputPaths.Count == 0)
+                        {
+                            <button class="cf-btn-amber" @onclick="() => SaveOutputsAsync(task)"
+                                    disabled="@_downloading.Contains(task.Id)">
+                                @(_downloading.Contains(task.Id)
+                                    ? "Đang tải…"
+                                    : task.Status == MediaTaskStatus.Running ? "Kiểm tra / lấy output" : "Tải & lưu vào assets")
+                            </button>
+                        }
+
+                        @foreach (var output in task.OutputPaths)
+                        {
+                            <small class="media-output-path">@output</small>
+                        }
+                        @foreach (var preview in PreviewsFor(task.Id))
+                        {
+                            <img class="media-preview" src="@preview" alt="Output của @task.Prompt" />
+                        }
+                    </article>
+                }
             }
-        </div>
-        <div class="mt-2 flex gap-2">
-            <button class="cf-btn text-xs" disabled="@(!hasResult)">Lưu vào assets</button>
-            <button class="cf-btn text-xs" @onclick="StartGeneration">Tạo lại</button>
-        </div>
-        @if (!string.IsNullOrEmpty(note))
-        {
-            <div class="cf-muted mt-2 text-xs">@note</div>
-        }
+        </section>
     </div>
-</div>
+}
+
+@if (!string.IsNullOrWhiteSpace(_error))
+{
+    <p class="cf-error media-message">@_error</p>
+}
+@if (!string.IsNullOrWhiteSpace(_notice))
+{
+    <p class="cf-muted media-message">@_notice</p>
+}
 
 @code {
-    private string workflow = "text2img";
-    private string prompt = "Bờ sông lúc bình minh, sương mờ, phong cách anime, ánh sáng dịu";
-    private bool running;
-    private bool hasResult;
-    private int step;
-    private string? note;
+    private const int PreviewMaxBytes = 25 * 1024 * 1024;
+    private IReadOnlyList<ProjectInfo> _projects = [];
+    private readonly List<MediaTask> _tasks = [];
+    private readonly Dictionary<string, List<string>> _previews = new();
+    private readonly HashSet<string> _downloading = new(StringComparer.Ordinal);
+    private string? _selectedProject;
+    private string _workflow = "text2img";
+    private string _prompt = "";
+    private string? _error;
+    private string? _notice;
+    private bool _submitting;
+    private int _generation;
+    private WorkspaceFiles? _files;
+    private MediaTaskStore? _store;
+    private ComfyUiMediaProvider? _provider;
+    private HttpClient? _http;
 
-    /// <summary>Demo progress until the ComfyUI provider (M3) is implemented.</summary>
-    private async Task StartGeneration()
+    /// <summary>Loads projects and restores the first project's persisted task list.</summary>
+    protected override async Task OnInitializedAsync()
     {
-        if (running) return;
-        running = true;
-        hasResult = false;
-        note = null;
-        step = 0;
-        for (step = 1; step <= 28; step++)
+        _projects = ProjectStore.ListProjects();
+        if (_projects.Count > 0)
+            await SelectProjectAsync(_projects[0].Name);
+    }
+
+    private Task ProjectChanged(ChangeEventArgs args) => SelectProjectAsync(args.Value?.ToString());
+
+    private async Task SelectProjectAsync(string? projectName)
+    {
+        if (string.IsNullOrWhiteSpace(projectName)) return;
+
+        var generation = ++_generation;
+        _selectedProject = projectName;
+        _error = null;
+        _notice = null;
+        _previews.Clear();
+        _http?.Dispose();
+        _files = ProjectStore.OpenProject(projectName);
+        _store = new MediaTaskStore(_files);
+        _http = new HttpClient();
+        _provider = new ComfyUiMediaProvider(
+            new ComfyUiClient(_http, AppSettings.ComfyUiUrl), _store, _files);
+
+        var tasks = await _store.ListAsync();
+        if (generation != _generation) return;
+        _tasks.Clear();
+        _tasks.AddRange(tasks);
+        foreach (var task in tasks.Where(t => t.OutputPaths.Count > 0))
+            await BuildPreviewsAsync(task);
+    }
+
+    private async Task GenerateAsync()
+    {
+        if (_provider is null || _store is null || string.IsNullOrWhiteSpace(_selectedProject)) return;
+        if (string.IsNullOrWhiteSpace(_prompt))
         {
-            await Task.Delay(60);
-            await InvokeAsync(StateHasChanged);
+            _error = "Nhập prompt trước khi tạo ảnh.";
+            return;
         }
-        hasResult = true;
-        running = false;
-        note = "Demo progress — provider ComfyUI thật sẽ nối ở M3.";
+
+        _submitting = true;
+        _error = null;
+        _notice = null;
+        var generation = _generation;
+        try
+        {
+            using var workflow = await WorkflowTemplates.LoadAsync(_files!, _workflow, _prompt.Trim());
+            var task = await _provider.SubmitAsync(MediaTaskType.TextToImage, _prompt.Trim(), workflow);
+            task.Workflow = _workflow;
+            await _store.SaveAsync(task);
+            _tasks.Insert(0, task);
+            await WatchTaskAsync(task.Id, _store, generation);
+        }
+        catch (Exception ex)
+        {
+            _error = $"Không tạo được media: {ex.Message}";
+            await ReloadTasksAsync();
+        }
+        finally
+        {
+            if (generation == _generation)
+                _submitting = false;
+        }
+    }
+
+    private async Task WatchTaskAsync(string taskId, MediaTaskStore store, int generation)
+    {
+        while (generation == _generation)
+        {
+            await Task.Delay(400);
+            if (generation != _generation) return;
+            var task = await store.LoadAsync(taskId);
+            if (generation != _generation) return;
+
+            UpsertTask(task);
+            StateHasChanged();
+            if (task.Status is MediaTaskStatus.Done or MediaTaskStatus.Error)
+                return;
+        }
+    }
+
+    private async Task SaveOutputsAsync(MediaTask task)
+    {
+        if (_provider is null || _files is null || !_downloading.Add(task.Id)) return;
+
+        _error = null;
+        try
+        {
+            await _provider.DownloadAsync(task);
+            UpsertTask(task);
+            await BuildPreviewsAsync(task);
+            _notice = $"Đã lưu {task.OutputPaths.Count} output vào assets/.";
+        }
+        catch (Exception ex)
+        {
+            _error = $"Không tải được output: {ex.Message}";
+        }
+        finally
+        {
+            _downloading.Remove(task.Id);
+        }
+    }
+
+    private async Task BuildPreviewsAsync(MediaTask task)
+    {
+        var files = _files;
+        var generation = _generation;
+        if (files is null) return;
+
+        var urls = new List<string>();
+        foreach (var path in task.OutputPaths)
+        {
+            var fullPath = WorkspacePaths.ResolveWithin(files.RootDirectory, path);
+            if (!File.Exists(fullPath) || new FileInfo(fullPath).Length > PreviewMaxBytes) continue;
+            var bytes = await files.ReadBytesAsync(path);
+            if (generation != _generation) return;
+            urls.Add($"data:{MimeType(path)};base64,{Convert.ToBase64String(bytes)}");
+        }
+        if (generation == _generation)
+            _previews[task.Id] = urls;
+    }
+
+    private async Task ReloadTasksAsync()
+    {
+        if (_store is null) return;
+        var tasks = await _store.ListAsync();
+        _tasks.Clear();
+        _tasks.AddRange(tasks);
+    }
+
+    private void UpsertTask(MediaTask task)
+    {
+        var index = _tasks.FindIndex(t => t.Id == task.Id);
+        if (index >= 0) _tasks[index] = task;
+        else _tasks.Insert(0, task);
+    }
+
+    private IReadOnlyList<string> PreviewsFor(string taskId) =>
+        _previews.TryGetValue(taskId, out var urls) ? urls : [];
+
+    private static int ProgressPercent(MediaTask task) =>
+        task.ProgressMax is > 0 && task.ProgressValue is not null
+            ? Math.Clamp(task.ProgressValue.Value * 100 / task.ProgressMax.Value, 0, 100)
+            : 0;
+
+    private static string StatusText(MediaTaskStatus status) => status switch
+    {
+        MediaTaskStatus.Pending => "Chờ gửi",
+        MediaTaskStatus.Running => "Đang tạo",
+        MediaTaskStatus.Done => "Hoàn tất",
+        MediaTaskStatus.Error => "Lỗi",
+        _ => status.ToString(),
+    };
+
+    private static string MimeType(string path) => Path.GetExtension(path).ToLowerInvariant() switch
+    {
+        ".jpg" or ".jpeg" => "image/jpeg",
+        ".webp" => "image/webp",
+        ".gif" => "image/gif",
+        ".mp4" => "video/mp4",
+        ".webm" => "video/webm",
+        _ => "image/png",
+    };
+
+    /// <summary>Stops stale UI updates and releases the per-project HTTP client.</summary>
+    public void Dispose()
+    {
+        _generation++;
+        _http?.Dispose();
     }
 }
