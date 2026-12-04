@@ -1,47 +1,868 @@
 @page "/timeline"
+@using System.Globalization
+@using CreatorFlow.Core.Media
+@using CreatorFlow.Core.Timeline
 @using CreatorFlow.Core.Workspace
+@implements IDisposable
 @inject ProjectStore ProjectStore
+@inject AppSettings AppSettings
 
-<h1 class="text-2xl font-bold">Timeline — Dựng phim</h1>
+<div class="timeline-page">
+    <header class="timeline-header">
+        <div>
+            <h1>Timeline</h1>
+            <p>Sắp xếp ảnh và video thành một phim. Mọi thay đổi được tự lưu vào project.</p>
+        </div>
+        <label>
+            <span>Project</span>
+            <select class="cf-select" value="@_selectedProject" @onchange="ProjectChangedAsync"
+                    disabled="@(_loading || _busy || _playing)">
+                @if (string.IsNullOrEmpty(_selectedProject))
+                {
+                    <option value="">Chọn project</option>
+                }
+                @foreach (var project in _projects)
+                {
+                    <option value="@project.Name">@project.Name</option>
+                }
+            </select>
+        </label>
+    </header>
 
-<div class="mt-4 flex h-44 items-center justify-center rounded border border-[var(--cf-border)] bg-[var(--cf-panel)] cf-muted">
-    preview player (shot đang chọn)
-</div>
+    @if (!string.IsNullOrWhiteSpace(_error))
+    {
+        <p class="cf-error timeline-message" role="alert">@_error</p>
+    }
+    @if (!string.IsNullOrWhiteSpace(_notice))
+    {
+        <p class="timeline-message timeline-notice" role="status">@_notice</p>
+    }
 
-<div class="mt-4">
-    <div class="cf-section-title">VIDEO TRACK</div>
-    <div class="mt-2 flex gap-2">
-        @foreach (var shot in shots)
-        {
-            <div class="flex-1 rounded border @(shot.Selected ? "border-[var(--cf-accent)]" : "border-[var(--cf-border)]") bg-[var(--cf-panel)] p-3 text-center">
-                <div class="text-xs @(shot.Selected ? "cf-accent" : "cf-amber")">SHOT @shot.Index</div>
-                <div class="cf-muted mt-1 text-xs">@shot.Duration</div>
+    @if (_projects.Count == 0)
+    {
+        <p class="cf-muted">Tạo một project ở trang Projects trước khi dựng timeline.</p>
+    }
+    else
+    {
+        <div class="timeline-setup">
+            <section class="timeline-preview" aria-labelledby="timeline-preview-heading">
+                <div class="timeline-section-heading">
+                    <div>
+                        <h2 id="timeline-preview-heading">Preview</h2>
+                        <p>@(SelectedClip is null ? "Chọn một shot để xem." : Path.GetFileName(SelectedClip.AssetPath))</p>
+                    </div>
+                    <button class="@(_playing ? "cf-btn-amber" : "cf-btn-primary")"
+                            @onclick="TogglePlayAllAsync"
+                            disabled="@(_busy || _loading || !_timelineLoaded || _document.VideoClips.Count == 0)">
+                        @(_playing ? "Dừng phát" : "Phát tất cả")
+                    </button>
+                </div>
+
+                <div class="timeline-stage">
+                    @if (SelectedClip is null)
+                    {
+                        <div class="timeline-stage-empty">
+                            <strong>Chưa có shot</strong>
+                            <span>Thêm ảnh hoặc video từ assets để bắt đầu.</span>
+                        </div>
+                    }
+                    else if (_previewLoading)
+                    {
+                        <span class="cf-muted">Đang tải preview…</span>
+                    }
+                    else if (_previewUrl is not null && MediaAssetTypes.GetKind(SelectedClip.AssetPath) == MediaAssetKind.Image)
+                    {
+                        <img @key="SelectedClip.Id" src="@_previewUrl" alt="Preview @SelectedClip.AssetPath"
+                             @onerror="PreviewMediaError" />
+                    }
+                    else if (_previewUrl is not null && MediaAssetTypes.GetKind(SelectedClip.AssetPath) == MediaAssetKind.Video)
+                    {
+                        <video @key="PreviewElementKey" src="@_previewUrl" controls muted playsinline
+                               autoplay="@_playing" @onerror="PreviewMediaError"></video>
+                    }
+                    else
+                    {
+                        <div class="timeline-stage-empty">
+                            <strong>Preview không khả dụng</strong>
+                            <span>Clip vẫn được giữ trong timeline.</span>
+                        </div>
+                    }
+                </div>
+
+                @if (!string.IsNullOrWhiteSpace(_previewError))
+                {
+                    <p class="cf-error timeline-preview-error" role="alert">@_previewError</p>
+                }
+                <div class="timeline-preview-caption">
+                    @if (SelectedClip is not null)
+                    {
+                        <span>Shot @(SelectedClip.Order + 1) · @FormatDuration(SelectedClip.Duration)</span>
+                        <span>Bắt đầu @FormatDuration(SelectedClip.Start)</span>
+                    }
+                    else
+                    {
+                        <span>Preview chỉ hiển thị hình; audio gốc của video được tắt tiếng.</span>
+                    }
+                </div>
+            </section>
+
+            <aside class="timeline-picker" aria-label="Thêm asset vào timeline">
+                <section>
+                    <h2>Asset vào video track</h2>
+                    <label for="timeline-visual-asset">Ảnh hoặc video</label>
+                    <select id="timeline-visual-asset" class="cf-select" @bind="_selectedAssetPath"
+                            disabled="@(!CanEdit || VisualAssets.Count == 0)">
+                        @if (VisualAssets.Count == 0)
+                        {
+                            <option value="">Không có ảnh hoặc video</option>
+                        }
+                        @foreach (var asset in VisualAssets)
+                        {
+                            <option value="@asset.Path">@asset.Name (@KindText(asset.Kind))</option>
+                        }
+                    </select>
+                    <button class="cf-btn-primary" @onclick="AddVisualAssetAsync"
+                            disabled="@(!CanEdit || string.IsNullOrWhiteSpace(_selectedAssetPath))">
+                        @(_busy ? "Đang xử lý…" : "Thêm clip")
+                    </button>
+                    <small>Ảnh bắt đầu với 4 giây. Video dùng toàn bộ duration do FFprobe đọc được.</small>
+                </section>
+
+                <section class="timeline-audio-picker">
+                    <h2>Audio nền</h2>
+                    <label for="timeline-audio-asset">Một audio cho toàn phim</label>
+                    <select id="timeline-audio-asset" class="cf-select" @bind="_selectedAudioPath"
+                            disabled="@(!CanEdit || AudioAssets.Count == 0)">
+                        @if (AudioAssets.Count == 0)
+                        {
+                            <option value="">Không có audio</option>
+                        }
+                        @foreach (var asset in AudioAssets)
+                        {
+                            <option value="@asset.Path">@asset.Name</option>
+                        }
+                    </select>
+                    <button class="cf-btn" @onclick="SetAudioAsync"
+                            disabled="@(!CanEdit || string.IsNullOrWhiteSpace(_selectedAudioPath))">
+                        @(_document.AudioClip is null ? "Chọn audio" : "Thay audio")
+                    </button>
+                </section>
+
+                <div class="timeline-picker-notes">
+                    @if (_unsupportedAssetCount > 0)
+                    {
+                        <p class="cf-amber" role="status">Đã ẩn @_unsupportedAssetCount asset có định dạng không được hỗ trợ.</p>
+                    }
+                    @if (!string.IsNullOrWhiteSpace(_assetError))
+                    {
+                        <p class="cf-error" role="alert">@_assetError</p>
+                    }
+                    <p>Thêm file vào <code>assets/</code> từ trang Canvas, sau đó mở lại project để làm mới danh sách.</p>
+                </div>
+            </aside>
+        </div>
+
+        <section class="timeline-track" aria-labelledby="timeline-video-heading">
+            <div class="timeline-track-heading">
+                <div>
+                    <h2 id="timeline-video-heading">Video track</h2>
+                    <span>@_document.VideoClips.Count shot</span>
+                </div>
+                <strong>@FormatDuration(TotalDuration)</strong>
             </div>
-        }
-    </div>
-</div>
 
-<div class="mt-4">
-    <div class="cf-section-title">AUDIO TRACK</div>
-    <div class="mt-2 rounded border border-[var(--cf-border)] bg-[var(--cf-panel)] p-3 text-sm cf-muted">
-        🎵 voice.mp3 — narration (12.5s)
-    </div>
-</div>
+            @if (_document.VideoClips.Count == 0)
+            {
+                <div class="timeline-track-empty">Video track đang trống. Asset đầu tiên sẽ trở thành shot 1.</div>
+            }
+            else
+            {
+                <div class="timeline-filmstrip">
+                    @foreach (var clip in OrderedClips())
+                    {
+                        <article @key="clip.Id" class="timeline-clip @(clip.Id == _selectedClipId ? "selected" : "")"
+                                 style="@ClipStyle(clip)">
+                            <button class="timeline-clip-select" @onclick="() => SelectClipAsync(clip.Id)"
+                                    aria-pressed="@(clip.Id == _selectedClipId)"
+                                    aria-label="Chọn shot @(clip.Order + 1): @Path.GetFileName(clip.AssetPath)">
+                                <span class="timeline-shot-number">Shot @(clip.Order + 1)</span>
+                                <strong title="@clip.AssetPath">@Path.GetFileName(clip.AssetPath)</strong>
+                                <span class="timeline-clip-meta">
+                                    @KindText(MediaAssetTypes.GetKind(clip.AssetPath)) · @FormatDuration(clip.Duration)
+                                </span>
+                                @if (IsMissing(clip.AssetPath))
+                                {
+                                    <span class="timeline-missing">Thiếu file</span>
+                                }
+                            </button>
+                            <div class="timeline-clip-controls">
+                                @if (MediaAssetTypes.GetKind(clip.AssetPath) == MediaAssetKind.Image)
+                                {
+                                    <label title="Duration ảnh từ 0,1 đến 60 giây">
+                                        <span class="visually-hidden">Duration shot @(clip.Order + 1)</span>
+                                        <input class="cf-input" type="number" min="0.1" max="60" step="0.1"
+                                               value="@DurationInput(clip.Duration)"
+                                               @onchange="args => ChangeDurationAsync(clip, args)"
+                                               disabled="@(!CanEdit)" />
+                                        <span>s</span>
+                                    </label>
+                                }
+                                else
+                                {
+                                    <span class="timeline-video-duration">@FormatDuration(clip.Duration)</span>
+                                }
+                                <div class="timeline-order-buttons">
+                                    <button class="cf-btn" title="Chuyển clip lên trước"
+                                            aria-label="Chuyển shot @(clip.Order + 1) lên trước"
+                                            @onclick="() => MoveClipAsync(clip, -1)"
+                                            disabled="@(!CanEdit || clip.Order == 0)">↑</button>
+                                    <button class="cf-btn" title="Chuyển clip xuống sau"
+                                            aria-label="Chuyển shot @(clip.Order + 1) xuống sau"
+                                            @onclick="() => MoveClipAsync(clip, 1)"
+                                            disabled="@(!CanEdit || clip.Order == _document.VideoClips.Count - 1)">↓</button>
+                                    <button class="cf-btn timeline-remove" title="Xóa clip khỏi timeline"
+                                            aria-label="Xóa shot @(clip.Order + 1) khỏi timeline"
+                                            @onclick="() => RemoveClipAsync(clip)" disabled="@(!CanEdit)">×</button>
+                                </div>
+                            </div>
+                        </article>
+                    }
+                </div>
+            }
+        </section>
 
-<div class="mt-4 flex flex-wrap items-center gap-4 text-sm cf-muted">
-    <span>Tổng: <b class="text-[var(--cf-text)]">12.5s</b></span>
-    <span>1080p · 24fps · H.264 + AAC</span>
-    <button class="cf-btn-primary">Export MP4</button>
-    <span class="cf-accent">exports/canh1-1203.mp4</span>
+        <section class="timeline-track timeline-audio-track" aria-labelledby="timeline-audio-heading">
+            <div class="timeline-track-heading">
+                <div>
+                    <h2 id="timeline-audio-heading">Audio track</h2>
+                    <span>Player riêng, không tự phát cùng preview video.</span>
+                </div>
+            </div>
+
+            @if (_document.AudioClip is null)
+            {
+                <div class="timeline-track-empty">Chưa có audio nền. Chọn một file audio ở phần Asset.</div>
+            }
+            else
+            {
+                <div class="timeline-audio-row">
+                    <div class="timeline-audio-name">
+                        <strong title="@_document.AudioClip.AssetPath">@Path.GetFileName(_document.AudioClip.AssetPath)</strong>
+                        <span>Bắt đầu từ 0 s</span>
+                    </div>
+                    @if (_audioPreviewLoading)
+                    {
+                        <span class="cf-muted">Đang tải audio…</span>
+                    }
+                    else if (_audioPreviewUrl is not null)
+                    {
+                        <audio @key="_document.AudioClip.Id" src="@_audioPreviewUrl" controls preload="metadata"
+                               @onerror="AudioMediaError"></audio>
+                    }
+                    <button class="cf-btn timeline-remove" @onclick="RemoveAudioAsync" disabled="@(!CanEdit)">Xóa audio</button>
+                </div>
+                @if (!string.IsNullOrWhiteSpace(_audioPreviewError))
+                {
+                    <p class="cf-error timeline-preview-error" role="alert">@_audioPreviewError</p>
+                }
+            }
+        </section>
+
+        <footer class="timeline-summary">
+            <span>Tổng video: <strong>@FormatDuration(TotalDuration)</strong></span>
+            <span>Phát tất cả là preview hình tuần tự; audio nền không được đồng bộ tại đây.</span>
+        </footer>
+    }
 </div>
 
 @code {
-    private sealed record Shot(int Index, string Duration, bool Selected);
+    private const int PreviewMaxBytes = 25 * 1024 * 1024;
+    private readonly CancellationTokenSource _lifetime = new();
+    private readonly List<AssetOption> _assets = [];
+    private readonly HashSet<string> _missingAssets = new(StringComparer.OrdinalIgnoreCase);
+    private IReadOnlyList<ProjectInfo> _projects = [];
+    private TimelineDocument _document = new();
+    private IWorkspaceFiles? _files;
+    private TimelineStore? _store;
+    private CancellationTokenSource? _playCancellation;
+    private string? _selectedProject;
+    private string? _selectedAssetPath;
+    private string? _selectedAudioPath;
+    private string? _selectedClipId;
+    private string? _previewUrl;
+    private string? _previewError;
+    private string? _audioPreviewUrl;
+    private string? _audioPreviewError;
+    private string? _error;
+    private string? _notice;
+    private string? _assetError;
+    private int _unsupportedAssetCount;
+    private int _generation;
+    private int _previewGeneration;
+    private int _audioPreviewGeneration;
+    private bool _loading;
+    private bool _busy;
+    private bool _playing;
+    private bool _timelineLoaded;
+    private bool _previewLoading;
+    private bool _audioPreviewLoading;
 
-    private readonly List<Shot> shots =
-    [
-        new(1, "4.0s", true),
-        new(2, "5.0s", false),
-        new(3, "3.5s", false),
-    ];
+    private sealed record AssetOption(string Name, string Path, MediaAssetKind Kind);
+
+    private sealed record PreviewResult(string? Url, string? Error);
+
+    private TimelineClip? SelectedClip => OrderedClips().FirstOrDefault(clip => clip.Id == _selectedClipId);
+
+    private List<AssetOption> VisualAssets => _assets
+        .Where(asset => asset.Kind is MediaAssetKind.Image or MediaAssetKind.Video)
+        .ToList();
+
+    private List<AssetOption> AudioAssets => _assets
+        .Where(asset => asset.Kind == MediaAssetKind.Audio)
+        .ToList();
+
+    private bool CanEdit => _timelineLoaded && !_loading && !_busy && !_playing;
+
+    private double TotalDuration => _document.VideoClips.Sum(clip => clip.Duration);
+
+    private string PreviewElementKey => $"{_selectedClipId}:{(_playing ? "play" : "stop")}";
+
+    /// <summary>Loads projects and restores the first project's persisted timeline.</summary>
+    protected override async Task OnInitializedAsync()
+    {
+        _projects = ProjectStore.ListProjects();
+        if (_projects.Count > 0)
+            await SelectProjectAsync(_projects[0].Name);
+    }
+
+    private Task ProjectChangedAsync(ChangeEventArgs args) => SelectProjectAsync(args.Value?.ToString());
+
+    private async Task SelectProjectAsync(string? projectName)
+    {
+        if (string.IsNullOrWhiteSpace(projectName)) return;
+
+        var generation = ++_generation;
+        StopPlayback();
+        _previewGeneration++;
+        _audioPreviewGeneration++;
+        _selectedProject = projectName;
+        _loading = true;
+        _timelineLoaded = false;
+        _error = null;
+        _notice = null;
+        _assetError = null;
+        _previewUrl = null;
+        _previewError = null;
+        _audioPreviewUrl = null;
+        _audioPreviewError = null;
+        _selectedClipId = null;
+        _selectedAssetPath = null;
+        _selectedAudioPath = null;
+        _unsupportedAssetCount = 0;
+        _document = new TimelineDocument();
+        _assets.Clear();
+        _missingAssets.Clear();
+
+        try
+        {
+            _files = ProjectStore.OpenProject(projectName);
+            _store = new TimelineStore(_files);
+            _document = await _store.LoadAsync();
+            if (generation != _generation) return;
+
+            _timelineLoaded = true;
+            await LoadAssetsAsync(_files, generation, _lifetime.Token);
+            if (generation != _generation) return;
+
+            RefreshMissingAssets();
+            _selectedClipId = OrderedClips().FirstOrDefault()?.Id;
+            await LoadAudioPreviewAsync(_lifetime.Token);
+            await LoadSelectedPreviewAsync(_lifetime.Token);
+        }
+        catch (OperationCanceledException) when (_lifetime.IsCancellationRequested)
+        {
+            // The component is closing; stale work must not update another project.
+        }
+        catch (Exception ex)
+        {
+            if (generation == _generation)
+                _error = $"Không mở được timeline của project '{projectName}': {ex.Message}";
+        }
+        finally
+        {
+            if (generation == _generation)
+                _loading = false;
+        }
+    }
+
+    private async Task LoadAssetsAsync(IWorkspaceFiles files, int generation, CancellationToken cancellationToken)
+    {
+        try
+        {
+            var (_, entries) = await files.ListAsync("assets", cancellationToken);
+            if (generation != _generation) return;
+
+            var options = entries
+                .Where(entry => entry.Type == WorkspaceEntryType.File)
+                .Select(entry => new AssetOption(entry.Name, entry.Path, MediaAssetTypes.GetKind(entry.Path)))
+                .OrderBy(asset => asset.Name, StringComparer.OrdinalIgnoreCase)
+                .ToList();
+            _assets.AddRange(options.Where(asset => asset.Kind != MediaAssetKind.Unknown));
+            _unsupportedAssetCount = options.Count(asset => asset.Kind == MediaAssetKind.Unknown);
+            _selectedAssetPath = VisualAssets.FirstOrDefault()?.Path;
+            _selectedAudioPath = AudioAssets.FirstOrDefault()?.Path;
+            if (options.Count == 0)
+                _assetError = "Thư mục assets/ chưa có file.";
+        }
+        catch (DirectoryNotFoundException)
+        {
+            _assetError = "Project chưa có thư mục assets/. Thêm asset từ trang Canvas trước.";
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _assetError = $"Không đọc được danh sách assets: {ex.Message}";
+        }
+    }
+
+    private async Task AddVisualAssetAsync()
+    {
+        if (!CanEdit || _store is null || string.IsNullOrWhiteSpace(_selectedAssetPath)) return;
+
+        var assetPath = _selectedAssetPath;
+        _busy = true;
+        _error = null;
+        _notice = null;
+        try
+        {
+            var editor = new TimelineEditor(
+                _store,
+                new FfprobeMediaProbe(new ProcessRunner(), AppSettings.FFprobePath));
+            var clip = await editor.AddAssetAsync(_document, assetPath);
+            await SaveTimelineAsync($"Đã thêm {Path.GetFileName(assetPath)} và tự lưu timeline.");
+            _selectedClipId = clip.Id;
+            RefreshMissingAssets();
+            await LoadSelectedPreviewAsync(_lifetime.Token);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _error = MediaAssetTypes.GetKind(assetPath) == MediaAssetKind.Video
+                ? $"Không thêm được video '{Path.GetFileName(assetPath)}'. Kiểm tra file nguồn và đường dẫn FFprobe trong Settings. Chi tiết: {ex.Message}"
+                : $"Không thêm được asset '{Path.GetFileName(assetPath)}': {ex.Message}";
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    private async Task SetAudioAsync()
+    {
+        if (!CanEdit || _store is null || string.IsNullOrWhiteSpace(_selectedAudioPath)) return;
+
+        var assetPath = _selectedAudioPath;
+        _busy = true;
+        _error = null;
+        _notice = null;
+        try
+        {
+            var editor = new TimelineEditor(
+                _store,
+                new FfprobeMediaProbe(new ProcessRunner(), AppSettings.FFprobePath));
+            await editor.AddAssetAsync(_document, assetPath);
+            await SaveTimelineAsync($"Đã chọn audio {Path.GetFileName(assetPath)} và tự lưu timeline.");
+            RefreshMissingAssets();
+            await LoadAudioPreviewAsync(_lifetime.Token);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _error = $"Không chọn được audio '{Path.GetFileName(assetPath)}': {ex.Message}";
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    private async Task RemoveClipAsync(TimelineClip clip)
+    {
+        if (!CanEdit || _store is null) return;
+
+        _busy = true;
+        _error = null;
+        _notice = null;
+        try
+        {
+            var oldOrder = clip.Order;
+            _store.RemoveClip(_document, clip.Id);
+            await SaveTimelineAsync($"Đã xóa shot {oldOrder + 1} và tự lưu timeline.");
+            if (_selectedClipId == clip.Id)
+            {
+                var clips = OrderedClips();
+                _selectedClipId = clips.Count == 0
+                    ? null
+                    : clips[Math.Min(oldOrder, clips.Count - 1)].Id;
+                await LoadSelectedPreviewAsync(_lifetime.Token);
+            }
+        }
+        catch (Exception ex)
+        {
+            _error = $"Không xóa được clip: {ex.Message}";
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    private async Task RemoveAudioAsync()
+    {
+        if (!CanEdit || _store is null || _document.AudioClip is null) return;
+
+        _busy = true;
+        _error = null;
+        _notice = null;
+        try
+        {
+            _store.RemoveClip(_document, _document.AudioClip.Id);
+            await SaveTimelineAsync("Đã xóa audio nền và tự lưu timeline.");
+            await LoadAudioPreviewAsync(_lifetime.Token);
+        }
+        catch (Exception ex)
+        {
+            _error = $"Không xóa được audio: {ex.Message}";
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    private async Task MoveClipAsync(TimelineClip clip, int direction)
+    {
+        if (!CanEdit || _store is null) return;
+
+        _busy = true;
+        _error = null;
+        _notice = null;
+        try
+        {
+            _store.MoveClip(_document, clip.Id, clip.Order + direction);
+            await SaveTimelineAsync("Đã đổi thứ tự shot và tự lưu timeline.");
+        }
+        catch (Exception ex)
+        {
+            _error = $"Không đổi được thứ tự clip: {ex.Message}";
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    private async Task ChangeDurationAsync(TimelineClip clip, ChangeEventArgs args)
+    {
+        if (!CanEdit || _store is null) return;
+
+        var text = args.Value?.ToString();
+        if (!double.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out var duration)
+            && !double.TryParse(text, NumberStyles.Float, CultureInfo.CurrentCulture, out duration))
+        {
+            _error = "Duration phải là một số từ 0,1 đến 60 giây.";
+            return;
+        }
+
+        _busy = true;
+        _error = null;
+        _notice = null;
+        try
+        {
+            _store.SetImageDuration(_document, clip.Id, duration);
+            await SaveTimelineAsync($"Đã đặt duration shot {clip.Order + 1} thành {FormatDuration(duration)} và tự lưu.");
+            await LoadSelectedPreviewAsync(_lifetime.Token);
+        }
+        catch (Exception ex)
+        {
+            _error = $"Duration không hợp lệ hoặc chưa được lưu: {ex.Message}";
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    private async Task SaveTimelineAsync(string successMessage)
+    {
+        try
+        {
+            await _store!.SaveAsync(_document);
+            _notice = successMessage;
+        }
+        catch (Exception ex)
+        {
+            _error = $"Thay đổi chưa được lưu vào timeline.json: {ex.Message}";
+        }
+    }
+
+    private async Task SelectClipAsync(string clipId)
+    {
+        StopPlayback();
+        _selectedClipId = clipId;
+        await LoadSelectedPreviewAsync(_lifetime.Token);
+    }
+
+    private Task TogglePlayAllAsync()
+    {
+        if (_playing)
+        {
+            StopPlayback();
+            _notice = "Đã dừng preview.";
+            return Task.CompletedTask;
+        }
+
+        return PlayAllAsync();
+    }
+
+    private async Task PlayAllAsync()
+    {
+        if (!CanEdit || _document.VideoClips.Count == 0) return;
+
+        var cancellation = new CancellationTokenSource();
+        _playCancellation = cancellation;
+        _playing = true;
+        _error = null;
+        _notice = "Đang phát preview hình theo duration; audio nền không được đồng bộ.";
+        var clips = OrderedClips().ToList();
+
+        try
+        {
+            foreach (var clip in clips)
+            {
+                cancellation.Token.ThrowIfCancellationRequested();
+                _selectedClipId = clip.Id;
+                await LoadSelectedPreviewAsync(cancellation.Token);
+                await InvokeAsync(StateHasChanged);
+                await Task.Delay(DurationDelay(clip.Duration), cancellation.Token);
+            }
+
+            if (ReferenceEquals(_playCancellation, cancellation))
+                _notice = "Đã phát hết timeline.";
+        }
+        catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
+        {
+            // Stop/project change/dispose intentionally interrupts the visual sequence.
+        }
+        finally
+        {
+            if (ReferenceEquals(_playCancellation, cancellation))
+            {
+                _playCancellation = null;
+                _playing = false;
+            }
+            cancellation.Dispose();
+        }
+    }
+
+    private void StopPlayback()
+    {
+        var cancellation = _playCancellation;
+        _playCancellation = null;
+        _playing = false;
+        cancellation?.Cancel();
+    }
+
+    private async Task LoadSelectedPreviewAsync(CancellationToken cancellationToken)
+    {
+        var generation = ++_previewGeneration;
+        var clip = SelectedClip;
+        _previewUrl = null;
+        _previewError = null;
+        _previewLoading = clip is not null;
+        if (clip is null || _files is null) return;
+
+        if (MediaAssetTypes.GetKind(clip.AssetPath) is not (MediaAssetKind.Image or MediaAssetKind.Video))
+        {
+            _previewError = $"'{clip.AssetPath}' không phải là ảnh hoặc video được hỗ trợ trên video track.";
+            _previewLoading = false;
+            return;
+        }
+
+        try
+        {
+            var result = await CreatePreviewAsync(_files, clip.AssetPath, cancellationToken);
+            if (generation != _previewGeneration) return;
+            _previewUrl = result.Url;
+            _previewError = result.Error;
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            // A newer selection or component disposal owns the next preview state.
+        }
+        finally
+        {
+            if (generation == _previewGeneration)
+                _previewLoading = false;
+        }
+    }
+
+    private async Task LoadAudioPreviewAsync(CancellationToken cancellationToken)
+    {
+        var generation = ++_audioPreviewGeneration;
+        var clip = _document.AudioClip;
+        _audioPreviewUrl = null;
+        _audioPreviewError = null;
+        _audioPreviewLoading = clip is not null;
+        if (clip is null || _files is null) return;
+
+        if (MediaAssetTypes.GetKind(clip.AssetPath) != MediaAssetKind.Audio)
+        {
+            _audioPreviewError = $"'{clip.AssetPath}' không phải là audio được hỗ trợ.";
+            _audioPreviewLoading = false;
+            return;
+        }
+
+        try
+        {
+            var result = await CreatePreviewAsync(_files, clip.AssetPath, cancellationToken);
+            if (generation != _audioPreviewGeneration) return;
+            _audioPreviewUrl = result.Url;
+            _audioPreviewError = result.Error;
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            // A newer audio selection or component disposal owns the next preview state.
+        }
+        finally
+        {
+            if (generation == _audioPreviewGeneration)
+                _audioPreviewLoading = false;
+        }
+    }
+
+    private static async Task<PreviewResult> CreatePreviewAsync(
+        IWorkspaceFiles files, string path, CancellationToken cancellationToken)
+    {
+        var kind = MediaAssetTypes.GetKind(path);
+        if (kind == MediaAssetKind.Unknown)
+        {
+            var extension = Path.GetExtension(path);
+            return new PreviewResult(null,
+                $"Định dạng {(string.IsNullOrEmpty(extension) ? "không có phần mở rộng" : $"'{extension}'")} của '{path}' không được hỗ trợ.");
+        }
+
+        try
+        {
+            var fullPath = WorkspacePaths.ResolveWithin(files.RootDirectory, path);
+            if (!File.Exists(fullPath))
+                return new PreviewResult(null, $"Không tìm thấy asset '{path}'. Clip vẫn được giữ trong timeline.");
+
+            var length = new FileInfo(fullPath).Length;
+            if (length > PreviewMaxBytes)
+                return new PreviewResult(null, $"Asset '{path}' lớn hơn giới hạn preview 25 MB. File vẫn được giữ để dựng và export.");
+
+            var bytes = await files.ReadBytesAsync(path, cancellationToken);
+            if (bytes.Length > PreviewMaxBytes)
+                return new PreviewResult(null, $"Asset '{path}' lớn hơn giới hạn preview 25 MB. File vẫn được giữ để dựng và export.");
+
+            var url = $"data:{MimeType(path)};base64,{Convert.ToBase64String(bytes)}";
+            return new PreviewResult(url, null);
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            return new PreviewResult(null, $"Không đọc được preview '{path}': {ex.Message}");
+        }
+    }
+
+    private void PreviewMediaError()
+    {
+        if (SelectedClip is not null)
+            _previewError = $"Trình xem không phát được '{SelectedClip.AssetPath}'. Kiểm tra codec hoặc file nguồn.";
+    }
+
+    private void AudioMediaError()
+    {
+        if (_document.AudioClip is not null)
+            _audioPreviewError = $"Trình xem không phát được audio '{_document.AudioClip.AssetPath}'. Kiểm tra codec hoặc file nguồn.";
+    }
+
+    private void RefreshMissingAssets()
+    {
+        _missingAssets.Clear();
+        if (_files is null) return;
+
+        var paths = _document.VideoClips.Select(clip => clip.AssetPath);
+        if (_document.AudioClip is not null)
+            paths = paths.Append(_document.AudioClip.AssetPath);
+
+        foreach (var path in paths)
+        {
+            try
+            {
+                var fullPath = WorkspacePaths.ResolveWithin(_files.RootDirectory, path);
+                if (!File.Exists(fullPath))
+                    _missingAssets.Add(path);
+            }
+            catch (Exception)
+            {
+                _missingAssets.Add(path);
+            }
+        }
+    }
+
+    private bool IsMissing(string path) => _missingAssets.Contains(path);
+
+    private List<TimelineClip> OrderedClips() => _document.VideoClips
+        .OrderBy(clip => clip.Order)
+        .ToList();
+
+    private static string ClipStyle(TimelineClip clip) =>
+        $"--clip-weight:{Math.Max(0.1, clip.Duration).ToString("0.###", CultureInfo.InvariantCulture)}";
+
+    private static TimeSpan DurationDelay(double duration) =>
+        TimeSpan.FromSeconds(double.IsFinite(duration) ? Math.Max(0.1, duration) : 0.1);
+
+    private static string DurationInput(double duration) => duration.ToString("0.0", CultureInfo.InvariantCulture);
+
+    private static string FormatDuration(double duration) =>
+        $"{duration.ToString("0.0", CultureInfo.InvariantCulture)} s";
+
+    private static string KindText(MediaAssetKind kind) => kind switch
+    {
+        MediaAssetKind.Image => "Ảnh",
+        MediaAssetKind.Video => "Video",
+        MediaAssetKind.Audio => "Audio",
+        _ => "Không hỗ trợ",
+    };
+
+    private static string MimeType(string path) => Path.GetExtension(path).ToLowerInvariant() switch
+    {
+        ".png" => "image/png",
+        ".jpg" or ".jpeg" => "image/jpeg",
+        ".webp" => "image/webp",
+        ".bmp" => "image/bmp",
+        ".mp4" => "video/mp4",
+        ".webm" => "video/webm",
+        ".mov" => "video/quicktime",
+        ".mkv" => "video/x-matroska",
+        ".mp3" => "audio/mpeg",
+        ".wav" => "audio/wav",
+        ".ogg" => "audio/ogg",
+        ".m4a" => "audio/mp4",
+        ".flac" => "audio/flac",
+        _ => "application/octet-stream",
+    };
+
+    /// <summary>Stops playback and invalidates pending file reads when leaving the page.</summary>
+    public void Dispose()
+    {
+        _generation++;
+        _previewGeneration++;
+        _audioPreviewGeneration++;
+        StopPlayback();
+        _lifetime.Cancel();
+        _lifetime.Dispose();
+    }
 }
