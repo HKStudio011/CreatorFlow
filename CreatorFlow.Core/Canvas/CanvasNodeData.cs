@@ -15,4 +15,16 @@ public sealed class CanvasNodeData
     /// and <see cref="CanvasNodeType.Audio"/> nodes.
     /// </summary>
     public string? AssetPath { get; set; }
+
+    /// <summary>Prompt for <see cref="CanvasNodeType.ImageGeneration"/> and <see cref="CanvasNodeType.VideoGeneration"/> nodes.</summary>
+    public string? Prompt { get; set; }
+
+    /// <summary>Workflow template name for a generation node (for example <c>text2img</c>).</summary>
+    public string? Workflow { get; set; }
+
+    /// <summary>Id of the latest <c>mediaTasks/&lt;id&gt;.json</c> task started by this node.</summary>
+    public string? TaskId { get; set; }
+
+    /// <summary>Optional provider-specific generation parameters.</summary>
+    public Dictionary<string, string> Params { get; set; } = new();
 }

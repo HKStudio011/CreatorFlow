@@ -26,6 +26,6 @@ public static class CanvasSignature
         ArgumentNullException.ThrowIfNull(nodes);
         return string.Join(";", nodes
             .OrderBy(n => n.Id, StringComparer.Ordinal)
-            .Select(n => $"{n.Id}|{n.Type}|{n.X}|{n.Y}|{n.Data.TextContent}|{n.Data.AssetPath}"));
+            .Select(n => $"{n.Id}|{n.Type}|{n.X}|{n.Y}|{n.Data.TextContent}|{n.Data.AssetPath}|{n.Data.Prompt}|{n.Data.Workflow}|{n.Data.TaskId}|{string.Join(",", n.Data.Params.OrderBy(p => p.Key, StringComparer.Ordinal).Select(p => $"{p.Key}={p.Value}"))}"));
     }
 }

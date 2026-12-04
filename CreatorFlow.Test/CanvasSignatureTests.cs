@@ -33,6 +33,17 @@ public class CanvasSignatureTests
     }
 
     [Fact]
+    public void GenerationPromptEdit_ChangesSignature()
+    {
+        var doc = SampleDoc();
+        doc.Nodes[0].Data.Prompt = "prompt cũ";
+        var before = CanvasSignature.Compute(doc);
+        doc.Nodes[0].Data.Prompt = "prompt mới";
+
+        Assert.NotEqual(before, CanvasSignature.Compute(doc));
+    }
+
+    [Fact]
     public void PositionEdit_ChangesSignature()
     {
         var doc = SampleDoc();

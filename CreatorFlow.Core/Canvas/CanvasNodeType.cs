@@ -1,6 +1,6 @@
 namespace CreatorFlow.Core.Canvas;
 
-/// <summary>Types of node supported on the canvas. M1 covers the basic four.</summary>
+/// <summary>Types of node supported on the canvas (asset, text, and media generation).</summary>
 public enum CanvasNodeType
 {
     /// <summary>Free-form text (script, notes).</summary>
@@ -14,4 +14,10 @@ public enum CanvasNodeType
 
     /// <summary>Audio asset inside the project's <c>assets/</c> folder.</summary>
     Audio,
+
+    /// <summary>Text-to-image generation through the configured media provider.</summary>
+    ImageGeneration,
+
+    /// <summary>Text-to-video generation through the configured media provider.</summary>
+    VideoGeneration,
 }

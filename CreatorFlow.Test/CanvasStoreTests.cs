@@ -49,6 +49,32 @@ public class CanvasStoreTests
     }
 
     [Fact]
+    public async Task SaveLoad_GenerationNode_RoundtripsPromptWorkflowParamsAndTaskId()
+    {
+        var (store, _, root) = Create();
+        try
+        {
+            var doc = new CanvasDocument();
+            var node = store.AddNode(doc, CanvasNodeType.ImageGeneration, 80, 100);
+            node.Data.Prompt = "phố cổ sau cơn mưa";
+            node.Data.Workflow = "text2img";
+            node.Data.TaskId = "task-123";
+            node.Data.Params["seed"] = "42";
+            await store.SaveAsync(doc);
+
+            var loaded = await store.LoadAsync();
+
+            var loadedNode = Assert.Single(loaded.Nodes);
+            Assert.Equal(CanvasNodeType.ImageGeneration, loadedNode.Type);
+            Assert.Equal("phố cổ sau cơn mưa", loadedNode.Data.Prompt);
+            Assert.Equal("text2img", loadedNode.Data.Workflow);
+            Assert.Equal("task-123", loadedNode.Data.TaskId);
+            Assert.Equal("42", loadedNode.Data.Params["seed"]);
+        }
+        finally { Cleanup(root); }
+    }
+
+    [Fact]
     public async Task Load_MissingFile_ReturnsEmptyDocument()
     {
         var (store, _, root) = Create();
