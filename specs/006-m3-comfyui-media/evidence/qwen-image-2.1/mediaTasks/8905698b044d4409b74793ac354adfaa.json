@@ -1,0 +1,17 @@
+{
+  "id": "8905698b044d4409b74793ac354adfaa",
+  "type": "textToImage",
+  "status": "done",
+  "prompt": "A small cat sitting on a tiled roof at sunrise, warm cinematic light, detailed, no text",
+  "workflow": "text2img",
+  "params": {},
+  "promptId": "6f57e489-afd7-4a8b-9c81-40d2b95e823c",
+  "outputPaths": [
+    "assets/CreatorFlow_Qwen21_00001_.png"
+  ],
+  "errorMessage": null,
+  "progressValue": 25,
+  "progressMax": 25,
+  "createdUtc": "2026-12-04T10:57:36.9976501Z",
+  "updatedUtc": "2026-12-04T10:58:37.3211913Z"
+}

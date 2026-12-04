@@ -1,0 +1,37 @@
+StartedUtc: 2026-12-04T10:57:36.8854557Z
+Provider: ComfyUI http://127.0.0.1:8188
+Model: Qwen Image 2.1 (qwen_image_2.1_int8_convrot.safetensors)
+Prompt: A small cat sitting on a tiled roof at sunrise, warm cinematic light, detailed, no text
+2026-12-04T10:57:36.9889830Z Submitting workflow...
+2026-12-04T10:57:37.2752909Z TaskId: 8905698b044d4409b74793ac354adfaa
+2026-12-04T10:57:37.2753381Z PromptId: 6f57e489-afd7-4a8b-9c81-40d2b95e823c
+2026-12-04T10:57:37.3010351Z Progress: Running; step=-; max=-; error=-
+2026-12-04T10:57:59.4846387Z Progress: Running; step=2; max=25; error=-
+2026-12-04T10:58:00.4947939Z Progress: Running; step=3; max=25; error=-
+2026-12-04T10:58:01.5034945Z Progress: Running; step=4; max=25; error=-
+2026-12-04T10:58:02.5104575Z Progress: Running; step=5; max=25; error=-
+2026-12-04T10:58:03.5116470Z Progress: Running; step=7; max=25; error=-
+2026-12-04T10:58:04.5218168Z Progress: Running; step=8; max=25; error=-
+2026-12-04T10:58:05.5297167Z Progress: Running; step=9; max=25; error=-
+2026-12-04T10:58:06.5338449Z Progress: Running; step=10; max=25; error=-
+2026-12-04T10:58:07.5414144Z Progress: Running; step=11; max=25; error=-
+2026-12-04T10:58:09.5598065Z Progress: Running; step=12; max=25; error=-
+2026-12-04T10:58:10.5642250Z Progress: Running; step=13; max=25; error=-
+2026-12-04T10:58:12.5777180Z Progress: Running; step=14; max=25; error=-
+2026-12-04T10:58:14.5908242Z Progress: Running; step=15; max=25; error=-
+2026-12-04T10:58:15.5988898Z Progress: Running; step=16; max=25; error=-
+2026-12-04T10:58:17.6087372Z Progress: Running; step=17; max=25; error=-
+2026-12-04T10:58:19.6224790Z Progress: Running; step=18; max=25; error=-
+2026-12-04T10:58:20.6310423Z Progress: Running; step=19; max=25; error=-
+2026-12-04T10:58:22.6565223Z Progress: Running; step=20; max=25; error=-
+2026-12-04T10:58:24.6773324Z Progress: Running; step=21; max=25; error=-
+2026-12-04T10:58:26.6901426Z Progress: Running; step=22; max=25; error=-
+2026-12-04T10:58:28.7071596Z Progress: Running; step=23; max=25; error=-
+2026-12-04T10:58:29.7086762Z Progress: Running; step=24; max=25; error=-
+2026-12-04T10:58:31.7228162Z Progress: Running; step=25; max=25; error=-
+2026-12-04T10:58:36.8106163Z Progress: Done; step=25; max=25; error=-
+2026-12-04T10:58:36.8106600Z Generation done. Downloading outputs...
+2026-12-04T10:58:37.3273237Z Saved output: assets/CreatorFlow_Qwen21_00001_.png
+2026-12-04T10:58:37.3364680Z Image artifact: D:\Code\CreatorFlow\specs\006-m3-comfyui-media\evidence\qwen-image-2.1\qwen-image-2.1.png
+2026-12-04T10:58:37.3366294Z Image bytes: 2452910
+2026-12-04T10:58:37.3366611Z RESULT: PASS

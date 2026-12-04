@@ -47,14 +47,14 @@
 
 ### Task 7: T007 Acceptance với ComfyUI thật
 
-- [ ] T007 Với ComfyUI local của user (hỏi nếu chưa chạy): sinh ảnh từ prompt đơn giản → artifact output + task json + log progress (không screenshot). Ghi `specs/006-m3-comfyui-media/evidence/`.
-  - **Blocked 2026-12-04:** `http://127.0.0.1:8188` trả `connection refused`; cần user khởi động ComfyUI + checkpoint/workflow phù hợp.
+- [x] T007 Với ComfyUI local của user (hỏi nếu chưa chạy): sinh ảnh từ prompt đơn giản → artifact output + task json + log progress (không screenshot). Ghi `specs/006-m3-comfyui-media/evidence/`.
+  - **PASS 2026-12-04:** Qwen Image 2.1, promptId `6f57e489-afd7-4a8b-9c81-40d2b95e823c`, progress 25/25, output PNG 1024×1024 (2,452,910 bytes). Evidence: `evidence/qwen-image-2.1/`.
 
 ### Task 8: T008 Verify + commit
 
 - [x] T008 Full suite pass (71 + mới); build 2 host 0 error; `npm run build` trước; commit theo nhóm (core+test / ui+acceptance / evidence).
   - Verified 2026-12-04: **90/90 tests pass**, Windows + Linux build **0 warning/0 error**, Vite build thành công.
-  - Commits: `7ea2e17` (Core + tests), `c32305c` (UI + review/docs). Evidence commit chờ T007; acceptance ComfyUI thật vẫn mở.
+  - Commits: `7ea2e17` (Core + tests), `c32305c` (UI + review/docs). Evidence Qwen Image 2.1 được đính kèm sau acceptance T007.
 
 ---
 

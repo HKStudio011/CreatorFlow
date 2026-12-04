@@ -49,9 +49,9 @@
 
 `DownloadAsync` ghi task sau khi hoàn tất toàn bộ output. Nếu output thứ N lỗi hoặc trùng tên exclusive, các file trước đó đã nằm trong `assets/` nhưng chưa được phản ánh đầy đủ trong `outputPaths`. Không chặn acceptance text2img một output; nên persist sau từng file và có chiến lược tên unique ở pass tiếp theo.
 
-### M2 — Workflow text2img mặc định phụ thuộc checkpoint cài trên máy
+### M2 — Đã chốt workflow Qwen Image 2.1 theo môi trường thật
 
-Template fallback dùng `sdxl-base-1.0.safetensors`. Nếu máy không có checkpoint này, cần export workflow API từ ComfyUI vào `assets/workflows/text2img.json`. Đây là điều kiện acceptance môi trường, không phải lỗi logic đã xác nhận.
+Template fallback dùng `qwen_image_2.1_int8_convrot.safetensors`, text encoder T2I `qwen3.5_9b_qwen_image_2.1_pe_t2i.int8_convrot.safetensors` và VAE `qwen_image_2.1_vae_bf16.safetensors` (25 steps, cfg 1, euler/simple). Custom workflow hỗ trợ cả `CLIPTextEncode.text` và `TextEncodeQwenImage21.prompt`.
 
 ## Focused security review
 
@@ -63,5 +63,5 @@ Template fallback dùng `sdxl-base-1.0.safetensors`. Nếu máy không có check
 ## Kết luận
 
 - **4 Important đã fix và có regression test.**
-- **2 Minor/environmental items được ghi nhận**, không dùng chúng để tuyên bố acceptance thật đã hoàn tất.
-- Acceptance với ComfyUI thật **chưa chạy được** tại thời điểm review: `http://127.0.0.1:8188` trả `connection refused`.
+- M1 (retry multi-output) còn là minor theo dõi; M2 đã được chốt bằng workflow Qwen Image 2.1.
+- **Acceptance ComfyUI thật: PASS** với Qwen Image 2.1, progress 25/25, output PNG 1024×1024 (2,452,910 bytes). Evidence: `specs/006-m3-comfyui-media/evidence/qwen-image-2.1/`.

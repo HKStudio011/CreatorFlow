@@ -30,14 +30,13 @@ public static class WorkflowTemplates
                 .Select(node => node.Value?["inputs"]?["positive"]?[0])
                 .OfType<JsonValue>()
                 .Select(value => value.TryGetValue<string>(out var id) ? id : null)
-                .FirstOrDefault(id => id is not null && root[id]?["class_type"]?.GetValue<string>() == "CLIPTextEncode");
+                .FirstOrDefault(id => id is not null && PromptInputName(root[id]) is not null);
 
-            encoderId ??= root.FirstOrDefault(node =>
-                node.Value?["class_type"]?.GetValue<string>() == "CLIPTextEncode").Key;
+            encoderId ??= root.FirstOrDefault(node => PromptInputName(node.Value) is not null).Key;
             if (encoderId is null)
-                throw new InvalidOperationException("Workflow does not contain a CLIPTextEncode node for the prompt.");
+                throw new InvalidOperationException("Workflow does not contain a supported prompt encoder node.");
 
-            root[encoderId]!["inputs"]!["text"] = prompt;
+            root[encoderId]!["inputs"]![PromptInputName(root[encoderId])!] = prompt;
             return JsonDocument.Parse(root.ToJsonString());
         }
         catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
@@ -48,49 +47,67 @@ public static class WorkflowTemplates
         }
     }
 
-    /// <summary>Built-in text2img workflow (KSampler + VAEDecode + SaveImage) with the given positive prompt.</summary>
+    private static string? PromptInputName(JsonNode? node) => node?["class_type"]?.GetValue<string>() switch
+    {
+        "CLIPTextEncode" => "text",
+        "TextEncodeQwenImage21" => "prompt",
+        _ => null,
+    };
+
+    /// <summary>Built-in Qwen Image 2.1 text2img workflow (25 steps, cfg 1, euler/simple).</summary>
     public static JsonDocument DefaultTextToImage(string prompt)
     {
         var json = $$"""
         {
+          "1": {
+            "class_type": "UNETLoader",
+            "inputs": {
+              "unet_name": "qwen_image_2.1_int8_convrot.safetensors",
+              "weight_dtype": "default"
+            }
+          },
+          "2": {
+            "class_type": "CLIPLoader",
+            "inputs": {
+              "clip_name": "qwen3.5_9b_qwen_image_2.1_pe_t2i.int8_convrot.safetensors",
+              "type": "qwen_image"
+            }
+          },
           "3": {
+            "class_type": "VAELoader",
+            "inputs": { "vae_name": "qwen_image_2.1_vae_bf16.safetensors" }
+          },
+          "4": {
+            "class_type": "TextEncodeQwenImage21",
+            "inputs": {
+              "clip": ["2", 0],
+              "prompt": {{JsonSerializer.Serialize(prompt)}},
+              "negative_prompt": "",
+              "resolution": 1024
+            }
+          },
+          "5": {
             "class_type": "KSampler",
             "inputs": {
               "seed": 42,
-              "steps": 28,
-              "cfg": 6.5,
+              "steps": 25,
+              "cfg": 1.0,
               "sampler_name": "euler",
-              "scheduler": "normal",
+              "scheduler": "simple",
               "denoise": 1.0,
-              "model": ["4", 0],
-              "positive": ["6", 0],
-              "negative": ["7", 0],
-              "latent_image": ["5", 0]
+              "model": ["1", 0],
+              "positive": ["4", 0],
+              "negative": ["4", 1],
+              "latent_image": ["4", 2]
             }
           },
-          "4": {
-            "class_type": "CheckpointLoaderSimple",
-            "inputs": { "ckpt_name": "sdxl-base-1.0.safetensors" }
-          },
-          "5": {
-            "class_type": "EmptyLatentImage",
-            "inputs": { "width": 1024, "height": 1024, "batch_size": 1 }
-          },
           "6": {
-            "class_type": "CLIPTextEncode",
-            "inputs": { "text": {{JsonSerializer.Serialize(prompt)}}, "clip": ["4", 1] }
+            "class_type": "VAEDecode",
+            "inputs": { "samples": ["5", 0], "vae": ["3", 0] }
           },
           "7": {
-            "class_type": "CLIPTextEncode",
-            "inputs": { "text": "", "clip": ["4", 1] }
-          },
-          "8": {
-            "class_type": "VAEDecode",
-            "inputs": { "samples": ["3", 0], "vae": ["4", 2] }
-          },
-          "9": {
             "class_type": "SaveImage",
-            "inputs": { "filename_prefix": "CreatorFlow", "images": ["8", 0] }
+            "inputs": { "filename_prefix": "CreatorFlow_Qwen21", "images": ["6", 0] }
           }
         }
         """;
