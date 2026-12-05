@@ -8,15 +8,15 @@
 
 <div class="agent-chat mt-4 rounded border p-3">
     <div class="flex items-center gap-2 text-sm">
-        <select class="cf-select" value="@sessionId" @onchange="SelectSession" disabled="@sending">
+        <select class="cf-select" value="@sessionId" @onchange="SelectSession" disabled="@(sending || StoryboardBusy)">
             @foreach (var s in sessions)
             {
                 <option value="@s.Id">@s.Title</option>
             }
         </select>
-        <button class="cf-btn" title="Phiên mới" disabled="@sending" @onclick="NewSession">+</button>
-        <button class="cf-btn" title="Đổi tên phiên" disabled="@sending" @onclick="RenameSession">✎</button>
-        <button class="cf-btn" title="Xóa phiên" disabled="@sending" @onclick="DeleteSession">🗑</button>
+        <button class="cf-btn" title="Phiên mới" disabled="@(sending || StoryboardBusy)" @onclick="NewSession">+</button>
+        <button class="cf-btn" title="Đổi tên phiên" disabled="@(sending || StoryboardBusy)" @onclick="RenameSession">✎</button>
+        <button class="cf-btn" title="Xóa phiên" disabled="@(sending || StoryboardBusy)" @onclick="DeleteSession">🗑</button>
     </div>
 
     <div class="messages mt-2 space-y-1 overflow-y-auto rounded bg-gray-50 p-2 text-sm" style="height: 240px;">
@@ -36,10 +36,122 @@
         }
     </div>
 
+    @if (!string.IsNullOrEmpty(storyboardNotice))
+    {
+        <div class="agent-storyboard-notice" role="status">@storyboardNotice</div>
+    }
+    @if (!string.IsNullOrEmpty(storyboardError))
+    {
+        <div class="agent-storyboard-error" role="alert">@storyboardError</div>
+    }
+
+    @if (storyboardPreview is { } draft)
+    {
+        <section class="agent-storyboard" aria-label="Xem trước storyboard">
+            <div class="agent-storyboard-header">
+                <div>
+                    <h3 class="agent-section-title">Xem trước storyboard</h3>
+                    <strong class="agent-storyboard-title">@draft.Title</strong>
+                </div>
+                <span class="agent-storyboard-status">@StoryboardStatusLabel(draft.Status)</span>
+            </div>
+
+            @if (draft.ValidationErrors.Count > 0)
+            {
+                <ul class="agent-storyboard-errors">
+                    @foreach (var validationError in draft.ValidationErrors)
+                    {
+                        <li>@validationError</li>
+                    }
+                </ul>
+            }
+
+            @if (draft.Shots.Count > 0)
+            {
+                <ol class="agent-storyboard-shots">
+                    @foreach (var shot in draft.Shots.OrderBy(shot => shot.ShotOrder))
+                    {
+                        <li class="agent-storyboard-shot">
+                            <div class="agent-shot-heading">
+                                <strong>@shot.Title</strong>
+                                <span class="agent-shot-duration">@shot.DurationSeconds.ToString("0.##") giây</span>
+                            </div>
+                            <p>@shot.Description</p>
+                        </li>
+                    }
+                </ol>
+            }
+
+            <div class="agent-storyboard-actions">
+                @if (draft.Status == StoryboardStatus.Pending
+                    && draft.ValidationErrors.Count == 0
+                    && !storyboardRequiresReload)
+                {
+                    <button class="cf-btn-primary" disabled="@(sending || StoryboardBusy)" @onclick="ApplyStoryboard">
+                        @(applying ? "Đang áp dụng…" : "Áp dụng")
+                    </button>
+                }
+                @if (draft.Status is StoryboardStatus.Pending or StoryboardStatus.Invalid
+                    && !storyboardRequiresReload)
+                {
+                    <button class="cf-btn" disabled="@(sending || StoryboardBusy)" @onclick="CancelStoryboard">
+                        @(cancelling ? "Đang hủy…" : "Hủy")
+                    </button>
+                }
+            </div>
+        </section>
+    }
+
+    @if (delegations.Count > 0 || !string.IsNullOrEmpty(activityError))
+    {
+        <section class="agent-activity" aria-label="Hoạt động delegation">
+            <h3 class="agent-section-title">Hoạt động delegation</h3>
+            @if (!string.IsNullOrEmpty(activityError))
+            {
+                <div class="agent-storyboard-error" role="alert">@activityError</div>
+            }
+            @foreach (var delegation in delegations)
+            {
+                <details class="agent-delegation" @key="delegation.Id">
+                    <summary>
+                        <span>@DelegationPurposeLabel(delegation.Purpose)</span>
+                        <span class="agent-delegation-status">@DelegationStatusLabel(delegation.Status)</span>
+                    </summary>
+                    <div class="agent-delegation-body">
+                        <div class="agent-delegation-task">@delegation.Task</div>
+                        @if (!string.IsNullOrWhiteSpace(delegation.Report))
+                        {
+                            <div class="agent-delegation-detail">
+                                <span>Báo cáo child</span>
+                                <pre>@delegation.Report</pre>
+                            </div>
+                        }
+                        @if (delegation.ValidationErrors.Count > 0)
+                        {
+                            <ul class="agent-storyboard-errors">
+                                @foreach (var validationError in delegation.ValidationErrors)
+                                {
+                                    <li>@validationError</li>
+                                }
+                            </ul>
+                        }
+                        @if (!string.IsNullOrWhiteSpace(delegation.ErrorMessage))
+                        {
+                            <div class="agent-delegation-detail">
+                                <span>Chi tiết lỗi</span>
+                                <pre class="agent-delegation-error">@delegation.ErrorMessage</pre>
+                            </div>
+                        }
+                    </div>
+                </details>
+            }
+        </section>
+    }
+
     <div class="mt-2 flex gap-2">
         <input class="cf-input flex-1" placeholder="Nhắn agent… (vd: tạo node text 'cảnh 1')"
                @bind="input" @bind:event="oninput" />
-        <button class="cf-btn-primary" disabled="@sending" @onclick="Send">Gửi</button>
+        <button class="cf-btn-primary" disabled="@(sending || StoryboardBusy)" @onclick="Send">Gửi</button>
     </div>
 </div>
 
@@ -61,19 +173,35 @@
     public EventCallback OnChanged { get; set; }
 
     private AgentSessionStore? _sessionStore;
+    private DelegationStore? _delegationStore;
+    private StoryboardStore? _storyboardStore;
     private AgentRuntime? _runtime;
     private List<AgentSession> sessions = [];
+    private List<DelegationRecord> delegations = [];
     private AgentSession current = new();
+    private StoryboardDraft? storyboardPreview;
     private string sessionId = "";
     private string input = "";
     private string streaming = "";
     private string? error;
+    private string? activityError;
+    private string? storyboardError;
+    private string? storyboardNotice;
+    private int activityLoadVersion;
     private bool sending;
+    private bool applying;
+    private bool cancelling;
+    private bool storyboardRequiresReload;
+
+    private bool StoryboardBusy => applying || cancelling;
 
     /// <summary>Loads sessions and prepares the runtime.</summary>
     protected override async Task OnInitializedAsync()
     {
-        _sessionStore = new AgentSessionStore(ProjectStore.OpenProject(ProjectName));
+        var files = ProjectStore.OpenProject(ProjectName);
+        _sessionStore = new AgentSessionStore(files);
+        _delegationStore = new DelegationStore(files);
+        _storyboardStore = new StoryboardStore(files);
         _runtime = new AgentRuntime(ChatClient, _sessionStore);
 
         sessions = (await _sessionStore.ListAsync()).ToList();
@@ -85,6 +213,7 @@
 
         current = sessions[0];
         sessionId = current.Id;
+        await LoadDelegationActivityAsync();
     }
 
     private async Task NewSession()
@@ -93,6 +222,9 @@
         sessions.Add(created);
         current = created;
         sessionId = created.Id;
+        storyboardError = null;
+        storyboardNotice = null;
+        await LoadDelegationActivityAsync();
     }
 
     private async Task SelectSession(ChangeEventArgs e)
@@ -103,6 +235,9 @@
         sessionId = id;
         streaming = "";
         error = null;
+        storyboardError = null;
+        storyboardNotice = null;
+        await LoadDelegationActivityAsync();
     }
 
     private async Task RenameSession()
@@ -125,15 +260,20 @@
         {
             current = sessions[0];
             sessionId = current.Id;
+            storyboardError = null;
+            storyboardNotice = null;
+            await LoadDelegationActivityAsync();
         }
     }
 
     private async Task Send()
     {
-        if (string.IsNullOrWhiteSpace(input) || sending) return;
+        if (string.IsNullOrWhiteSpace(input) || sending || StoryboardBusy) return;
 
         sending = true;
         error = null;
+        storyboardNotice = null;
+        if (!storyboardRequiresReload) storyboardError = null;
         streaming = "";
         try
         {
@@ -142,7 +282,7 @@
             var workspaceTools = new WorkspaceTools(files);
             var memoryTools = new MemoryTools(files);
             var delegationService = new AgentDelegationService(
-                files, Document, ChatClient, _sessionStore!, new DelegationStore(files), new StoryboardStore(files));
+                files, Document, ChatClient, _sessionStore!, _delegationStore!, _storyboardStore!);
             var delegateTools = new DelegateTools(delegationService, current);
             var tools = new List<AITool>
             {
@@ -186,6 +326,182 @@
         finally
         {
             sending = false;
+            await LoadDelegationActivityAsync();
         }
     }
+
+    private async Task LoadDelegationActivityAsync()
+    {
+        if (_delegationStore is null || _storyboardStore is null) return;
+
+        var version = ++activityLoadVersion;
+        var parentSessionId = current.Id;
+        delegations = [];
+        storyboardPreview = null;
+        activityError = null;
+        try
+        {
+            var loadedDelegations = await _delegationStore.ListByParentAsync(parentSessionId);
+            var drafts = await _storyboardStore.ListByParentAsync(parentSessionId);
+            if (version != activityLoadVersion || parentSessionId != current.Id) return;
+
+            delegations = loadedDelegations.ToList();
+            storyboardPreview = storyboardRequiresReload
+                ? null
+                : drafts.FirstOrDefault(draft =>
+                    draft.Status is StoryboardStatus.Pending or StoryboardStatus.Invalid);
+        }
+        catch (Exception ex)
+        {
+            if (version != activityLoadVersion || parentSessionId != current.Id) return;
+            activityError = $"Không thể tải hoạt động delegation: {ex.Message}";
+        }
+    }
+
+    private async Task ApplyStoryboard()
+    {
+        var preview = storyboardPreview;
+        if (preview is null
+            || sending
+            || StoryboardBusy
+            || storyboardRequiresReload
+            || preview.Status != StoryboardStatus.Pending
+            || preview.ValidationErrors.Count > 0) return;
+
+        applying = true;
+        storyboardError = null;
+        storyboardNotice = null;
+        var parentSessionId = current.Id;
+        var originalNodes = Document.Nodes.ToList();
+        var originalEdges = Document.Edges.ToList();
+        var canvasSaved = false;
+        var completed = false;
+        var refreshDiagram = false;
+        try
+        {
+            var latest = await _storyboardStore!.GetLatestPendingAsync(parentSessionId);
+            if (parentSessionId != current.Id) return;
+            if (latest?.Id != preview.Id || latest.ValidationErrors.Count > 0)
+            {
+                storyboardError = "Bản nháp không còn là storyboard chờ duyệt mới nhất. Đã tải lại trạng thái hiện tại.";
+                await LoadDelegationActivityAsync();
+                return;
+            }
+
+            new StoryboardApplyService().Apply(latest, Document, Store);
+            await Store.SaveAsync(Document);
+            canvasSaved = true;
+            await _storyboardStore.SaveAsync(latest);
+            completed = true;
+            storyboardPreview = null;
+            storyboardNotice = "Đã áp dụng storyboard vào canvas.";
+            await LoadDelegationActivityAsync();
+        }
+        catch (Exception ex)
+        {
+            if (!canvasSaved)
+            {
+                Document.Nodes = originalNodes;
+                Document.Edges = originalEdges;
+                storyboardError = $"Không thể áp dụng storyboard. Chưa có thay đổi nào được xác nhận; hãy thử lại. Chi tiết: {ex.Message}";
+            }
+            else
+            {
+                try
+                {
+                    await Store.SaveAsync(new CanvasDocument
+                    {
+                        Nodes = originalNodes,
+                        Edges = originalEdges,
+                    });
+                    Document.Nodes = originalNodes;
+                    Document.Edges = originalEdges;
+                    storyboardError = $"Canvas đã được khôi phục vì không lưu được trạng thái storyboard. Bản nháp vẫn chờ duyệt; hãy thử lại. Chi tiết: {ex.Message}";
+                }
+                catch (Exception rollbackException)
+                {
+                    storyboardRequiresReload = true;
+                    storyboardPreview = null;
+                    storyboardError = $"Đã lưu canvas nhưng không lưu được trạng thái storyboard; khôi phục canvas cũng thất bại. Hãy tải lại project trước khi áp dụng tiếp. Lỗi lưu: {ex.Message}. Lỗi khôi phục: {rollbackException.Message}";
+                    refreshDiagram = true;
+                }
+            }
+        }
+        finally
+        {
+            applying = false;
+        }
+
+        if (completed || refreshDiagram)
+            await OnChanged.InvokeAsync();
+    }
+
+    private async Task CancelStoryboard()
+    {
+        var preview = storyboardPreview;
+        if (preview is null
+            || sending
+            || StoryboardBusy
+            || storyboardRequiresReload
+            || preview.Status is not (StoryboardStatus.Pending or StoryboardStatus.Invalid)) return;
+
+        cancelling = true;
+        storyboardError = null;
+        storyboardNotice = null;
+        var parentSessionId = current.Id;
+        try
+        {
+            var persisted = await _storyboardStore!.LoadAsync(preview.Id);
+            if (parentSessionId != current.Id) return;
+            if (persisted.ParentSessionId != parentSessionId
+                || persisted.Status is not (StoryboardStatus.Pending or StoryboardStatus.Invalid))
+            {
+                storyboardError = "Bản nháp đã thay đổi trạng thái. Đã tải lại trạng thái hiện tại.";
+                await LoadDelegationActivityAsync();
+                return;
+            }
+
+            persisted.Status = StoryboardStatus.Cancelled;
+            persisted.CancelledUtc = DateTime.UtcNow;
+            await _storyboardStore.SaveAsync(persisted);
+            storyboardPreview = null;
+            storyboardNotice = "Đã hủy bản nháp storyboard.";
+            await LoadDelegationActivityAsync();
+        }
+        catch (Exception ex)
+        {
+            storyboardError = $"Không thể lưu thao tác hủy. Bản nháp chưa được xác nhận là đã hủy. Chi tiết: {ex.Message}";
+        }
+        finally
+        {
+            cancelling = false;
+        }
+    }
+
+    private static string DelegationPurposeLabel(DelegationPurpose purpose) => purpose switch
+    {
+        DelegationPurpose.Storyboard => "Storyboard",
+        DelegationPurpose.General => "Tác vụ chung",
+        _ => purpose.ToString(),
+    };
+
+    private static string DelegationStatusLabel(DelegationStatus status) => status switch
+    {
+        DelegationStatus.Pending => "Chờ chạy",
+        DelegationStatus.Running => "Đang chạy",
+        DelegationStatus.Done => "Hoàn tất",
+        DelegationStatus.Error => "Lỗi",
+        DelegationStatus.Timeout => "Hết thời gian",
+        _ => status.ToString(),
+    };
+
+    private static string StoryboardStatusLabel(StoryboardStatus status) => status switch
+    {
+        StoryboardStatus.Pending => "Chờ duyệt",
+        StoryboardStatus.Invalid => "Không hợp lệ",
+        StoryboardStatus.Applied => "Đã áp dụng",
+        StoryboardStatus.Cancelled => "Đã hủy",
+        StoryboardStatus.Stale => "Đã thay thế",
+        _ => status.ToString(),
+    };
 }
