@@ -59,6 +59,54 @@ public class AgentTests
     }
 
     [Fact]
+    public async Task Session_ChildSessionsAreHiddenFromList_ButRemainLoadable()
+    {
+        var (files, root) = Create();
+        try
+        {
+            var store = new AgentSessionStore(files);
+            var parent = await store.CreateAsync("Parent");
+            var child = new AgentSession
+            {
+                Title = "Child",
+                ParentSessionId = parent.Id,
+                CreatedUtc = parent.CreatedUtc.AddSeconds(1),
+            };
+            await store.SaveAsync(child);
+
+            var listed = Assert.Single(await store.ListAsync());
+            Assert.Equal(parent.Id, listed.Id);
+            var loadedChild = await store.LoadAsync(child.Id);
+            Assert.Equal(parent.Id, loadedChild.ParentSessionId);
+        }
+        finally { Cleanup(root); }
+    }
+
+    [Fact]
+    public async Task Session_LegacyJsonWithoutParentMetadata_LoadsAsParentSession()
+    {
+        var (files, root) = Create();
+        try
+        {
+            var store = new AgentSessionStore(files);
+            await files.MkdirAsync("agents", TestContext.Current.CancellationToken);
+            await files.WriteJsonAsync("agents/legacy.json", new
+            {
+                id = "legacy",
+                title = "Legacy session",
+                createdUtc = new DateTime(2026, 12, 5, 8, 0, 0, DateTimeKind.Utc),
+                messages = Array.Empty<AgentMessage>(),
+            }, ct: TestContext.Current.CancellationToken);
+
+            var loaded = await store.LoadAsync("legacy");
+            Assert.Null(loaded.ParentSessionId);
+            var listed = Assert.Single(await store.ListAsync());
+            Assert.Equal("legacy", listed.Id);
+        }
+        finally { Cleanup(root); }
+    }
+
+    [Fact]
     public void CanvasTools_CreateAndUpdateTextNode_Works()
     {
         var (files, root) = Create();

@@ -11,6 +11,9 @@ public sealed class AgentSession
     /// <summary>Display title (user-editable).</summary>
     public string Title { get; set; } = "Phiên mới";
 
+    /// <summary>Parent session identifier for a delegated child session; null for normal sessions.</summary>
+    public string? ParentSessionId { get; set; }
+
     /// <summary>UTC creation time.</summary>
     public DateTime CreatedUtc { get; set; } = DateTime.UtcNow;
 

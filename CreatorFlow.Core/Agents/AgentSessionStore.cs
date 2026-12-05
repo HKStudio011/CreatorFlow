@@ -17,7 +17,7 @@ public sealed class AgentSessionStore
         _files = files;
     }
 
-    /// <summary>Lists all sessions in the project, oldest first.</summary>
+    /// <summary>Lists parent sessions in the project, oldest first; delegated child sessions are excluded.</summary>
     public async Task<IReadOnlyList<AgentSession>> ListAsync()
     {
         try
@@ -30,7 +30,10 @@ public sealed class AgentSessionStore
                 sessions.Add(await _files.ReadJsonAsync<AgentSession>("agents/" + entry.Name).ConfigureAwait(false));
             }
 
-            return sessions.OrderBy(s => s.CreatedUtc).ToList();
+            return sessions
+                .Where(session => session.ParentSessionId is null)
+                .OrderBy(session => session.CreatedUtc)
+                .ToList();
         }
         catch (DirectoryNotFoundException)
         {
