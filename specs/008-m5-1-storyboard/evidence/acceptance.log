@@ -1,0 +1,21 @@
+===== ATTEMPT 1 =====
+2026-12-05T15:16:40.1166495Z Task 7 real-model acceptance attempt 1/3 started.
+2026-12-05T15:16:40.1325489Z Parent request: Create a 3-shot storyboard about a morning in the old quarter.
+2026-12-05T15:16:40.2143645Z Loaded real AppSettings from data/settings.json; model=nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free; server=http://127.0.0.1:8317; apiKeyConfigured=True.
+2026-12-05T15:16:40.2498866Z Created the real IChatClient through LlmClientFactory (function invoking enabled).
+2026-12-05T15:16:40.3123984Z Registered real DelegateTools.DelegateTask as delegate_task; AgentInstructions.Parent SHA256=42B4C51EDB3E3DA61D1467A761802E346E6F22F109BFBC975A269F9BF619173C.
+2026-12-05T15:16:40.3130276Z The harness will not call DelegateTask directly; a persisted delegation is evidence of the parent's own tool call.
+2026-12-05T15:16:57.6174975Z Parent streaming completed; assistantTextCharacters=835.
+2026-12-05T15:16:57.6273918Z Delegation records persisted after parent run: 1; storyboard drafts: 1.
+2026-12-05T15:16:57.6302669Z Delegation id=6de6477a9e1e4627952d1184f1d90902; purpose=Storyboard; status=Done; repairOf=none; validationErrors=0; error=none.
+2026-12-05T15:16:57.6372752Z Selected valid delegation id=6de6477a9e1e4627952d1184f1d90902; childSessionId=348282988fd84ef0bb0724e2e26f3de5; storyboardId=d3723440477c4158a2a29085e6c8604d; shots=3.
+2026-12-05T15:16:57.6385188Z Child report reparsed with StoryboardParser: valid JSON schema, exactly 3 shots, zero validation errors.
+2026-12-05T15:16:57.6388738Z Canvas remained unchanged before Apply (0 nodes, 0 edges, unchanged signature).
+2026-12-05T15:16:57.6753505Z StoryboardApplyService applied 3 nodes; CanvasStore.SaveAsync and StoryboardStore.SaveAsync completed.
+2026-12-05T15:16:57.7019695Z Persisted canvas verified: totalNodes=3; shotNodes=3; totalEdges=2; chainEdges=2; shotOrders=0,1,2; chainOrderMatches=True.
+2026-12-05T15:16:57.7040699Z Persisted draft verified: status=Applied; appliedUtc=2026-12-05T15:16:57.6482341Z.
+2026-12-05T15:16:57.7260164Z Evidence JSON parsed successfully: delegation.json; bytes=2826.
+2026-12-05T15:16:57.7267949Z Evidence JSON parsed successfully: storyboard.json; bytes=1975.
+2026-12-05T15:16:57.7275527Z Evidence JSON parsed successfully: canvas.json; bytes=2653.
+2026-12-05T15:16:57.7287846Z Evidence JSON parsed successfully: verification.json; bytes=1449.
+2026-12-05T15:16:57.7291881Z ACCEPTANCE PASS: real parent tool call, valid child JSON, Apply persistence, 3 Shot nodes and 2 ordered chain edges.

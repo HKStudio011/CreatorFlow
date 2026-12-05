@@ -1,0 +1,67 @@
+{
+  "nodes": [
+    {
+      "id": "cc70e95860a849e4ad6f8103f29f6c09",
+      "type": "shot",
+      "x": 80,
+      "y": 80,
+      "data": {
+        "textContent": "Wide shot of cobblestone streets glowing in golden sunrise, historic buildings with ornate facades, wrought-iron balcony in foreground",
+        "assetPath": null,
+        "prompt": "A serene morning scene in an old European quarter, golden sunrise light illuminating cobblestone streets, historic buildings with weathered facades, wrought-iron balcony in foreground, soft shadows, warm color palette",
+        "workflow": null,
+        "taskId": null,
+        "params": {},
+        "shotTitle": "Establishing Sunrise",
+        "durationSeconds": 5,
+        "shotOrder": 0
+      }
+    },
+    {
+      "id": "6f86b85c3caa4768b03c87b95ffc7f88",
+      "type": "shot",
+      "x": 400,
+      "y": 80,
+      "data": {
+        "textContent": "Medium close-up of character opening wooden shutters, morning light floods in, steam rises from nearby caf\u00E9\u0027s espresso machine",
+        "assetPath": null,
+        "prompt": "Medium shot of a person\u0027s hands opening weathered wooden shutters to reveal bright morning light, steam rising from a nearby outdoor caf\u00E9\u0027s espresso machine, soft focus on background buildings, warm natural lighting",
+        "workflow": null,
+        "taskId": null,
+        "params": {},
+        "shotTitle": "Awakening the Day",
+        "durationSeconds": 5,
+        "shotOrder": 1
+      }
+    },
+    {
+      "id": "8d35c506529643a2a7e10099e40a9fd7",
+      "type": "shot",
+      "x": 720,
+      "y": 80,
+      "data": {
+        "textContent": "Low-angle tracking shot following character\u0027s feet walking past flower boxes and vintage lamps, transitioning from shadow to sunlight",
+        "assetPath": null,
+        "prompt": "Low-angle tracking shot of character\u0027s feet walking on cobblestones past colorful flower boxes and vintage street lamps, transitioning from shadowed alley to sunlit street, dynamic lighting contrast, detailed textures",
+        "workflow": null,
+        "taskId": null,
+        "params": {},
+        "shotTitle": "Footsteps in Light",
+        "durationSeconds": 5,
+        "shotOrder": 2
+      }
+    }
+  ],
+  "edges": [
+    {
+      "id": "5898c6f59a6249ec94918d53277d0167",
+      "source": "cc70e95860a849e4ad6f8103f29f6c09",
+      "target": "6f86b85c3caa4768b03c87b95ffc7f88"
+    },
+    {
+      "id": "1a059b2f0b9d4e2c8c6c1517a19b333c",
+      "source": "6f86b85c3caa4768b03c87b95ffc7f88",
+      "target": "8d35c506529643a2a7e10099e40a9fd7"
+    }
+  ]
+}

@@ -1,0 +1,36 @@
+{
+  "id": "d3723440477c4158a2a29085e6c8604d",
+  "delegationId": "6de6477a9e1e4627952d1184f1d90902",
+  "parentSessionId": "0009d489b181411ab43c1eab80612c92",
+  "title": "Morning in the Old Quarter",
+  "shots": [
+    {
+      "title": "Establishing Sunrise",
+      "description": "Wide shot of cobblestone streets glowing in golden sunrise, historic buildings with ornate facades, wrought-iron balcony in foreground",
+      "prompt": "A serene morning scene in an old European quarter, golden sunrise light illuminating cobblestone streets, historic buildings with weathered facades, wrought-iron balcony in foreground, soft shadows, warm color palette",
+      "durationSeconds": 5,
+      "shotOrder": 0
+    },
+    {
+      "title": "Awakening the Day",
+      "description": "Medium close-up of character opening wooden shutters, morning light floods in, steam rises from nearby caf\u00E9\u0027s espresso machine",
+      "prompt": "Medium shot of a person\u0027s hands opening weathered wooden shutters to reveal bright morning light, steam rising from a nearby outdoor caf\u00E9\u0027s espresso machine, soft focus on background buildings, warm natural lighting",
+      "durationSeconds": 5,
+      "shotOrder": 1
+    },
+    {
+      "title": "Footsteps in Light",
+      "description": "Low-angle tracking shot following character\u0027s feet walking past flower boxes and vintage lamps, transitioning from shadow to sunlight",
+      "prompt": "Low-angle tracking shot of character\u0027s feet walking on cobblestones past colorful flower boxes and vintage street lamps, transitioning from shadowed alley to sunlit street, dynamic lighting contrast, detailed textures",
+      "durationSeconds": 5,
+      "shotOrder": 2
+    }
+  ],
+  "validationErrors": [],
+  "status": "applied",
+  "supersededById": null,
+  "createdUtc": "2026-12-05T15:16:51.5635643Z",
+  "appliedUtc": "2026-12-05T15:16:57.6482341Z",
+  "cancelledUtc": null,
+  "staleUtc": null
+}

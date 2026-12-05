@@ -1,0 +1,16 @@
+{
+  "id": "6de6477a9e1e4627952d1184f1d90902",
+  "parentSessionId": "0009d489b181411ab43c1eab80612c92",
+  "parentMessageUtc": "2026-12-05T15:16:40.3179662Z",
+  "childSessionId": "348282988fd84ef0bb0724e2e26f3de5",
+  "purpose": "storyboard",
+  "repairOf": null,
+  "task": "Create a 3-shot storyboard depicting a morning in the old quarter. Shot 1: Establishing wide shot of cobblestone streets bathed in golden sunrise light, with historic buildings and a wrought-iron balcony in foreground. Shot 2: Medium close-up of a character opening wooden shutters to reveal morning light, steam rising from a nearby caf\u00E9\u0027s outdoor espresso machine. Shot 3: Low-angle tracking shot following the character\u0027s feet as they walk past flower boxes and vintage street lamps, transitioning from shadow to sunlight.",
+  "status": "done",
+  "report": "{\n  \u0022title\u0022: \u0022Morning in the Old Quarter\u0022,\n  \u0022shots\u0022: [\n    {\n      \u0022title\u0022: \u0022Establishing Sunrise\u0022,\n      \u0022description\u0022: \u0022Wide shot of cobblestone streets glowing in golden sunrise, historic buildings with ornate facades, wrought-iron balcony in foreground\u0022,\n      \u0022prompt\u0022: \u0022A serene morning scene in an old European quarter, golden sunrise light illuminating cobblestone streets, historic buildings with weathered facades, wrought-iron balcony in foreground, soft shadows, warm color palette\u0022,\n      \u0022durationSeconds\u0022: 5\n    },\n    {\n      \u0022title\u0022: \u0022Awakening the Day\u0022,\n      \u0022description\u0022: \u0022Medium close-up of character opening wooden shutters, morning light floods in, steam rises from nearby caf\u00E9\u0027s espresso machine\u0022,\n      \u0022prompt\u0022: \u0022Medium shot of a person\u0027s hands opening weathered wooden shutters to reveal bright morning light, steam rising from a nearby outdoor caf\u00E9\u0027s espresso machine, soft focus on background buildings, warm natural lighting\u0022,\n      \u0022durationSeconds\u0022: 5\n    },\n    {\n      \u0022title\u0022: \u0022Footsteps in Light\u0022,\n      \u0022description\u0022: \u0022Low-angle tracking shot following character\u0027s feet walking past flower boxes and vintage lamps, transitioning from shadow to sunlight\u0022,\n      \u0022prompt\u0022: \u0022Low-angle tracking shot of character\u0027s feet walking on cobblestones past colorful flower boxes and vintage street lamps, transitioning from shadowed alley to sunlit street, dynamic lighting contrast, detailed textures\u0022,\n      \u0022durationSeconds\u0022: 5\n    }\n  ]\n}",
+  "validationErrors": [],
+  "errorMessage": null,
+  "createdUtc": "2026-12-05T15:16:45.9091062Z",
+  "startedUtc": "2026-12-05T15:16:45.9415521Z",
+  "completedUtc": "2026-12-05T15:16:51.616479Z"
+}
