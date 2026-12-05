@@ -1,5 +1,6 @@
 @using CreatorFlow.Core.Agents
 @using CreatorFlow.Core.Canvas
+@using CreatorFlow.Core.Storyboard
 @using CreatorFlow.Core.Workspace
 @using Microsoft.Extensions.AI
 @inject IChatClient ChatClient
@@ -136,9 +137,13 @@
         streaming = "";
         try
         {
+            var files = ProjectStore.OpenProject(ProjectName);
             var canvasTools = new CanvasTools(Store, Document);
-            var workspaceTools = new WorkspaceTools(ProjectStore.OpenProject(ProjectName));
-            var memoryTools = new MemoryTools(ProjectStore.OpenProject(ProjectName));
+            var workspaceTools = new WorkspaceTools(files);
+            var memoryTools = new MemoryTools(files);
+            var delegationService = new AgentDelegationService(
+                files, Document, ChatClient, _sessionStore!, new DelegationStore(files), new StoryboardStore(files));
+            var delegateTools = new DelegateTools(delegationService, current);
             var tools = new List<AITool>
             {
                 AIFunctionFactory.Create(canvasTools.CreateTextNode, name: "create_text_node"),
@@ -148,12 +153,14 @@
                 AIFunctionFactory.Create(workspaceTools.WriteWorkspaceFile, name: "write_workspace_file"),
                 AIFunctionFactory.Create(memoryTools.Remember, name: "remember"),
                 AIFunctionFactory.Create(memoryTools.Recall, name: "recall"),
+                AIFunctionFactory.Create(delegateTools.DelegateTask, name: "delegate_task"),
             };
 
             var message = input;
             input = "";
             var lastKnownSignature = CanvasSignature.Compute(Document);
-            await foreach (var chunk in _runtime!.SendAsync(current, message, tools))
+            await foreach (var chunk in _runtime!.SendAsync(
+                current, message, tools, systemInstructions: AgentInstructions.Parent))
             {
                 streaming += chunk;
 

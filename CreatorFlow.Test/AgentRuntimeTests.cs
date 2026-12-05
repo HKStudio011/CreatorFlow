@@ -22,8 +22,10 @@ public class AgentRuntimeTests
             => throw new NotImplementedException();
 
         public async IAsyncEnumerable<ChatResponseUpdate> GetStreamingResponseAsync(
-            IEnumerable<ChatMessage> messages, ChatOptions? options = null, CancellationToken cancellationToken = default)
+            IEnumerable<ChatMessage> messages, ChatOptions? options = null,
+            [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken cancellationToken = default)
         {
+            LastRequest = messages.ToList();
             foreach (var chunk in _chunks)
             {
                 yield return new ChatResponseUpdate(ChatRole.Assistant, chunk);
@@ -31,6 +33,8 @@ public class AgentRuntimeTests
             if (_throw) throw new InvalidOperationException("server unreachable");
             await Task.CompletedTask;
         }
+
+        public IReadOnlyList<ChatMessage>? LastRequest { get; private set; }
 
         public object? GetService(Type serviceType, object? serviceKey = null) => null;
 
@@ -71,6 +75,41 @@ public class AgentRuntimeTests
             Assert.Equal("Xin chào", loaded.Messages[0].Content);
             Assert.Equal(AgentMessageRole.Assistant, loaded.Messages[1].Role);
             Assert.Equal("Xin chào!", loaded.Messages[1].Content);
+        }
+        finally { Cleanup(root); }
+    }
+
+    [Fact]
+    public async Task SendAsync_SystemInstructions_PrependsTransientSystemMessage()
+    {
+        var (sessions, session, root) = Create();
+        session.Messages.Add(new AgentMessage { Role = AgentMessageRole.User, Content = "Earlier question" });
+        session.Messages.Add(new AgentMessage { Role = AgentMessageRole.Assistant, Content = "Earlier answer" });
+        try
+        {
+            var client = new FakeChatClient(["done"]);
+            var runtime = new AgentRuntime(client, sessions);
+
+            await foreach (var _ in runtime.SendAsync(
+                session, "Latest question", systemInstructions: "Delegate storyboard requests",
+                ct: TestContext.Current.CancellationToken)) { }
+
+            var request = Assert.IsType<List<ChatMessage>>(client.LastRequest);
+            Assert.Equal(4, request.Count);
+            Assert.Equal(ChatRole.System, request[0].Role);
+            Assert.Equal("Delegate storyboard requests", request[0].Text);
+            Assert.Equal(
+                [ChatRole.User, ChatRole.Assistant, ChatRole.User],
+                request.Skip(1).Select(message => message.Role).ToArray());
+            Assert.Equal(
+                ["Earlier question", "Earlier answer", "Latest question"],
+                request.Skip(1).Select(message => message.Text).ToArray());
+
+            Assert.Equal(4, session.Messages.Count);
+            Assert.DoesNotContain(session.Messages, message => message.Role == AgentMessageRole.System);
+            var loaded = await sessions.LoadAsync(session.Id);
+            Assert.Equal(4, loaded.Messages.Count);
+            Assert.DoesNotContain(loaded.Messages, message => message.Role == AgentMessageRole.System);
         }
         finally { Cleanup(root); }
     }

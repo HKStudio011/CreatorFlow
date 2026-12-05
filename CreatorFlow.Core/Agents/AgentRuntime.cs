@@ -22,15 +22,24 @@ public sealed class AgentRuntime
         _sessions = sessions;
     }
 
+    /// <summary>Sends a user message using the original positional cancellation-token contract.</summary>
+    public IAsyncEnumerable<string> SendAsync(
+        AgentSession session,
+        string userMessage,
+        IList<AITool>? tools,
+        CancellationToken ct) =>
+        SendAsync(session, userMessage, tools, systemInstructions: null, ct);
+
     /// <summary>
     /// Sends a user message and yields assistant text chunks as they stream in.
-    /// The session is saved after the user message and again after the
-    /// assistant response completes.
+    /// Optional system instructions are prepended to the request without being persisted.
+    /// The session is saved after the user message and again after the assistant response completes.
     /// </summary>
     public async IAsyncEnumerable<string> SendAsync(
         AgentSession session,
         string userMessage,
         IList<AITool>? tools = null,
+        string? systemInstructions = null,
         [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(session);
@@ -40,7 +49,7 @@ public sealed class AgentRuntime
         session.Messages.Add(new AgentMessage { Role = AgentMessageRole.User, Content = userMessage });
         await _sessions.SaveAsync(session).ConfigureAwait(false);
 
-        var history = session.Messages.Select(m => new ChatMessage(
+        IEnumerable<ChatMessage> history = session.Messages.Select(m => new ChatMessage(
             m.Role switch
             {
                 AgentMessageRole.User => ChatRole.User,
@@ -49,6 +58,8 @@ public sealed class AgentRuntime
                 _ => ChatRole.Tool,
             },
             m.Content));
+        if (!string.IsNullOrWhiteSpace(systemInstructions))
+            history = history.Prepend(new ChatMessage(ChatRole.System, systemInstructions));
 
         var options = tools is null ? null : new ChatOptions { Tools = tools };
 
