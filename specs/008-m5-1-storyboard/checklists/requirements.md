@@ -29,3 +29,13 @@
 - Evidence **không screenshot**.
 - Spec này là design doc duy nhất của M5.1; Skills/Automation/MCP để M5.2/M5.3.
 - Không tạo worktree mới.
+
+## Convergence (2026-12-06)
+
+- [x] T001–T007 implemented and each OCR Delegate gate approved
+- [x] Real parent `delegate_task` acceptance: 3 Shot nodes + 2 ordered edges
+- [x] Full native suite **224/224**
+- [x] npm build + Windows/Linux builds **0 warnings / 0 errors**
+- [x] Preview lifecycle Important fixed at `29c43e3`; scoped re-review **ADDRESSED**
+- [x] M5-SEC-01 classified Minor only; no Critical/Important finding remains open
+- [x] Final review: `docs/reviews/2026-12-05-m5-ocr-delegate-review.md`
