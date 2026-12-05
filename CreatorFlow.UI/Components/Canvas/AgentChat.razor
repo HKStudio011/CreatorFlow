@@ -348,8 +348,7 @@
             delegations = loadedDelegations.ToList();
             storyboardPreview = storyboardRequiresReload
                 ? null
-                : drafts.FirstOrDefault(draft =>
-                    draft.Status is StoryboardStatus.Pending or StoryboardStatus.Invalid);
+                : StoryboardPreviewSelector.SelectLatest(drafts);
         }
         catch (Exception ex)
         {
