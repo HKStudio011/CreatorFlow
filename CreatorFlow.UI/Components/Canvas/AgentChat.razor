@@ -403,6 +403,7 @@
             {
                 Document.Nodes = originalNodes;
                 Document.Edges = originalEdges;
+                refreshDiagram = true;
                 storyboardError = $"Không thể áp dụng storyboard. Chưa có thay đổi nào được xác nhận; hãy thử lại. Chi tiết: {ex.Message}";
             }
             else
@@ -416,6 +417,7 @@
                     });
                     Document.Nodes = originalNodes;
                     Document.Edges = originalEdges;
+                    refreshDiagram = true;
                     storyboardError = $"Canvas đã được khôi phục vì không lưu được trạng thái storyboard. Bản nháp vẫn chờ duyệt; hãy thử lại. Chi tiết: {ex.Message}";
                 }
                 catch (Exception rollbackException)
