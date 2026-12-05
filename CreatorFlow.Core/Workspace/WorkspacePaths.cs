@@ -66,6 +66,37 @@ public static class WorkspacePaths
     }
 
     /// <summary>
+    /// Resolves a workspace-relative path and rejects any existing reparse point
+    /// from the target leaf up to (but excluding) the workspace root.
+    /// </summary>
+    internal static string ResolveWithinNoReparsePoints(string root, string relativePath)
+    {
+        var rootFull = NormalizeRoot(root);
+        var fullPath = ResolveWithin(rootFull, relativePath);
+        var comparison = OperatingSystem.IsWindows()
+            ? StringComparison.OrdinalIgnoreCase
+            : StringComparison.Ordinal;
+
+        var current = fullPath;
+        while (!current.Equals(rootFull, comparison))
+        {
+            if ((Directory.Exists(current) || File.Exists(current))
+                && File.GetAttributes(current).HasFlag(FileAttributes.ReparsePoint))
+            {
+                throw new ArgumentException(
+                    $"Reparse points (symlink/junction) are not allowed inside the workspace: '{current}'.");
+            }
+
+            var parent = Path.GetDirectoryName(current);
+            if (parent is null || parent.Length < rootFull.Length)
+                break;
+            current = parent;
+        }
+
+        return fullPath;
+    }
+
+    /// <summary>
     /// Normalizes a root path: full path with any trailing directory separator
     /// removed (except when the root itself is a volume root like <c>C:\</c>).
     /// </summary>

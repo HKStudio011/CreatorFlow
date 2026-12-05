@@ -134,4 +134,108 @@ public class TimelineEditorTests
         }
         finally { Cleanup(root); }
     }
+
+    [Fact]
+    public async Task AddAssetAsync_FileSymlinkVideo_ThrowsBeforeProbeAndKeepsDocument()
+    {
+        var (editor, _, probe, root) = Create();
+        var outside = Path.Combine(Path.GetTempPath(), "cf-editor-outside-" + Guid.NewGuid().ToString("N"));
+        var assets = Directory.CreateDirectory(Path.Combine(root, "assets"));
+        var link = Path.Combine(assets.FullName, "linked.mp4");
+        try
+        {
+            Directory.CreateDirectory(outside);
+            var target = Path.Combine(outside, "outside.mp4");
+            File.WriteAllText(target, "outside");
+            CreateFileSymlinkOrSkip(link, target);
+
+            var document = new TimelineDocument();
+            await Assert.ThrowsAsync<ArgumentException>(
+                () => editor.AddAssetAsync(document, "assets/linked.mp4"));
+
+            Assert.Empty(probe.ProbedPaths);
+            Assert.Empty(document.VideoClips);
+            Assert.Null(document.AudioClip);
+        }
+        finally
+        {
+            if (File.Exists(link)) File.Delete(link);
+            Cleanup(root);
+            if (Directory.Exists(outside)) Directory.Delete(outside, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task AddAssetAsync_JunctionDirectoryVideo_ThrowsBeforeProbeAndKeepsDocument()
+    {
+        var (editor, _, probe, root) = Create();
+        var outside = Path.Combine(Path.GetTempPath(), "cf-editor-outside-" + Guid.NewGuid().ToString("N"));
+        var assets = Directory.CreateDirectory(Path.Combine(root, "assets"));
+        var link = Path.Combine(assets.FullName, "linked");
+        try
+        {
+            Directory.CreateDirectory(outside);
+            File.WriteAllText(Path.Combine(outside, "outside.mp4"), "outside");
+            CreateJunctionOrDirectorySymlinkOrSkip(link, outside);
+
+            var document = new TimelineDocument();
+            await Assert.ThrowsAsync<ArgumentException>(
+                () => editor.AddAssetAsync(document, "assets/linked/outside.mp4"));
+
+            Assert.Empty(probe.ProbedPaths);
+            Assert.Empty(document.VideoClips);
+            Assert.Null(document.AudioClip);
+        }
+        finally
+        {
+            if (Directory.Exists(link)) Directory.Delete(link);
+            Cleanup(root);
+            if (Directory.Exists(outside)) Directory.Delete(outside, recursive: true);
+        }
+    }
+
+    private static void CreateFileSymlinkOrSkip(string link, string target)
+    {
+        try
+        {
+            File.CreateSymbolicLink(link, target);
+        }
+        catch (Exception ex) when (ex is UnauthorizedAccessException or IOException or PlatformNotSupportedException)
+        {
+            Assert.Skip($"File symlink creation is unavailable: {ex.Message}");
+        }
+
+        Assert.True(File.GetAttributes(link).HasFlag(FileAttributes.ReparsePoint));
+    }
+
+    private static void CreateJunctionOrDirectorySymlinkOrSkip(string link, string target)
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            using var process = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(
+                "cmd", $"/c mklink /J \"{link}\" \"{target}\"")
+            {
+                CreateNoWindow = true,
+                UseShellExecute = false,
+            })!;
+            process.WaitForExit();
+            if (process.ExitCode != 0)
+                Assert.Skip($"Junction creation is unavailable (exit {process.ExitCode}).");
+        }
+        else
+        {
+            try
+            {
+                Directory.CreateSymbolicLink(link, target);
+            }
+            catch (Exception ex) when (ex is UnauthorizedAccessException or IOException or PlatformNotSupportedException)
+            {
+                Assert.Skip($"Directory symlink creation is unavailable: {ex.Message}");
+            }
+        }
+
+        if (!Directory.Exists(link))
+            Assert.Skip("Junction/directory symlink creation is unavailable.");
+        Assert.True(File.GetAttributes(link).HasFlag(FileAttributes.ReparsePoint));
+    }
 }

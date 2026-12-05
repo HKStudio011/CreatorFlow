@@ -27,12 +27,8 @@ public sealed class WorkspaceFiles : IWorkspaceFiles
     /// <inheritdoc />
     public string RootDirectory { get; }
 
-    private string Resolve(string path)
-    {
-        var full = WorkspacePaths.ResolveWithin(RootDirectory, path);
-        EnsureNoReparsePoints(full);
-        return full;
-    }
+    private string Resolve(string path) =>
+        WorkspacePaths.ResolveWithinNoReparsePoints(RootDirectory, path);
 
     /// <summary>Rejects operations that would target the workspace root itself (except listing).</summary>
     private void EnsureNotRoot(string fullPath)
@@ -42,33 +38,6 @@ public sealed class WorkspaceFiles : IWorkspaceFiles
             : StringComparison.Ordinal;
         if (fullPath.Equals(RootDirectory, comparison))
             throw new ArgumentException("This operation is not allowed on the workspace root itself.");
-    }
-
-    /// <summary>
-    /// Blocks symlink/junction escapes: any reparse point on the path from the
-    /// workspace root to the target is rejected (FR-005 containment).
-    /// </summary>
-    private void EnsureNoReparsePoints(string fullPath)
-    {
-        var comparison = OperatingSystem.IsWindows()
-            ? StringComparison.OrdinalIgnoreCase
-            : StringComparison.Ordinal;
-
-        var current = fullPath;
-        while (!current.Equals(RootDirectory, comparison))
-        {
-            if ((Directory.Exists(current) || File.Exists(current))
-                && File.GetAttributes(current).HasFlag(FileAttributes.ReparsePoint))
-            {
-                throw new ArgumentException(
-                    $"Reparse points (symlink/junction) are not allowed inside the workspace: '{current}'.");
-            }
-
-            var parent = Path.GetDirectoryName(current);
-            if (parent is null || parent.Length < RootDirectory.Length)
-                break;
-            current = parent;
-        }
     }
 
     private string Relativize(string fullPath) =>

@@ -254,30 +254,8 @@ public sealed class FFmpegExportService
         return absolutePath;
     }
 
-    private string ResolveWorkspacePath(string relativePath)
-    {
-        var fullPath = WorkspacePaths.ResolveWithin(_files.RootDirectory, relativePath);
-        var comparison = OperatingSystem.IsWindows()
-            ? StringComparison.OrdinalIgnoreCase
-            : StringComparison.Ordinal;
-        var current = fullPath;
-        while (!current.Equals(_files.RootDirectory, comparison))
-        {
-            if ((File.Exists(current) || Directory.Exists(current))
-                && File.GetAttributes(current).HasFlag(FileAttributes.ReparsePoint))
-            {
-                throw new ArgumentException(
-                    $"Reparse points are not allowed in export paths: '{relativePath}'.",
-                    nameof(relativePath));
-            }
-
-            var parent = Path.GetDirectoryName(current);
-            if (parent is null || parent.Length < _files.RootDirectory.Length)
-                break;
-            current = parent;
-        }
-        return fullPath;
-    }
+    private string ResolveWorkspacePath(string relativePath) =>
+        WorkspacePaths.ResolveWithinNoReparsePoints(_files.RootDirectory, relativePath);
 
     private string ChooseOutputPath()
     {
