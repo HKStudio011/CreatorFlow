@@ -29,3 +29,13 @@
 
 - Evidence theo rule user: **không screenshot** (FR-008).
 - Spec này cũng là design doc duy nhất của M4 theo `AGENTS.md`; không giữ bản song song.
+
+## Convergence (2026-12-05)
+
+- [x] T001–T007 implemented and each task review approved
+- [x] Real no-audio and with-audio MP4 evidence accepted
+- [x] npm build + full native test suite **172/172**
+- [x] Windows and Linux head builds **0 warnings / 0 errors**
+- [x] Whole-branch review completed; M4-SEC-01 fixed and scoped re-review **ADDRESSED**
+- [x] No Critical/Important finding remains open
+- [x] Final review report: `docs/reviews/2026-12-05-m4-ocr-delegate-review.md`

@@ -75,6 +75,8 @@ Quy trình mặc định:
 
 **CodeGraph khảo sát → Superpowers brainstorming → Spec Kit lập spec/plan/tasks → Superpowers triển khai → test/OCR Delegate review/security-audit → Spec Kit convergence.**
 
+- **Branch/worktree:** Có thể tạo branch nhưng **không tạo worktree trừ khi được yêu cầu**.
+
 Sử dụng **CodeGraph**, **OCR Delegate**, **security-audit**, **frontend-design** và **Visual Companion** khi nhiệm vụ yêu cầu, đặc biệt trong giai đoạn lập kế hoạch và review.
 
 Chỉ đánh dấu hoàn thành khi implementation đáp ứng spec, acceptance criteria và đã được kiểm thử hoặc xác minh.
