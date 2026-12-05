@@ -75,6 +75,37 @@ public class CanvasStoreTests
     }
 
     [Fact]
+    public async Task SaveLoad_ShotNode_RoundtripsStoryboardMetadata()
+    {
+        var (store, _, root) = Create();
+        try
+        {
+            var doc = new CanvasDocument();
+            var node = store.AddNode(doc, CanvasNodeType.Shot, 80, 80);
+            node.Data.ShotTitle = "Bình minh phố cổ";
+            node.Data.TextContent = "Đường phố thức dậy trong nắng sớm.";
+            node.Data.Prompt = "phố cổ lúc bình minh, ánh sáng điện ảnh";
+            node.Data.DurationSeconds = 4.5;
+            node.Data.ShotOrder = 2;
+            await store.SaveAsync(doc);
+
+            var raw = await File.ReadAllTextAsync(
+                Path.Combine(root, "canvas.json"), TestContext.Current.CancellationToken);
+            var loaded = await store.LoadAsync();
+
+            Assert.Contains("\"type\": \"shot\"", raw);
+            var loadedNode = Assert.Single(loaded.Nodes);
+            Assert.Equal(CanvasNodeType.Shot, loadedNode.Type);
+            Assert.Equal("Bình minh phố cổ", loadedNode.Data.ShotTitle);
+            Assert.Equal("Đường phố thức dậy trong nắng sớm.", loadedNode.Data.TextContent);
+            Assert.Equal("phố cổ lúc bình minh, ánh sáng điện ảnh", loadedNode.Data.Prompt);
+            Assert.Equal(4.5, loadedNode.Data.DurationSeconds);
+            Assert.Equal(2, loadedNode.Data.ShotOrder);
+        }
+        finally { Cleanup(root); }
+    }
+
+    [Fact]
     public async Task Load_MissingFile_ReturnsEmptyDocument()
     {
         var (store, _, root) = Create();

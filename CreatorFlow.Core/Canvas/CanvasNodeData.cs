@@ -27,4 +27,13 @@ public sealed class CanvasNodeData
 
     /// <summary>Optional provider-specific generation parameters.</summary>
     public Dictionary<string, string> Params { get; set; } = new();
+
+    /// <summary>Display title for a <see cref="CanvasNodeType.Shot"/> node.</summary>
+    public string? ShotTitle { get; set; }
+
+    /// <summary>Duration in seconds for a <see cref="CanvasNodeType.Shot"/> node.</summary>
+    public double? DurationSeconds { get; set; }
+
+    /// <summary>Zero-based sequence position for a <see cref="CanvasNodeType.Shot"/> node.</summary>
+    public int? ShotOrder { get; set; }
 }

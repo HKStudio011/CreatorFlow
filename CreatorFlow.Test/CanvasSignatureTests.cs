@@ -63,6 +63,53 @@ public class CanvasSignatureTests
         Assert.NotEqual(before, CanvasSignature.Compute(doc));
     }
 
+    private static CanvasDocument SampleShotDoc()
+    {
+        var doc = SampleDoc();
+        doc.Nodes.Add(new CanvasNode
+        {
+            Id = "shot",
+            Type = CanvasNodeType.Shot,
+            Data = new CanvasNodeData
+            {
+                ShotTitle = "Bình minh",
+                DurationSeconds = 4.5,
+                ShotOrder = 0,
+            },
+        });
+        return doc;
+    }
+
+    [Fact]
+    public void ShotTitleEdit_ChangesSignature()
+    {
+        var doc = SampleShotDoc();
+        var before = CanvasSignature.Compute(doc);
+        doc.Nodes.Single(node => node.Id == "shot").Data.ShotTitle = "Hoàng hôn";
+
+        Assert.NotEqual(before, CanvasSignature.Compute(doc));
+    }
+
+    [Fact]
+    public void ShotDurationEdit_ChangesSignature()
+    {
+        var doc = SampleShotDoc();
+        var before = CanvasSignature.Compute(doc);
+        doc.Nodes.Single(node => node.Id == "shot").Data.DurationSeconds = 6;
+
+        Assert.NotEqual(before, CanvasSignature.Compute(doc));
+    }
+
+    [Fact]
+    public void ShotOrderEdit_ChangesSignature()
+    {
+        var doc = SampleShotDoc();
+        var before = CanvasSignature.Compute(doc);
+        doc.Nodes.Single(node => node.Id == "shot").Data.ShotOrder = 1;
+
+        Assert.NotEqual(before, CanvasSignature.Compute(doc));
+    }
+
     [Fact]
     public void NodesOnly_IgnoresEdges()
     {

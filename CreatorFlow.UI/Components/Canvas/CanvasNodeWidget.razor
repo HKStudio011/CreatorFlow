@@ -44,6 +44,15 @@
                 <small>@Node.Node.Data.AssetPath</small>
             }
             break;
+
+        case CanvasNodeType.Shot:
+            <div class="cf-node-shot-title">@Node.Node.Data.ShotTitle</div>
+            <p class="cf-node-shot-description">@Node.Node.Data.TextContent</p>
+            @if (Node.Node.Data.DurationSeconds is { } duration)
+            {
+                <small class="cf-node-shot-duration">@duration giây</small>
+            }
+            break;
     }
 
     @foreach (var port in Node.Ports)

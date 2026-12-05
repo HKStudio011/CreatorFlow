@@ -20,4 +20,7 @@ public enum CanvasNodeType
 
     /// <summary>Text-to-video generation through the configured media provider.</summary>
     VideoGeneration,
+
+    /// <summary>One ordered shot from an applied storyboard.</summary>
+    Shot,
 }

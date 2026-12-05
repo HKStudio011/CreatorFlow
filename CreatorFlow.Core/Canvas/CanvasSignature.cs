@@ -8,8 +8,8 @@ namespace CreatorFlow.Core.Canvas;
 public static class CanvasSignature
 {
     /// <summary>
-    /// Returns a stable string built from each node's id, type, position, text
-    /// content and asset path. Any change to nodes, edges, content or position
+    /// Returns a stable string built from each node's id, type, position, content,
+    /// asset path and shot metadata. Any change to nodes, edges, content or position
     /// changes the signature.
     /// </summary>
     public static string Compute(CanvasDocument document)
@@ -26,6 +26,6 @@ public static class CanvasSignature
         ArgumentNullException.ThrowIfNull(nodes);
         return string.Join(";", nodes
             .OrderBy(n => n.Id, StringComparer.Ordinal)
-            .Select(n => $"{n.Id}|{n.Type}|{n.X}|{n.Y}|{n.Data.TextContent}|{n.Data.AssetPath}|{n.Data.Prompt}|{n.Data.Workflow}|{n.Data.TaskId}|{string.Join(",", n.Data.Params.OrderBy(p => p.Key, StringComparer.Ordinal).Select(p => $"{p.Key}={p.Value}"))}"));
+            .Select(n => $"{n.Id}|{n.Type}|{n.X}|{n.Y}|{n.Data.TextContent}|{n.Data.AssetPath}|{n.Data.Prompt}|{n.Data.Workflow}|{n.Data.TaskId}|{n.Data.ShotTitle}|{n.Data.DurationSeconds}|{n.Data.ShotOrder}|{string.Join(",", n.Data.Params.OrderBy(p => p.Key, StringComparer.Ordinal).Select(p => $"{p.Key}={p.Value}"))}"));
     }
 }

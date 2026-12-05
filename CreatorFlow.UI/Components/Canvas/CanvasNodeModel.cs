@@ -23,6 +23,7 @@ public class CanvasNodeModel : NodeModel
             CanvasNodeType.Audio => "Audio",
             CanvasNodeType.ImageGeneration => "Image generation",
             CanvasNodeType.VideoGeneration => "Video generation",
+            CanvasNodeType.Shot => "Shot",
             _ => "Node",
         };
 
