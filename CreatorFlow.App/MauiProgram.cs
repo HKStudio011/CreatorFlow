@@ -1,6 +1,7 @@
 ﻿using CreatorFlow.Core.Platform;
 using CreatorFlow.Core.Workspace;
 using CreatorFlow.Core.Agents;
+using CreatorFlow.Core.Automations;
 using Microsoft.Extensions.Logging;
 
 namespace CreatorFlow.App
@@ -36,13 +37,16 @@ namespace CreatorFlow.App
 
             // AI agent (M2): OpenAI-compatible local LLM client (Unsloth/LM Studio/Ollama).
             builder.Services.AddSingleton(sp => LlmClientFactory.Create(sp.GetRequiredService<AppSettings>()));
+            builder.Services.AddSingleton<AutomationManager>();
 
 #if DEBUG
     		builder.Services.AddBlazorWebViewDeveloperTools();
     		builder.Logging.AddDebug();
 #endif
 
-            return builder.Build();
+            var app = builder.Build();
+            app.Services.GetRequiredService<AutomationManager>().Start();
+            return app;
         }
 
         // .NET 10: DevicePlatform is a struct with static properties (no longer an enum),

@@ -1,6 +1,7 @@
 using CreatorFlow.Core.Platform;
 using CreatorFlow.Core.Workspace;
 using CreatorFlow.Core.Agents;
+using CreatorFlow.Core.Automations;
 using Microsoft.Maui.Hosting;
 using Microsoft.Maui.Platforms.Linux.Gtk4.BlazorWebView;
 using Microsoft.Maui.Platforms.Linux.Gtk4.Hosting;
@@ -43,7 +44,10 @@ public static class MauiProgram
 
         // AI agent (M2): same OpenAI-compatible local LLM client as Windows.
         builder.Services.AddSingleton(sp => LlmClientFactory.Create(sp.GetRequiredService<AppSettings>()));
+        builder.Services.AddSingleton<AutomationManager>();
 
-        return builder.Build();
+        var app = builder.Build();
+        app.Services.GetRequiredService<AutomationManager>().Start();
+        return app;
     }
 }

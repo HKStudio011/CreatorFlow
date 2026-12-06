@@ -1,11 +1,14 @@
 @using CreatorFlow.Core.Agents
+@using CreatorFlow.Core.Automations
 @using CreatorFlow.Core.Canvas
 @using CreatorFlow.Core.Skills
 @using CreatorFlow.Core.Storyboard
 @using CreatorFlow.Core.Workspace
 @using Microsoft.Extensions.AI
+@implements IDisposable
 @inject IChatClient ChatClient
 @inject ProjectStore ProjectStore
+@inject AutomationManager AutomationManager
 
 <div class="agent-chat mt-4 rounded border p-3">
     <div class="flex items-center gap-2 text-sm">
@@ -226,6 +229,7 @@
     private bool applying;
     private bool cancelling;
     private bool storyboardRequiresReload;
+    private bool disposed;
 
     private bool StoryboardBusy => applying || cancelling;
 
@@ -237,6 +241,7 @@
         _delegationStore = new DelegationStore(files);
         _storyboardStore = new StoryboardStore(files);
         _runtime = new AgentRuntime(ChatClient, _sessionStore);
+        AutomationManager.CanvasChanged += HandleCanvasChanged;
 
         try
         {
@@ -352,8 +357,10 @@
         storyboardNotice = null;
         if (!storyboardRequiresReload) storyboardError = null;
         streaming = "";
+        IDisposable? agentRunLease = null;
         try
         {
+            agentRunLease = await AutomationManager.AcquireAgentRunLockAsync();
             var files = ProjectStore.OpenProject(ProjectName);
             var canvasTools = new CanvasTools(Store, Document);
             var workspaceTools = new WorkspaceTools(files);
@@ -401,9 +408,33 @@
         }
         finally
         {
+            agentRunLease?.Dispose();
             sending = false;
             await LoadDelegationActivityAsync();
         }
+    }
+
+    private async void HandleCanvasChanged(string projectName)
+    {
+        if (disposed || !string.Equals(projectName, ProjectName, StringComparison.Ordinal)) return;
+
+        await InvokeAsync(async () =>
+        {
+            if (disposed || !string.Equals(projectName, ProjectName, StringComparison.Ordinal)) return;
+
+            var document = await Store.LoadAsync();
+            if (disposed || !string.Equals(projectName, ProjectName, StringComparison.Ordinal)) return;
+
+            Document.Nodes = document.Nodes;
+            Document.Edges = document.Edges;
+            await OnChanged.InvokeAsync();
+        });
+    }
+
+    public void Dispose()
+    {
+        disposed = true;
+        AutomationManager.CanvasChanged -= HandleCanvasChanged;
     }
 
     private async Task LoadDelegationActivityAsync()
