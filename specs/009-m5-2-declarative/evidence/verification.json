@@ -1,0 +1,49 @@
+{
+  "status": "passed",
+  "verifiedUtc": "2026-12-06T12:21:45.3777033Z",
+  "baseCommit": "8c1f9ae",
+  "branch": "009-m5-2-skills-automation",
+  "projectName": "scheduled-acceptance",
+  "model": {
+    "baseUrl": "http://127.0.0.1:8317/v1",
+    "modelId": "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free",
+    "apiKeyConfigured": true,
+    "credentialsIncluded": false
+  },
+  "schedule": {
+    "managerStartedUtc": "2026-12-06T12:21:27.1281401Z",
+    "dueUtc": "2026-12-06T12:21:35.0855074Z",
+    "preDuePollingSamples": 73,
+    "preDueMaximumRunCount": 0,
+    "runStartedUtc": "2026-12-06T12:21:35.1763911Z",
+    "runCompletedUtc": "2026-12-06T12:21:41.9732036Z",
+    "postCompletionObservationSeconds": 3.2,
+    "runCountAfterObservation": 1
+  },
+  "assertions": {
+    "validSkillLoaded": true,
+    "onlyCreateTextNodeAllowed": true,
+    "noRunBeforeDue": true,
+    "canvasUnchangedBeforeDue": true,
+    "exactlyOneRun": true,
+    "scheduledTrigger": true,
+    "runDone": true,
+    "startedAtOrAfterDue": true,
+    "automationDisabled": true,
+    "nextRunCleared": true,
+    "excludedToolsMatchSkill": true,
+    "childSessionLinked": true,
+    "defaultTaskUsed": true,
+    "exactlyOneTextNode": true,
+    "requestedTextMatches": true,
+    "noEdgesCreated": true
+  },
+  "ids": {
+    "skillId": "single-text-node",
+    "automationId": "a803d22d4b38401badec1ab4566affdb",
+    "runId": "51193972955a485d9feffe2ea0ce5651",
+    "ownerSessionId": "4c8cbf5135354f70ad1579e8a3c253be",
+    "agentSessionId": "a0c7153b401a4dfc890d6b20ec1f7939",
+    "canvasNodeId": "5f8211086dd048ba818098497cdfaded"
+  }
+}

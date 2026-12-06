@@ -1,0 +1,22 @@
+{
+  "nodes": [
+    {
+      "id": "5f8211086dd048ba818098497cdfaded",
+      "type": "text",
+      "x": 120,
+      "y": 160,
+      "data": {
+        "textContent": "Scheduled acceptance: exactly one text node.",
+        "assetPath": null,
+        "prompt": null,
+        "workflow": null,
+        "taskId": null,
+        "params": {},
+        "shotTitle": null,
+        "durationSeconds": null,
+        "shotOrder": null
+      }
+    }
+  ],
+  "edges": []
+}

@@ -1,0 +1,14 @@
+{
+  "id": "51193972955a485d9feffe2ea0ce5651",
+  "automationId": "a803d22d4b38401badec1ab4566affdb",
+  "ownerSessionId": "4c8cbf5135354f70ad1579e8a3c253be",
+  "sessionId": "a0c7153b401a4dfc890d6b20ec1f7939",
+  "skillId": "single-text-node",
+  "trigger": "scheduled",
+  "status": "done",
+  "output": "Scheduled text node created.",
+  "error": "",
+  "excludedTools": [],
+  "startedUtc": "2026-12-06T12:21:35.1763911Z",
+  "completedUtc": "2026-12-06T12:21:41.9732036Z"
+}

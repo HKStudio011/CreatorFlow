@@ -1,0 +1,21 @@
+{
+  "id": "a0c7153b401a4dfc890d6b20ec1f7939",
+  "title": "Automation: Real scheduled single text node",
+  "parentSessionId": "4c8cbf5135354f70ad1579e8a3c253be",
+  "enabledSkillIds": [
+    "single-text-node"
+  ],
+  "createdUtc": "2026-12-06T12:21:35.1763911Z",
+  "messages": [
+    {
+      "role": "user",
+      "content": "Call create_text_node exactly once with content \u0027Scheduled acceptance: exactly one text node.\u0027, x=120, and y=160. Do not call any other tool. After that one successful call, reply exactly \u0027Scheduled text node created.\u0027 Do not create another node.",
+      "timestampUtc": "2026-12-06T12:21:35.2178914Z"
+    },
+    {
+      "role": "assistant",
+      "content": "Scheduled text node created.",
+      "timestampUtc": "2026-12-06T12:21:41.97162Z"
+    }
+  ]
+}

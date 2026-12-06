@@ -1,0 +1,15 @@
+{
+  "id": "a803d22d4b38401badec1ab4566affdb",
+  "name": "Real scheduled single text node",
+  "ownerSessionId": "4c8cbf5135354f70ad1579e8a3c253be",
+  "skillId": "single-text-node",
+  "task": "Call create_text_node exactly once with content \u0027Scheduled acceptance: exactly one text node.\u0027, x=120, and y=160. Do not call any other tool. After that one successful call, reply exactly \u0027Scheduled text node created.\u0027 Do not create another node.",
+  "scheduleType": "once",
+  "atUtc": "2026-12-06T12:21:35.0855074Z",
+  "intervalSeconds": null,
+  "enabled": false,
+  "nextRunUtc": null,
+  "lastRunUtc": "2026-12-06T12:21:35.1763911Z",
+  "createdUtc": "2026-12-06T12:21:27.0855074Z",
+  "updatedUtc": "2026-12-06T12:21:35.1763911Z"
+}

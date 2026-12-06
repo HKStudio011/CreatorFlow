@@ -1,0 +1,16 @@
+2026-12-06T12:21:26.9944463Z INFO acceptance run root: C:\Users\trucn\AppData\Local\Temp\opencode\cf-task7-run-20261206-122126-0b1d32732022420c9d16ad56382799e8
+2026-12-06T12:21:26.9981161Z INFO loading configured local OpenAI-compatible LLM without emitting credentials
+2026-12-06T12:21:27.0689104Z PASS valid skill loaded: id=single-text-node; tools=create_text_node
+2026-12-06T12:21:27.1017757Z INFO automation saved: id=a803d22d4b38401badec1ab4566affdb; dueUtc=2026-12-06T12:21:35.0855074Z; schedule=once
+2026-12-06T12:21:27.1364860Z INFO real AutomationManager started at 2026-12-06T12:21:27.1281401Z
+2026-12-06T12:21:35.0936022Z PASS no run before due: samples=73; maximumRunCount=0
+2026-12-06T12:21:35.0941302Z INFO scheduled run state: no-run
+2026-12-06T12:21:35.3522349Z INFO scheduled run state: 51193972955a485d9feffe2ea0ce5651:Running
+2026-12-06T12:21:42.1555463Z INFO scheduled run state: 51193972955a485d9feffe2ea0ce5651:Done
+2026-12-06T12:21:42.1562628Z PASS real model run done: runId=51193972955a485d9feffe2ea0ce5651; startedUtc=2026-12-06T12:21:35.1763911Z; completedUtc=2026-12-06T12:21:41.9732036Z
+2026-12-06T12:21:45.3699336Z PASS exactly one scheduled run; one-shot automation disabled with nextRunUtc=null
+2026-12-06T12:21:45.3703459Z PASS excludedTools matches skill allowlist: []
+2026-12-06T12:21:45.3730157Z PASS child agent session persisted and linked: sessionId=a0c7153b401a4dfc890d6b20ec1f7939
+2026-12-06T12:21:45.3773512Z PASS canvas contains exactly one requested text node: nodeId=5f8211086dd048ba818098497cdfaded
+2026-12-06T12:21:45.3903387Z PASS all scheduled acceptance assertions succeeded
+2026-12-06T12:21:45.3905510Z INFO evidence files written: skill.json, automation.json, run.json, agent-session.json, canvas.json, verification.json, acceptance.log

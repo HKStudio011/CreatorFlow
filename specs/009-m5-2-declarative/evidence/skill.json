@@ -1,0 +1,11 @@
+{
+  "id": "single-text-node",
+  "name": "Single text node scheduled acceptance",
+  "description": "Creates exactly one text node for the real scheduled acceptance run.",
+  "version": "1.0.0",
+  "tools": [
+    "create_text_node"
+  ],
+  "defaultTask": "Call create_text_node exactly once with content \u0027Scheduled acceptance: exactly one text node.\u0027, x=120, and y=160. Do not call any other tool. After that one successful call, reply exactly \u0027Scheduled text node created.\u0027 Do not create another node.",
+  "instructions": ""
+}
