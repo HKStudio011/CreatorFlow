@@ -8,7 +8,7 @@ namespace CreatorFlow.Core.Automations;
 public sealed class AutomationRunStore
 {
     private const string DirectoryName = "automationRuns";
-    private const int MaximumTextLength = 20_000;
+    internal const int MaximumTextLength = 20_000;
     private readonly IWorkspaceFiles _files;
 
     /// <summary>Binds the store to a project's file service.</summary>

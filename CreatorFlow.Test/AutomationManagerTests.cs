@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Diagnostics;
 using System.Runtime.CompilerServices;
 using CreatorFlow.Core.Agents;
 using CreatorFlow.Core.Automations;
@@ -31,13 +32,14 @@ public class AutomationManagerTests
 
             now = definition.NextRunUtc.Value;
             await manager.TickAsync(now);
-            await EventuallyAsync(async () =>
-                (await new AutomationRunStore(files).ListAsync()).SingleOrDefault()?.Status == AutomationRunStatus.Done);
+            var terminal = await WaitForTerminalAsync(files);
+            AssertTerminal(terminal, AutomationRunStatus.Done);
             await manager.TickAsync(now.AddSeconds(1));
 
             var run = Assert.Single(await new AutomationRunStore(files).ListAsync());
+            Assert.Equal(terminal.Id, run.Id);
             Assert.Equal(AutomationRunTrigger.Scheduled, run.Trigger);
-            Assert.Equal(AutomationRunStatus.Done, run.Status);
+            AssertTerminal(run, AutomationRunStatus.Done);
             Assert.Equal("done", run.Output);
             Assert.Equal(now, run.StartedUtc);
             Assert.NotNull(run.CompletedUtc);
@@ -96,10 +98,8 @@ public class AutomationManagerTests
             var actualStart = Now.AddMinutes(4);
             now = actualStart;
             lease.Dispose();
-            await EventuallyAsync(async () =>
-                (await new AutomationRunStore(files).LoadAsync(queued.Id)).Status == AutomationRunStatus.Done);
-
-            var run = await new AutomationRunStore(files).LoadAsync(queued.Id);
+            var run = await WaitForTerminalAsync(files, queued.Id);
+            AssertTerminal(run, AutomationRunStatus.Done);
             Assert.Equal(actualStart, run.StartedUtc);
             var persisted = await new AutomationStore(files).LoadAsync(definition.Id);
             Assert.Equal(actualStart, persisted.LastRunUtc);
@@ -162,16 +162,14 @@ public class AutomationManagerTests
             Assert.Single(await new AutomationRunStore(secondFiles).ListAsync());
 
             client.ReleaseFirstCall();
-            await EventuallyAsync(async () =>
-                (await new AutomationRunStore(firstFiles).ListAsync()).Single().Status
-                    is AutomationRunStatus.Done or AutomationRunStatus.Error or AutomationRunStatus.Skipped
-                && (await new AutomationRunStore(secondFiles).ListAsync()).Single().Status
-                    is AutomationRunStatus.Done or AutomationRunStatus.Error or AutomationRunStatus.Skipped);
+            var firstTerminal = WaitForTerminalAsync(firstFiles);
+            var secondTerminal = WaitForTerminalAsync(secondFiles);
+            await Task.WhenAll(firstTerminal, secondTerminal);
 
-            var firstRun = Assert.Single(await new AutomationRunStore(firstFiles).ListAsync());
-            var secondRun = Assert.Single(await new AutomationRunStore(secondFiles).ListAsync());
-            Assert.Equal(AutomationRunStatus.Done, firstRun.Status);
-            Assert.Equal(AutomationRunStatus.Done, secondRun.Status);
+            var firstRun = await firstTerminal;
+            var secondRun = await secondTerminal;
+            AssertTerminal(firstRun, AutomationRunStatus.Done);
+            AssertTerminal(secondRun, AutomationRunStatus.Done);
             Assert.Equal(2, client.CallCount);
             Assert.Equal(1, client.MaximumConcurrentCalls);
             Assert.Equal(now, (await new AutomationStore(firstFiles).LoadAsync(first.Id)).LastRunUtc);
@@ -340,6 +338,77 @@ public class AutomationManagerTests
     }
 
     [Fact]
+    public async Task Scheduler_MalformedProjectDoesNotStopStartupOrLaterTicks()
+    {
+        var (projects, root) = CreateWorkspace();
+        var client = new FakeChatClient("done");
+        var now = Now;
+        var manager = new AutomationManager(projects, client, () => now);
+        var health = new HealthTraceListener();
+        Trace.Listeners.Add(health);
+        try
+        {
+            var (brokenFiles, broken) = await SeedAsync(projects, "alpha");
+            var (healthyFiles, _) = await SeedAsync(projects, "beta");
+            await brokenFiles.WriteAsync(
+                "automations/automation-1.json", "{not-json", ct: TestContext.Current.CancellationToken);
+
+            manager.Start();
+            now = broken.NextRunUtc!.Value;
+            var healthyRun = await WaitForTerminalAsync(healthyFiles);
+            AssertTerminal(healthyRun, AutomationRunStatus.Done);
+
+            await new AutomationStore(brokenFiles).SaveAsync(broken);
+            var repairedRun = await WaitForTerminalAsync(brokenFiles);
+            AssertTerminal(repairedRun, AutomationRunStatus.Done);
+            await manager.DisposeAsync();
+
+            Assert.Contains(health.Messages, message =>
+                message.Contains("alpha", StringComparison.OrdinalIgnoreCase)
+                && message.Contains("automation", StringComparison.OrdinalIgnoreCase));
+        }
+        finally
+        {
+            Trace.Listeners.Remove(health);
+            health.Dispose();
+            client.ReleaseFirstCall();
+            await manager.DisposeAsync();
+            Cleanup(root);
+        }
+    }
+
+    [Fact]
+    public async Task Scheduler_MalformedDefinitionDoesNotBlockSibling()
+    {
+        var (projects, root) = CreateWorkspace();
+        var client = new FakeChatClient("done");
+        var manager = new AutomationManager(projects, client, () => Now);
+        var health = new HealthTraceListener();
+        Trace.Listeners.Add(health);
+        try
+        {
+            var (files, definition) = await SeedAsync(projects);
+            await files.WriteAsync(
+                "automations/broken.json", "{not-json", ct: TestContext.Current.CancellationToken);
+
+            manager.Start();
+            await manager.TickAsync(definition.NextRunUtc!.Value);
+            var run = await WaitForTerminalAsync(files);
+            AssertTerminal(run, AutomationRunStatus.Done);
+            Assert.Equal(definition.Id, run.AutomationId);
+            Assert.Contains(health.Messages, message => message.Contains("broken.json", StringComparison.Ordinal));
+        }
+        finally
+        {
+            Trace.Listeners.Remove(health);
+            health.Dispose();
+            client.ReleaseFirstCall();
+            await manager.DisposeAsync();
+            Cleanup(root);
+        }
+    }
+
+    [Fact]
     public async Task RunNow_UsesSkillAuditExcludedToolsAndPersistsBackgroundCanvas()
     {
         var (projects, root) = CreateWorkspace();
@@ -395,6 +464,61 @@ public class AutomationManagerTests
             var child = await new AgentSessionStore(files).LoadAsync(run.SessionId);
             Assert.Equal(definition.OwnerSessionId, child.ParentSessionId);
             Assert.Equal("created", child.Messages[^1].Content);
+        }
+        finally
+        {
+            await manager.DisposeAsync();
+            Cleanup(root);
+        }
+    }
+
+    [Fact]
+    public async Task RunNow_ProjectScoped_UsesSelectedProjectWhenIdsMatch()
+    {
+        var (projects, root) = CreateWorkspace();
+        var client = new FakeChatClient("done");
+        var manager = new AutomationManager(projects, client, () => Now);
+        try
+        {
+            var (alphaFiles, _) = await SeedAsync(projects, "alpha", id: "shared");
+            var (betaFiles, beta) = await SeedAsync(projects, "beta", id: "shared");
+            beta.Task = "Run the beta task";
+            await new AutomationStore(betaFiles).SaveAsync(beta);
+
+            await manager.RunNowAsync("beta", beta);
+
+            Assert.Empty(await new AutomationRunStore(alphaFiles).ListAsync());
+            var run = Assert.Single(await new AutomationRunStore(betaFiles).ListAsync());
+            AssertTerminal(run, AutomationRunStatus.Done);
+            Assert.Equal(AutomationRunTrigger.Manual, run.Trigger);
+            var request = Assert.Single(client.Requests);
+            Assert.Equal("Run the beta task", request[^1].Text);
+        }
+        finally
+        {
+            await manager.DisposeAsync();
+            Cleanup(root);
+        }
+    }
+
+    [Fact]
+    public async Task RunNow_LongStream_CapsRunOutputButRetainsFullChildSession()
+    {
+        var (projects, root) = CreateWorkspace();
+        var chunks = new[] { new string('a', 12_000), new string('b', 12_000) };
+        var client = new FakeChatClient("unused", chunks: chunks);
+        var manager = new AutomationManager(projects, client, () => Now);
+        try
+        {
+            var (files, definition) = await SeedAsync(projects);
+
+            await manager.RunNowAsync(definition);
+
+            var run = Assert.Single(await new AutomationRunStore(files).ListAsync());
+            AssertTerminal(run, AutomationRunStatus.Done);
+            Assert.Equal(new string('a', 12_000) + new string('b', 8_000), run.Output);
+            var child = await new AgentSessionStore(files).LoadAsync(run.SessionId);
+            Assert.Equal(string.Concat(chunks), child.Messages[^1].Content);
         }
         finally
         {
@@ -460,24 +584,37 @@ public class AutomationManagerTests
         return (files, definition);
     }
 
-    private static async Task EventuallyAsync(Func<Task<bool>> condition)
+    private static async Task<AutomationRun> WaitForTerminalAsync(
+        WorkspaceFiles files,
+        string? runId = null)
     {
+        var store = new AutomationRunStore(files);
+        AutomationRun? latest = null;
         for (var attempt = 0; attempt < 250; attempt++)
         {
-            try
-            {
-                if (await condition()) return;
-            }
-            catch (IOException)
-            {
-                // Windows can briefly lock a destination while WorkspaceFiles atomically replaces it.
-            }
+            latest = runId is null
+                ? (await store.ListAsync()).SingleOrDefault()
+                : await store.LoadAsync(runId);
+            if (latest?.Status is AutomationRunStatus.Done or AutomationRunStatus.Error or AutomationRunStatus.Skipped)
+                return latest;
 
             await Task.Delay(20, TestContext.Current.CancellationToken);
         }
 
-        Assert.True(await condition(), "The expected automation state was not reached within five seconds.");
+        throw new Xunit.Sdk.XunitException(
+            "The run did not reach a terminal state within five seconds. " + TerminalDiagnostic(latest));
     }
+
+    private static void AssertTerminal(AutomationRun run, AutomationRunStatus expected)
+    {
+        Assert.True(
+            run.Status == expected,
+            $"Expected terminal status '{expected}'. {TerminalDiagnostic(run)}");
+    }
+
+    private static string TerminalDiagnostic(AutomationRun? run) =>
+        $"Status: {run?.Status.ToString() ?? "<missing>"}; Error: {run?.Error ?? "<null>"}; " +
+        $"Artifact: {(run is null ? "<missing>" : System.Text.Json.JsonSerializer.Serialize(run))}";
 
     private static void Cleanup(string root)
     {
@@ -486,7 +623,7 @@ public class AutomationManagerTests
 
     private sealed class FakeChatClient : IChatClient
     {
-        private readonly string _output;
+        private readonly IReadOnlyList<string> _chunks;
         private readonly bool _blockFirstCall;
         private readonly Func<int, ChatOptions?, CancellationToken, Task>? _inspectCall;
         private int _callCount;
@@ -496,9 +633,10 @@ public class AutomationManagerTests
         public FakeChatClient(
             string output,
             bool blockFirstCall = false,
-            Func<int, ChatOptions?, CancellationToken, Task>? inspectCall = null)
+            Func<int, ChatOptions?, CancellationToken, Task>? inspectCall = null,
+            IReadOnlyList<string>? chunks = null)
         {
-            _output = output;
+            _chunks = chunks ?? [output];
             _blockFirstCall = blockFirstCall;
             _inspectCall = inspectCall;
         }
@@ -534,7 +672,8 @@ public class AutomationManagerTests
                     await FirstCallRelease.Task.WaitAsync(cancellationToken);
                 }
 
-                yield return new ChatResponseUpdate(ChatRole.Assistant, _output);
+                foreach (var chunk in _chunks)
+                    yield return new ChatResponseUpdate(ChatRole.Assistant, chunk);
             }
             finally
             {
@@ -547,6 +686,21 @@ public class AutomationManagerTests
         public object? GetService(Type serviceType, object? serviceKey = null) => null;
 
         public void Dispose() => ReleaseFirstCall();
+    }
+
+    private sealed class HealthTraceListener : TraceListener
+    {
+        public ConcurrentQueue<string> Messages { get; } = new();
+
+        public override void Write(string? message)
+        {
+            if (!string.IsNullOrEmpty(message)) Messages.Enqueue(message);
+        }
+
+        public override void WriteLine(string? message)
+        {
+            if (!string.IsNullOrEmpty(message)) Messages.Enqueue(message);
+        }
     }
 
     private static class InterlockedExtensions

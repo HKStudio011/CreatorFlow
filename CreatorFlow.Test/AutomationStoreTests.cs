@@ -253,6 +253,118 @@ public class AutomationStoreTests
     }
 
     [Fact]
+    public async Task UpdateAsync_DisableDuringManagerMutation_WinsAndPreservesNewerSchedule()
+    {
+        var (store, _, root) = Create();
+        var releaseManager = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        try
+        {
+            var definition = CreateDefinition();
+            definition.ScheduleType = AutomationScheduleType.Interval;
+            definition.IntervalSeconds = 60;
+            await store.SaveAsync(definition);
+            var otherStore = new AutomationStore(new WorkspaceFiles(root));
+            var managerEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+            var managerUpdate = store.UpdateAsync(definition.Id, async latest =>
+            {
+                managerEntered.SetResult();
+                await releaseManager.Task;
+                latest.Enabled = true;
+                latest.LastRunUtc = Now;
+                latest.NextRunUtc = Now.AddSeconds(60);
+            });
+            await managerEntered.Task.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+            var uiDisable = otherStore.UpdateAsync(definition.Id, latest =>
+            {
+                latest.Enabled = false;
+                return Task.CompletedTask;
+            });
+            releaseManager.SetResult();
+            await Task.WhenAll(managerUpdate, uiDisable);
+
+            var persisted = await store.LoadAsync(definition.Id);
+            Assert.False(persisted.Enabled);
+            Assert.Equal(Now, persisted.LastRunUtc);
+            Assert.Equal(Now.AddSeconds(60), persisted.NextRunUtc);
+        }
+        finally
+        {
+            releaseManager.TrySetResult();
+            Cleanup(root);
+        }
+    }
+
+    [Fact]
+    public async Task UpdateAsync_DeleteDuringManagerMutation_DoesNotResurrectDefinition()
+    {
+        var (store, _, root) = Create();
+        var releaseManager = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        try
+        {
+            var definition = CreateDefinition();
+            await store.SaveAsync(definition);
+            var otherStore = new AutomationStore(new WorkspaceFiles(root));
+            var managerEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+            var managerUpdate = store.UpdateAsync(definition.Id, async latest =>
+            {
+                managerEntered.SetResult();
+                await releaseManager.Task;
+                latest.LastRunUtc = Now;
+            });
+            await managerEntered.Task.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+            var delete = otherStore.DeleteAsync(definition.Id);
+            releaseManager.SetResult();
+            await Task.WhenAll(managerUpdate, delete);
+
+            await Assert.ThrowsAsync<FileNotFoundException>(() => store.LoadAsync(definition.Id));
+            Assert.False(File.Exists(Path.Combine(root, "automations", definition.Id + ".json")));
+        }
+        finally
+        {
+            releaseManager.TrySetResult();
+            Cleanup(root);
+        }
+    }
+
+    [Fact]
+    public async Task UpdateAsync_StaleUiCopy_PreservesLatestRunSchedule()
+    {
+        var (store, _, root) = Create();
+        try
+        {
+            var definition = CreateDefinition();
+            definition.ScheduleType = AutomationScheduleType.Interval;
+            definition.IntervalSeconds = 60;
+            await store.SaveAsync(definition);
+            var staleUiCopy = await store.LoadAsync(definition.Id);
+            staleUiCopy.Enabled = false;
+            staleUiCopy.UpdatedUtc = Now.AddSeconds(2);
+            await store.UpdateAsync(definition.Id, latest =>
+            {
+                latest.LastRunUtc = Now;
+                latest.NextRunUtc = Now.AddSeconds(60);
+                return Task.CompletedTask;
+            });
+
+            await store.UpdateAsync(definition.Id, latest =>
+            {
+                latest.Enabled = staleUiCopy.Enabled;
+                latest.UpdatedUtc = staleUiCopy.UpdatedUtc;
+                return Task.CompletedTask;
+            });
+
+            var persisted = await store.LoadAsync(definition.Id);
+            Assert.False(persisted.Enabled);
+            Assert.Equal(Now, persisted.LastRunUtc);
+            Assert.Equal(Now.AddSeconds(60), persisted.NextRunUtc);
+            Assert.Equal(Now.AddSeconds(2), persisted.UpdatedUtc);
+        }
+        finally { Cleanup(root); }
+    }
+
+    [Fact]
     public async Task DeleteAutomation_RemovesDefinitionButKeepsRunHistory()
     {
         var (automations, runs, root) = Create();

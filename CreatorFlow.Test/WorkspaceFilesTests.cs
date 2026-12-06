@@ -32,6 +32,41 @@ public class WorkspaceFilesTests
     }
 
     [Fact]
+    public async Task ReadTextAsync_DuringAtomicReplace_PermitsConcurrentReaders()
+    {
+        var (files, root) = Create();
+        try
+        {
+            var ct = TestContext.Current.CancellationToken;
+            var first = new string('a', 2 * 1024 * 1024);
+            var second = new string('b', first.Length);
+            await files.WriteAsync("note.txt", first, ct: ct);
+
+            var start = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var tasks = Enumerable.Range(0, 4).Select(_ => Task.Run(async () =>
+            {
+                await start.Task.WaitAsync(ct);
+                for (var iteration = 0; iteration < 30; iteration++)
+                {
+                    var content = await files.ReadTextAsync("note.txt", ct);
+                    Assert.Equal(first.Length, content.Length);
+                    Assert.Equal(content[0], content[^1]);
+                }
+            }, ct)).ToList();
+            tasks.Add(Task.Run(async () =>
+            {
+                await start.Task.WaitAsync(ct);
+                for (var iteration = 0; iteration < 30; iteration++)
+                    await files.WriteAsync("note.txt", iteration % 2 == 0 ? second : first, ct: ct);
+            }, ct));
+
+            start.SetResult();
+            await Task.WhenAll(tasks);
+        }
+        finally { Cleanup(root); }
+    }
+
+    [Fact]
     public async Task Write_Exclusive_FailsWhenExists_AndKeepsOldContent()
     {
         var (files, root) = Create();

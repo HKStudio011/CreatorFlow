@@ -61,12 +61,50 @@ public sealed class WorkspaceFiles : IWorkspaceFiles
     }
 
     /// <inheritdoc />
-    public Task<string> ReadTextAsync(string path, CancellationToken ct = default) =>
-        File.ReadAllTextAsync(Resolve(path), ct);
+    public async Task<string> ReadTextAsync(string path, CancellationToken ct = default)
+    {
+        await using var stream = await OpenReadAsync(path, ct).ConfigureAwait(false);
+        using var reader = new StreamReader(stream);
+        return await reader.ReadToEndAsync(ct).ConfigureAwait(false);
+    }
 
     /// <inheritdoc />
-    public Task<byte[]> ReadBytesAsync(string path, CancellationToken ct = default) =>
-        File.ReadAllBytesAsync(Resolve(path), ct);
+    public async Task<byte[]> ReadBytesAsync(string path, CancellationToken ct = default)
+    {
+        await using var stream = await OpenReadAsync(path, ct).ConfigureAwait(false);
+        using var buffer = stream.Length <= int.MaxValue
+            ? new MemoryStream((int)stream.Length)
+            : new MemoryStream();
+        await stream.CopyToAsync(buffer, ct).ConfigureAwait(false);
+        return buffer.ToArray();
+    }
+
+    private async Task<FileStream> OpenReadAsync(string path, CancellationToken ct)
+    {
+        const int maximumAttempts = 50;
+        for (var attempt = 1; ; attempt++)
+        {
+            try
+            {
+                var fullPath = Resolve(path);
+                return new FileStream(
+                    fullPath,
+                    FileMode.Open,
+                    FileAccess.Read,
+                    FileShare.ReadWrite | FileShare.Delete,
+                    bufferSize: 4096,
+                    FileOptions.Asynchronous | FileOptions.SequentialScan);
+            }
+            catch (Exception error) when (
+                OperatingSystem.IsWindows()
+                && error is IOException or UnauthorizedAccessException
+                && attempt < maximumAttempts)
+            {
+                // ReplaceFile can briefly hide a destination from a new opener.
+                await Task.Delay(1, ct).ConfigureAwait(false);
+            }
+        }
+    }
 
     /// <inheritdoc />
     public async Task WriteBytesAsync(string path, byte[] content, bool exclusive = false, CancellationToken ct = default)
@@ -86,7 +124,7 @@ public sealed class WorkspaceFiles : IWorkspaceFiles
         try
         {
             await File.WriteAllBytesAsync(tempPath, content, ct).ConfigureAwait(false);
-            File.Move(tempPath, full, overwrite: !exclusive);
+            MoveAtomically(tempPath, full, exclusive);
         }
         finally
         {
@@ -132,13 +170,25 @@ public sealed class WorkspaceFiles : IWorkspaceFiles
         {
             await File.WriteAllTextAsync(tempPath, content, ct).ConfigureAwait(false);
             // overwrite: false for exclusive so a racing create still fails.
-            File.Move(tempPath, fullPath, overwrite: !exclusive);
+            MoveAtomically(tempPath, fullPath, exclusive);
         }
         finally
         {
             if (File.Exists(tempPath))
                 File.Delete(tempPath);
         }
+    }
+
+    private static void MoveAtomically(string tempPath, string fullPath, bool exclusive)
+    {
+        if (!exclusive && OperatingSystem.IsWindows() && File.Exists(fullPath))
+        {
+            // ReplaceFile preserves atomic replacement while delete-shared readers are open.
+            File.Replace(tempPath, fullPath, destinationBackupFileName: null);
+            return;
+        }
+
+        File.Move(tempPath, fullPath, overwrite: !exclusive);
     }
 
     /// <inheritdoc />

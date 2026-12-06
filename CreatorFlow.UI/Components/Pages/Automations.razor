@@ -446,21 +446,23 @@
     private Task SetEnabledAsync(AutomationDefinition definition, bool enabled) => RunBusyAsync(async () =>
     {
         if (_automationStore is null) return;
-        var updated = CopyDefinition(definition);
         var nowUtc = DateTime.UtcNow;
-        if (enabled)
+        var updated = await _automationStore.UpdateAsync(definition.Id, latest =>
         {
-            ValidatePersistedSchedule(updated, nowUtc);
-            if (updated.ScheduleType == AutomationScheduleType.Interval)
-                updated.NextRunUtc = null;
+            if (enabled)
+            {
+                ValidatePersistedSchedule(latest, nowUtc);
+                if (latest.ScheduleType == AutomationScheduleType.Interval)
+                    latest.NextRunUtc = null;
 
-            var fallbackTask = _skills.FirstOrDefault(skill => skill.Id == updated.SkillId)?.DefaultTask;
-            AutomationValidator.ValidateAndNormalize(updated, fallbackTask, nowUtc);
-        }
+                var fallbackTask = _skills.FirstOrDefault(skill => skill.Id == latest.SkillId)?.DefaultTask;
+                AutomationValidator.ValidateAndNormalize(latest, fallbackTask, nowUtc);
+            }
 
-        updated.Enabled = enabled;
-        updated.UpdatedUtc = nowUtc;
-        await _automationStore.SaveAsync(updated);
+            latest.Enabled = enabled;
+            latest.UpdatedUtc = nowUtc;
+            return Task.CompletedTask;
+        });
         await ReloadDataAsync();
         _notice = enabled
             ? $"Đã bật '{updated.Name}'."
@@ -477,7 +479,8 @@
 
     private Task RunNowAsync(AutomationDefinition definition) => RunBusyAsync(async () =>
     {
-        await AutomationManager.RunNowAsync(definition);
+        if (_selectedProject is null) return;
+        await AutomationManager.RunNowAsync(_selectedProject, definition);
         await ReloadDataAsync();
         var latestManualRun = _runs.FirstOrDefault(run =>
             run.AutomationId == definition.Id && run.Trigger == AutomationRunTrigger.Manual);
@@ -585,23 +588,6 @@
 
     private static string DefaultAtUtcInput() =>
         DateTime.UtcNow.AddMinutes(5).ToString("yyyy-MM-dd'T'HH:mm", CultureInfo.InvariantCulture);
-
-    private static AutomationDefinition CopyDefinition(AutomationDefinition source) => new()
-    {
-        Id = source.Id,
-        Name = source.Name,
-        OwnerSessionId = source.OwnerSessionId,
-        SkillId = source.SkillId,
-        Task = source.Task,
-        ScheduleType = source.ScheduleType,
-        AtUtc = source.AtUtc,
-        IntervalSeconds = source.IntervalSeconds,
-        Enabled = source.Enabled,
-        NextRunUtc = source.NextRunUtc,
-        LastRunUtc = source.LastRunUtc,
-        CreatedUtc = source.CreatedUtc,
-        UpdatedUtc = source.UpdatedUtc,
-    };
 
     private string AutomationName(AutomationRun run) =>
         _definitions.FirstOrDefault(definition => definition.Id == run.AutomationId)?.Name

@@ -104,20 +104,26 @@ public class SkillLibraryTests
     }
 
     [Fact]
-    public async Task ListAsync_DuplicateIds_ThrowsWithFileAndReason()
+    public async Task ManifestIdDifferentFromDirectory_LoadAndListThrowWithClearReason()
     {
         var (files, root) = Create();
         try
         {
-            await WriteSkillAsync(files, "one", id: "same");
-            await WriteSkillAsync(files, "two", id: "same");
+            await WriteSkillAsync(files, "directory-id", id: "other-id");
+            var library = new SkillLibrary(files);
 
-            var error = await Assert.ThrowsAsync<InvalidDataException>(
-                () => new SkillLibrary(files).ListAsync(TestContext.Current.CancellationToken));
+            var loadError = await Assert.ThrowsAsync<InvalidDataException>(
+                () => library.LoadAsync("directory-id", TestContext.Current.CancellationToken));
+            var listError = await Assert.ThrowsAsync<InvalidDataException>(
+                () => library.ListAsync(TestContext.Current.CancellationToken));
 
-            Assert.Contains("skill.json", error.Message);
-            Assert.Contains("duplicate", error.Message, StringComparison.OrdinalIgnoreCase);
-            Assert.Contains("same", error.Message);
+            foreach (var error in new[] { loadError, listError })
+            {
+                Assert.Contains("skills/directory-id/skill.json", error.Message);
+                Assert.Contains("other-id", error.Message);
+                Assert.Contains("directory-id", error.Message);
+                Assert.Contains("match", error.Message, StringComparison.OrdinalIgnoreCase);
+            }
         }
         finally { Cleanup(root); }
     }

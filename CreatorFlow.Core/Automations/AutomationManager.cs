@@ -1,4 +1,3 @@
-using System.Text;
 using CreatorFlow.Core.Agents;
 using CreatorFlow.Core.Canvas;
 using CreatorFlow.Core.Skills;
@@ -14,6 +13,7 @@ namespace CreatorFlow.Core.Automations;
 public sealed class AutomationManager : IAsyncDisposable
 {
     private const string DelegateToolName = "delegate_task";
+    private const int MaximumHealthLogEntries = 100;
     private static readonly TimeSpan ProductionTickInterval = TimeSpan.FromSeconds(1);
 
     private readonly ProjectStore _projects;
@@ -29,6 +29,7 @@ public sealed class AutomationManager : IAsyncDisposable
     private Task _scheduler = Task.CompletedTask;
     private bool _started;
     private bool _disposed;
+    private int _healthLogCount;
 
     /// <summary>Binds the manager to a workspace and its shared chat client.</summary>
     public AutomationManager(ProjectStore projects, IChatClient chatClient)
@@ -58,7 +59,7 @@ public sealed class AutomationManager : IAsyncDisposable
             if (_started) return;
             _started = true;
             _startup = ReconcileStartupAsync(_utcNow());
-            _scheduler = RunSchedulerAsync(_startup);
+            _scheduler = RunSchedulerAsync();
         }
     }
 
@@ -70,6 +71,27 @@ public sealed class AutomationManager : IAsyncDisposable
         Start();
         await AwaitStartupAsync().ConfigureAwait(false);
         var (projectName, files, persisted) = await FindDefinitionAsync(definition.Id).ConfigureAwait(false);
+        await RunNowCoreAsync(projectName, files, persisted).ConfigureAwait(false);
+    }
+
+    /// <summary>Queues a manual run in the specified project and waits for its terminal state.</summary>
+    /// <exception cref="InvalidOperationException">The global agent runner is busy.</exception>
+    public async Task RunNowAsync(string projectName, AutomationDefinition definition)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(projectName);
+        ArgumentNullException.ThrowIfNull(definition);
+        Start();
+        await AwaitStartupAsync().ConfigureAwait(false);
+        var files = _projects.OpenProject(projectName);
+        var persisted = await new AutomationStore(files).LoadAsync(definition.Id).ConfigureAwait(false);
+        await RunNowCoreAsync(projectName, files, persisted).ConfigureAwait(false);
+    }
+
+    private async Task RunNowCoreAsync(
+        string projectName,
+        WorkspaceFiles files,
+        AutomationDefinition persisted)
+    {
         var run = CreateRun(persisted, AutomationRunTrigger.Manual);
         var active = new ActiveRun(projectName, persisted.Id, files, run);
 
@@ -153,38 +175,19 @@ public sealed class AutomationManager : IAsyncDisposable
         await _tickLock.WaitAsync(_shutdown.Token).ConfigureAwait(false);
         try
         {
-            foreach (var project in _projects.ListProjects())
+            IReadOnlyList<ProjectInfo> projects;
+            try
             {
-                var files = _projects.OpenProject(project.Name);
-                var store = new AutomationStore(files);
-                foreach (var definition in await store.ListAsync().ConfigureAwait(false))
-                {
-                    if (!definition.Enabled || definition.NextRunUtc is not { } nextRun || nextRun > nowUtc)
-                        continue;
-
-                    var key = new AutomationKey(project.Name, definition.Id);
-                    var run = CreateRun(definition, AutomationRunTrigger.Scheduled);
-                    var active = new ActiveRun(project.Name, definition.Id, files, run);
-                    lock (_sync)
-                    {
-                        if (_disposed || _activeRuns.ContainsKey(key)) continue;
-                        _activeRuns.Add(key, active);
-                    }
-
-                    try
-                    {
-                        await new AutomationRunStore(files).SaveAsync(run).ConfigureAwait(false);
-                    }
-                    catch
-                    {
-                        RemoveActive(active);
-                        active.Completion.TrySetResult();
-                        throw;
-                    }
-
-                    Launch(active);
-                }
+                projects = _projects.ListProjects();
             }
+            catch (Exception error)
+            {
+                LogHealth("tick.list-projects", projectName: null, automationId: null, error);
+                return;
+            }
+
+            foreach (var project in projects)
+                await TickProjectAsync(project, nowUtc).ConfigureAwait(false);
         }
         finally
         {
@@ -192,17 +195,103 @@ public sealed class AutomationManager : IAsyncDisposable
         }
     }
 
-    private async Task RunSchedulerAsync(Task startup)
+    private async Task TickProjectAsync(ProjectInfo project, DateTime nowUtc)
     {
-        await startup.ConfigureAwait(false);
-        using var timer = new PeriodicTimer(ProductionTickInterval);
-        while (await timer.WaitForNextTickAsync(_shutdown.Token).ConfigureAwait(false))
-            await TickAsync(_utcNow()).ConfigureAwait(false);
+        WorkspaceFiles files;
+        IReadOnlyList<AutomationDefinition> definitions;
+        try
+        {
+            files = _projects.OpenProject(project.Name);
+            definitions = await new AutomationStore(files).ListAsync((entry, error) =>
+                LogHealth("tick.definition", project.Name, entry, error)).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (_shutdown.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception error)
+        {
+            LogHealth("tick.project", project.Name, automationId: null, error);
+            return;
+        }
+
+        foreach (var definition in definitions)
+        {
+            try
+            {
+                if (!definition.Enabled || definition.NextRunUtc is not { } nextRun || nextRun > nowUtc)
+                    continue;
+
+                var key = new AutomationKey(project.Name, definition.Id);
+                var run = CreateRun(definition, AutomationRunTrigger.Scheduled);
+                var active = new ActiveRun(project.Name, definition.Id, files, run);
+                lock (_sync)
+                {
+                    if (_disposed || _activeRuns.ContainsKey(key)) continue;
+                    _activeRuns.Add(key, active);
+                }
+
+                try
+                {
+                    await new AutomationRunStore(files).SaveAsync(run).ConfigureAwait(false);
+                }
+                catch
+                {
+                    RemoveActive(active);
+                    active.Completion.TrySetResult();
+                    throw;
+                }
+
+                Launch(active);
+            }
+            catch (OperationCanceledException) when (_shutdown.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception error)
+            {
+                LogHealth("tick.definition", project.Name, definition.Id, error);
+            }
+        }
     }
 
-    private Task AwaitStartupAsync()
+    private async Task RunSchedulerAsync()
     {
-        lock (_sync) return _startup;
+        await AwaitStartupAsync().ConfigureAwait(false);
+        using var timer = new PeriodicTimer(ProductionTickInterval);
+        while (await timer.WaitForNextTickAsync(_shutdown.Token).ConfigureAwait(false))
+        {
+            try
+            {
+                await TickAsync(_utcNow()).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (_shutdown.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception error)
+            {
+                LogHealth("scheduler.tick", projectName: null, automationId: null, error);
+            }
+        }
+    }
+
+    private async Task AwaitStartupAsync()
+    {
+        Task startup;
+        lock (_sync) startup = _startup;
+        try
+        {
+            await startup.ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (_shutdown.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception error)
+        {
+            LogHealth("startup", projectName: null, automationId: null, error);
+        }
     }
 
     private async Task<(string ProjectName, WorkspaceFiles Files, AutomationDefinition Definition)> FindDefinitionAsync(
@@ -221,15 +310,45 @@ public sealed class AutomationManager : IAsyncDisposable
 
     private async Task ReconcileStartupAsync(DateTime nowUtc)
     {
-        foreach (var project in _projects.ListProjects())
+        IReadOnlyList<ProjectInfo> projects;
+        try
         {
-            var files = _projects.OpenProject(project.Name);
-            var automationStore = new AutomationStore(files);
-            var runStore = new AutomationRunStore(files);
-            var runs = await runStore.ListAsync().ConfigureAwait(false);
-            var interruptedIds = new HashSet<string>(StringComparer.Ordinal);
-            foreach (var run in runs.Where(run =>
-                run.Status is AutomationRunStatus.Queued or AutomationRunStatus.Running))
+            projects = _projects.ListProjects();
+        }
+        catch (Exception error)
+        {
+            LogHealth("startup.list-projects", projectName: null, automationId: null, error);
+            return;
+        }
+
+        foreach (var project in projects)
+        {
+            try
+            {
+                await ReconcileProjectStartupAsync(project, nowUtc).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (_shutdown.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception error)
+            {
+                LogHealth("startup.project", project.Name, automationId: null, error);
+            }
+        }
+    }
+
+    private async Task ReconcileProjectStartupAsync(ProjectInfo project, DateTime nowUtc)
+    {
+        var files = _projects.OpenProject(project.Name);
+        var automationStore = new AutomationStore(files);
+        var runStore = new AutomationRunStore(files);
+        var runs = await runStore.ListAsync().ConfigureAwait(false);
+        var interruptedIds = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var run in runs.Where(run =>
+            run.Status is AutomationRunStatus.Queued or AutomationRunStatus.Running))
+        {
+            try
             {
                 interruptedIds.Add(run.AutomationId);
                 run.Status = AutomationRunStatus.Skipped;
@@ -237,12 +356,25 @@ public sealed class AutomationManager : IAsyncDisposable
                 run.Error = "Automation was interrupted by application shutdown.";
                 await runStore.SaveAsync(run).ConfigureAwait(false);
             }
+            catch (OperationCanceledException) when (_shutdown.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception error)
+            {
+                LogHealth("startup.run", project.Name, run.AutomationId, error);
+            }
+        }
 
-            foreach (var definition in await automationStore.ListAsync().ConfigureAwait(false))
+        var definitions = await automationStore.ListAsync((entry, error) =>
+            LogHealth("startup.definition", project.Name, entry, error)).ConfigureAwait(false);
+        foreach (var definition in definitions)
+        {
+            try
             {
                 if (interruptedIds.Contains(definition.Id))
                 {
-                    await ApplySkippedScheduleAsync(automationStore, definition, nowUtc).ConfigureAwait(false);
+                    await ApplySkippedScheduleAsync(automationStore, definition.Id, nowUtc).ConfigureAwait(false);
                     continue;
                 }
 
@@ -254,7 +386,15 @@ public sealed class AutomationManager : IAsyncDisposable
                 missed.CompletedUtc = nowUtc;
                 missed.Error = "Scheduled time passed while the application was closed.";
                 await runStore.SaveAsync(missed).ConfigureAwait(false);
-                await ApplySkippedScheduleAsync(automationStore, definition, nowUtc).ConfigureAwait(false);
+                await ApplySkippedScheduleAsync(automationStore, definition.Id, nowUtc).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (_shutdown.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception error)
+            {
+                LogHealth("startup.definition", project.Name, definition.Id, error);
             }
         }
     }
@@ -290,19 +430,27 @@ public sealed class AutomationManager : IAsyncDisposable
             }
 
             _shutdown.Token.ThrowIfCancellationRequested();
-            var definition = await automationStore.LoadAsync(active.AutomationId).ConfigureAwait(false);
-            if (active.Run.Trigger == AutomationRunTrigger.Scheduled && !definition.Enabled)
+            var shouldStart = false;
+            var startedUtc = DateTime.MinValue;
+            var definition = await automationStore.UpdateAsync(active.AutomationId, latest =>
+            {
+                if (active.Run.Trigger == AutomationRunTrigger.Scheduled && !latest.Enabled)
+                    return Task.CompletedTask;
+
+                startedUtc = _utcNow();
+                ApplyStartedSchedule(latest, startedUtc);
+                shouldStart = true;
+                return Task.CompletedTask;
+            }).ConfigureAwait(false);
+            if (!shouldStart)
             {
                 await MarkSkippedAsync(active, "Automation was disabled before its queued run started.")
                     .ConfigureAwait(false);
                 return;
             }
 
-            var startedUtc = _utcNow();
-            ApplyStartedSchedule(definition, startedUtc);
             active.Run.Status = AutomationRunStatus.Running;
             active.Run.StartedUtc = startedUtc;
-            await automationStore.SaveAsync(definition).ConfigureAwait(false);
             await runStore.SaveAsync(active.Run).ConfigureAwait(false);
 
             var sessions = new AgentSessionStore(active.Files);
@@ -342,14 +490,13 @@ public sealed class AutomationManager : IAsyncDisposable
                 allowedTools);
             var instructions = SkillInstructionsBuilder.BuildInstructions([skill]);
             var runtime = new AgentRuntime(_chatClient, sessions);
-            var output = new StringBuilder();
+            var output = new BoundedAutomationOutput();
             try
             {
                 await foreach (var chunk in runtime.SendAsync(
                     child, effectiveTask, tools, instructions, _shutdown.Token).ConfigureAwait(false))
                 {
                     output.Append(chunk);
-                    active.Run.Output = output.ToString();
                 }
 
                 active.Run.Status = AutomationRunStatus.Done;
@@ -410,8 +557,7 @@ public sealed class AutomationManager : IAsyncDisposable
         var automationStore = new AutomationStore(active.Files);
         try
         {
-            var definition = await automationStore.LoadAsync(active.AutomationId).ConfigureAwait(false);
-            await ApplySkippedScheduleAsync(automationStore, definition, active.Run.CompletedUtc.Value)
+            await ApplySkippedScheduleAsync(automationStore, active.AutomationId, active.Run.CompletedUtc.Value)
                 .ConfigureAwait(false);
         }
         catch (FileNotFoundException)
@@ -423,26 +569,44 @@ public sealed class AutomationManager : IAsyncDisposable
 
     private static async Task ApplySkippedScheduleAsync(
         AutomationStore store,
-        AutomationDefinition definition,
+        string automationId,
         DateTime nowUtc)
     {
-        definition.UpdatedUtc = nowUtc;
-        switch (definition.ScheduleType)
+        await store.UpdateAsync(automationId, definition =>
         {
-            case AutomationScheduleType.Once:
-                definition.Enabled = false;
-                definition.NextRunUtc = null;
-                break;
-            case AutomationScheduleType.Interval when definition.IntervalSeconds is >= 60:
-                definition.NextRunUtc = nowUtc.AddSeconds(definition.IntervalSeconds.Value);
-                break;
-            default:
-                definition.Enabled = false;
-                definition.NextRunUtc = null;
-                break;
-        }
+            definition.UpdatedUtc = nowUtc;
+            switch (definition.ScheduleType)
+            {
+                case AutomationScheduleType.Once:
+                    definition.Enabled = false;
+                    definition.NextRunUtc = null;
+                    break;
+                case AutomationScheduleType.Interval when definition.IntervalSeconds is >= 60:
+                    definition.NextRunUtc = nowUtc.AddSeconds(definition.IntervalSeconds.Value);
+                    break;
+                default:
+                    definition.Enabled = false;
+                    definition.NextRunUtc = null;
+                    break;
+            }
 
-        await store.SaveAsync(definition).ConfigureAwait(false);
+            return Task.CompletedTask;
+        }).ConfigureAwait(false);
+    }
+
+    private void LogHealth(string operation, string? projectName, string? automationId, Exception error)
+    {
+        if (Interlocked.Increment(ref _healthLogCount) > MaximumHealthLogEntries) return;
+        try
+        {
+            System.Diagnostics.Trace.TraceError(
+                $"Automation scheduler health: {operation} failed; project={projectName ?? "<workspace>"}; " +
+                $"automation={automationId ?? "<unknown>"}; error={error}");
+        }
+        catch
+        {
+            // Diagnostics must not terminate scheduling.
+        }
     }
 
     private void ReleaseLock(ActiveRun active)

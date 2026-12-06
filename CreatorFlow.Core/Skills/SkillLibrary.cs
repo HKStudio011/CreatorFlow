@@ -93,7 +93,7 @@ public sealed class SkillLibrary
         }
 
         if (skill is null) throw InvalidManifest(manifestPath, "manifest must contain a JSON object.");
-        ValidateManifest(skill, manifestPath);
+        ValidateManifest(skill, manifestPath, directory);
 
         var instructionsPath = $"{DirectoryName}/{directory}/instructions.md";
         var bytes = await _files.ReadBytesAsync(instructionsPath, ct).ConfigureAwait(false);
@@ -118,13 +118,20 @@ public sealed class SkillLibrary
         return skill;
     }
 
-    private static void ValidateManifest(SkillDefinition skill, string manifestPath)
+    private static void ValidateManifest(SkillDefinition skill, string manifestPath, string directory)
     {
         if (!IsValidId(skill.Id))
         {
             throw InvalidManifest(
                 manifestPath,
                 "id must be non-empty and contain only lowercase letters, digits, and hyphens.");
+        }
+
+        if (!string.Equals(skill.Id, directory, StringComparison.Ordinal))
+        {
+            throw InvalidManifest(
+                manifestPath,
+                $"id '{skill.Id}' must match directory id '{directory}'.");
         }
 
         if (string.IsNullOrWhiteSpace(skill.Name))
