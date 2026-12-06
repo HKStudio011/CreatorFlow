@@ -1,0 +1,162 @@
+using CreatorFlow.Core.Agents;
+using CreatorFlow.Core.Canvas;
+using CreatorFlow.Core.Storyboard;
+using CreatorFlow.Core.Workspace;
+using Microsoft.Extensions.AI;
+
+namespace CreatorFlow.Test;
+
+public class AgentToolingTests
+{
+    [Theory]
+    [InlineData("create_text_node", typeof(CanvasTools), "CreateTextNode")]
+    [InlineData("update_text_node", typeof(CanvasTools), "UpdateTextNode")]
+    [InlineData("get_canvas_summary", typeof(CanvasTools), "GetCanvasSummary")]
+    [InlineData("read_workspace_file", typeof(WorkspaceTools), "ReadWorkspaceFile")]
+    [InlineData("write_workspace_file", typeof(WorkspaceTools), "WriteWorkspaceFile")]
+    [InlineData("remember", typeof(MemoryTools), "Remember")]
+    [InlineData("recall", typeof(MemoryTools), "Recall")]
+    [InlineData("delegate_task", typeof(DelegateTools), "DelegateTask")]
+    public void CreateTools_MapsAllowedNameToRegisteredMethod(
+        string toolName,
+        Type expectedDeclaringType,
+        string expectedMethodName)
+    {
+        using var fixture = new Fixture();
+
+        var tool = Assert.Single(AgentTooling.CreateTools(
+            fixture.CanvasTools,
+            fixture.WorkspaceTools,
+            fixture.MemoryTools,
+            fixture.DelegateTools,
+            [toolName]));
+        var function = Assert.IsAssignableFrom<AIFunction>(tool);
+
+        Assert.Equal(toolName, function.Name);
+        Assert.Equal(expectedDeclaringType, function.UnderlyingMethod?.DeclaringType);
+        Assert.Equal(expectedMethodName, function.UnderlyingMethod?.Name);
+    }
+
+    [Fact]
+    public void CreateTools_RejectsUnknownAndDuplicateNames_AndUsesRegistryOrder()
+    {
+        using var fixture = new Fixture();
+
+        var tools = AgentTooling.CreateTools(
+            fixture.CanvasTools,
+            fixture.WorkspaceTools,
+            fixture.MemoryTools,
+            fixture.DelegateTools,
+            ["recall", "run_code", "create_text_node", "recall"]);
+
+        Assert.Equal(["create_text_node", "recall"], tools.Select(tool => tool.Name));
+    }
+
+    [Fact]
+    public void CreateTools_WithoutDelegateTools_ExcludesDelegateTask()
+    {
+        using var fixture = new Fixture();
+
+        var tools = AgentTooling.CreateTools(
+            fixture.CanvasTools,
+            fixture.WorkspaceTools,
+            fixture.MemoryTools,
+            delegateTools: null,
+            ["delegate_task", "recall"]);
+
+        Assert.Equal("recall", Assert.Single(tools).Name);
+    }
+
+    [Fact]
+    public void CreateTools_RegisteredToolNames_PreservesLegacySetAndOrder()
+    {
+        using var fixture = new Fixture();
+
+        var tools = AgentTooling.CreateTools(
+            fixture.CanvasTools,
+            fixture.WorkspaceTools,
+            fixture.MemoryTools,
+            fixture.DelegateTools,
+            AgentTooling.RegisteredToolNames);
+
+        Assert.Equal([
+            "create_text_node",
+            "update_text_node",
+            "get_canvas_summary",
+            "read_workspace_file",
+            "write_workspace_file",
+            "remember",
+            "recall",
+            "delegate_task",
+        ], tools.Select(tool => tool.Name));
+    }
+
+    [Fact]
+    public async Task SkillSelector_SelectionIsSavedOnCurrentSession()
+    {
+        using var fixture = new Fixture();
+        var session = await fixture.Sessions.CreateAsync("Skills");
+        session.EnabledSkillIds = ["alpha", "zeta"];
+
+        await fixture.Sessions.SaveAsync(session);
+        var loaded = await fixture.Sessions.LoadAsync(session.Id);
+
+        Assert.Equal(["alpha", "zeta"], loaded.EnabledSkillIds);
+    }
+
+    private sealed class Fixture : IDisposable
+    {
+        private readonly string root;
+
+        public Fixture()
+        {
+            root = Path.Combine(Path.GetTempPath(), "cf-agent-tooling-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(root);
+            var files = new WorkspaceFiles(root);
+            var document = new CanvasDocument();
+            CanvasTools = new CanvasTools(new CanvasStore(files), document);
+            WorkspaceTools = new WorkspaceTools(files);
+            MemoryTools = new MemoryTools(files);
+            Sessions = new AgentSessionStore(files);
+            var service = new AgentDelegationService(
+                files,
+                document,
+                new FakeChatClient(),
+                Sessions,
+                new DelegationStore(files),
+                new StoryboardStore(files));
+            DelegateTools = new DelegateTools(service, new AgentSession());
+        }
+
+        public CanvasTools CanvasTools { get; }
+        public WorkspaceTools WorkspaceTools { get; }
+        public MemoryTools MemoryTools { get; }
+        public DelegateTools DelegateTools { get; }
+        public AgentSessionStore Sessions { get; }
+
+        public void Dispose()
+        {
+            if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
+        }
+    }
+
+    private sealed class FakeChatClient : IChatClient
+    {
+        public Task<ChatResponse> GetResponseAsync(
+            IEnumerable<ChatMessage> messages,
+            ChatOptions? options = null,
+            CancellationToken cancellationToken = default) => throw new NotSupportedException();
+
+        public async IAsyncEnumerable<ChatResponseUpdate> GetStreamingResponseAsync(
+            IEnumerable<ChatMessage> messages,
+            ChatOptions? options = null,
+            [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken cancellationToken = default)
+        {
+            await Task.CompletedTask;
+            yield break;
+        }
+
+        public object? GetService(Type serviceType, object? serviceKey = null) => null;
+        public void Dispose() { }
+    }
+}

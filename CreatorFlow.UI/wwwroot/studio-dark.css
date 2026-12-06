@@ -137,6 +137,31 @@ body {
   font-size: 12px;
   font-weight: 600;
 }
+.agent-chat .agent-skills { margin-top: 10px; }
+.agent-chat .agent-skill-selector {
+  display: block;
+  width: 100%;
+  min-height: 76px;
+  padding: 4px;
+}
+.agent-chat .agent-skill-selector option { padding: 4px 6px; }
+.agent-chat .agent-skill-hint,
+.agent-chat .agent-skill-empty {
+  display: block;
+  margin-top: 4px;
+  color: var(--cf-muted);
+  font-size: 11px;
+}
+.agent-chat .agent-skill-error {
+  margin-top: 5px;
+  color: #F08A7E;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.agent-chat select:disabled {
+  cursor: not-allowed;
+  opacity: 0.55;
+}
 .agent-chat .agent-storyboard {
   margin-top: 10px;
   padding: 9px 10px;

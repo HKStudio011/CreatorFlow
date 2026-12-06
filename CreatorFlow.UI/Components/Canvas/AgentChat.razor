@@ -1,5 +1,6 @@
 @using CreatorFlow.Core.Agents
 @using CreatorFlow.Core.Canvas
+@using CreatorFlow.Core.Skills
 @using CreatorFlow.Core.Storyboard
 @using CreatorFlow.Core.Workspace
 @using Microsoft.Extensions.AI
@@ -18,6 +19,37 @@
         <button class="cf-btn" title="Đổi tên phiên" disabled="@(sending || StoryboardBusy)" @onclick="RenameSession">✎</button>
         <button class="cf-btn" title="Xóa phiên" disabled="@(sending || StoryboardBusy)" @onclick="DeleteSession">🗑</button>
     </div>
+
+    <section class="agent-skills" aria-label="Skills của parent agent">
+        <label class="agent-section-title" for="agent-skill-selector">Skills cho phiên này</label>
+        @if (availableSkills.Count > 0)
+        {
+            <select id="agent-skill-selector"
+                    class="cf-select agent-skill-selector"
+                    multiple
+                    size="4"
+                    disabled="@(sending || StoryboardBusy)"
+                    @onchange="SelectSkills">
+                @foreach (var skill in availableSkills)
+                {
+                    <option value="@skill.Id"
+                            title="@skill.Description"
+                            selected="@current.EnabledSkillIds.Contains(skill.Id)">
+                        @skill.Name (@skill.Id)
+                    </option>
+                }
+            </select>
+            <span class="agent-skill-hint">Chọn các skill agent được phép dùng khi gửi tin nhắn.</span>
+        }
+        else if (string.IsNullOrEmpty(skillError))
+        {
+            <span class="agent-skill-empty">Chưa có skill nào trong project.</span>
+        }
+        @if (!string.IsNullOrEmpty(skillError))
+        {
+            <div class="agent-skill-error" role="alert">@skillError</div>
+        }
+    </section>
 
     <div class="messages mt-2 space-y-1 overflow-y-auto rounded bg-gray-50 p-2 text-sm" style="height: 240px;">
         @foreach (var m in current.Messages)
@@ -177,6 +209,7 @@
     private StoryboardStore? _storyboardStore;
     private AgentRuntime? _runtime;
     private List<AgentSession> sessions = [];
+    private List<SkillDefinition> availableSkills = [];
     private List<DelegationRecord> delegations = [];
     private AgentSession current = new();
     private StoryboardDraft? storyboardPreview;
@@ -184,6 +217,7 @@
     private string input = "";
     private string streaming = "";
     private string? error;
+    private string? skillError;
     private string? activityError;
     private string? storyboardError;
     private string? storyboardNotice;
@@ -203,6 +237,18 @@
         _delegationStore = new DelegationStore(files);
         _storyboardStore = new StoryboardStore(files);
         _runtime = new AgentRuntime(ChatClient, _sessionStore);
+
+        try
+        {
+            availableSkills = (await new SkillLibrary(files).ListAsync())
+                .OrderBy(skill => skill.Id, StringComparer.Ordinal)
+                .ToList();
+        }
+        catch (Exception ex)
+        {
+            availableSkills = [];
+            skillError = $"Không thể tải skills: {ex.Message}";
+        }
 
         sessions = (await _sessionStore.ListAsync()).ToList();
         if (sessions.Count == 0)
@@ -238,6 +284,37 @@
         storyboardError = null;
         storyboardNotice = null;
         await LoadDelegationActivityAsync();
+    }
+
+    private async Task SelectSkills(ChangeEventArgs e)
+    {
+        if (sending || StoryboardBusy) return;
+
+        IEnumerable<string> selectedIds = e.Value switch
+        {
+            string[] ids => ids,
+            string id when !string.IsNullOrEmpty(id) => [id],
+            _ => [],
+        };
+        var selected = selectedIds.ToHashSet(StringComparer.Ordinal);
+        var previous = current.EnabledSkillIds;
+        current.EnabledSkillIds = availableSkills
+            .Where(skill => selected.Contains(skill.Id))
+            .OrderBy(skill => skill.Id, StringComparer.Ordinal)
+            .Select(skill => skill.Id)
+            .ToList();
+        try
+        {
+            await _sessionStore!.SaveAsync(current);
+            skillError = null;
+            var index = sessions.FindIndex(session => session.Id == current.Id);
+            if (index >= 0) sessions[index] = current;
+        }
+        catch (Exception ex)
+        {
+            current.EnabledSkillIds = previous;
+            skillError = $"Không thể lưu lựa chọn skills: {ex.Message}";
+        }
     }
 
     private async Task RenameSession()
@@ -284,23 +361,22 @@
             var delegationService = new AgentDelegationService(
                 files, Document, ChatClient, _sessionStore!, _delegationStore!, _storyboardStore!);
             var delegateTools = new DelegateTools(delegationService, current);
-            var tools = new List<AITool>
-            {
-                AIFunctionFactory.Create(canvasTools.CreateTextNode, name: "create_text_node"),
-                AIFunctionFactory.Create(canvasTools.UpdateTextNode, name: "update_text_node"),
-                AIFunctionFactory.Create(canvasTools.GetCanvasSummary, name: "get_canvas_summary"),
-                AIFunctionFactory.Create(workspaceTools.ReadWorkspaceFile, name: "read_workspace_file"),
-                AIFunctionFactory.Create(workspaceTools.WriteWorkspaceFile, name: "write_workspace_file"),
-                AIFunctionFactory.Create(memoryTools.Remember, name: "remember"),
-                AIFunctionFactory.Create(memoryTools.Recall, name: "recall"),
-                AIFunctionFactory.Create(delegateTools.DelegateTask, name: "delegate_task"),
-            };
+            var enabledSkills = availableSkills
+                .Where(skill => current.EnabledSkillIds.Contains(skill.Id, StringComparer.Ordinal))
+                .OrderBy(skill => skill.Id, StringComparer.Ordinal)
+                .ToList();
+            var allowedTools = current.EnabledSkillIds.Count == 0
+                ? AgentTooling.RegisteredToolNames
+                : SkillInstructionsBuilder.BuildTools(enabledSkills);
+            var tools = AgentTooling.CreateTools(
+                canvasTools, workspaceTools, memoryTools, delegateTools, allowedTools);
+            var systemInstructions = SkillInstructionsBuilder.BuildInstructions(enabledSkills);
 
             var message = input;
             input = "";
             var lastKnownSignature = CanvasSignature.Compute(Document);
             await foreach (var chunk in _runtime!.SendAsync(
-                current, message, tools, systemInstructions: AgentInstructions.Parent))
+                current, message, tools, systemInstructions: systemInstructions))
             {
                 streaming += chunk;
 
