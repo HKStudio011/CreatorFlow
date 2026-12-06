@@ -1,0 +1,563 @@
+using System.Collections.Concurrent;
+using System.Runtime.CompilerServices;
+using CreatorFlow.Core.Agents;
+using CreatorFlow.Core.Automations;
+using CreatorFlow.Core.Canvas;
+using CreatorFlow.Core.Workspace;
+using Microsoft.Extensions.AI;
+
+namespace CreatorFlow.Test;
+
+public class AutomationManagerTests
+{
+    private static readonly DateTime Now = new(2026, 12, 6, 10, 0, 0, DateTimeKind.Utc);
+
+    [Fact]
+    public async Task OnceDue_StartIsIdempotent_RunsOnceThenDisables()
+    {
+        var (projects, root) = CreateWorkspace();
+        var client = new FakeChatClient("done");
+        var now = Now;
+        var manager = new AutomationManager(projects, client, () => now);
+        try
+        {
+            var (files, definition) = await SeedAsync(projects);
+            manager.Start();
+            manager.Start();
+
+            now = definition.NextRunUtc!.Value.AddSeconds(-1);
+            await manager.TickAsync(now);
+            Assert.Empty(await new AutomationRunStore(files).ListAsync());
+
+            now = definition.NextRunUtc.Value;
+            await manager.TickAsync(now);
+            await EventuallyAsync(async () =>
+                (await new AutomationRunStore(files).ListAsync()).SingleOrDefault()?.Status == AutomationRunStatus.Done);
+            await manager.TickAsync(now.AddSeconds(1));
+
+            var run = Assert.Single(await new AutomationRunStore(files).ListAsync());
+            Assert.Equal(AutomationRunTrigger.Scheduled, run.Trigger);
+            Assert.Equal(AutomationRunStatus.Done, run.Status);
+            Assert.Equal("done", run.Output);
+            Assert.Equal(now, run.StartedUtc);
+            Assert.NotNull(run.CompletedUtc);
+            Assert.NotEqual(run.OwnerSessionId, run.SessionId);
+
+            var persisted = await new AutomationStore(files).LoadAsync(definition.Id);
+            Assert.False(persisted.Enabled);
+            Assert.Null(persisted.NextRunUtc);
+            Assert.Equal(now, persisted.LastRunUtc);
+            Assert.Equal(1, client.CallCount);
+
+            var session = await new AgentSessionStore(files).LoadAsync(run.SessionId);
+            Assert.Equal(definition.OwnerSessionId, session.ParentSessionId);
+            Assert.Equal([definition.SkillId], session.EnabledSkillIds);
+            Assert.Equal([AgentMessageRole.User, AgentMessageRole.Assistant],
+                session.Messages.Select(message => message.Role).ToArray());
+            var visibleSession = Assert.Single(await new AgentSessionStore(files).ListAsync());
+            Assert.Equal(definition.OwnerSessionId, visibleSession.Id);
+        }
+        finally
+        {
+            client.ReleaseFirstCall();
+            await manager.DisposeAsync();
+            Cleanup(root);
+        }
+    }
+
+    [Fact]
+    public async Task IntervalQueuedBehindLock_CoalescesAndSchedulesFromActualStart()
+    {
+        var (projects, root) = CreateWorkspace();
+        var client = new FakeChatClient("done");
+        var now = Now;
+        var manager = new AutomationManager(projects, client, () => now);
+        try
+        {
+            var (files, definition) = await SeedAsync(
+                projects,
+                scheduleType: AutomationScheduleType.Interval,
+                intervalSeconds: 60,
+                nextRunUtc: Now.AddMinutes(1));
+            manager.Start();
+            var lease = await manager.AcquireAgentRunLockAsync(TestContext.Current.CancellationToken);
+
+            now = Now.AddMinutes(1);
+            await manager.TickAsync(now);
+            now = Now.AddMinutes(2);
+            await manager.TickAsync(now);
+            now = Now.AddMinutes(3);
+            await manager.TickAsync(now);
+
+            var queued = Assert.Single(await new AutomationRunStore(files).ListAsync());
+            Assert.Equal(AutomationRunStatus.Queued, queued.Status);
+            Assert.Equal(0, client.CallCount);
+
+            var actualStart = Now.AddMinutes(4);
+            now = actualStart;
+            lease.Dispose();
+            await EventuallyAsync(async () =>
+                (await new AutomationRunStore(files).LoadAsync(queued.Id)).Status == AutomationRunStatus.Done);
+
+            var run = await new AutomationRunStore(files).LoadAsync(queued.Id);
+            Assert.Equal(actualStart, run.StartedUtc);
+            var persisted = await new AutomationStore(files).LoadAsync(definition.Id);
+            Assert.Equal(actualStart, persisted.LastRunUtc);
+            Assert.Equal(actualStart.AddSeconds(60), persisted.NextRunUtc);
+            Assert.Single(await new AutomationRunStore(files).ListAsync());
+            Assert.Equal(1, client.CallCount);
+        }
+        finally
+        {
+            client.ReleaseFirstCall();
+            await manager.DisposeAsync();
+            Cleanup(root);
+        }
+    }
+
+    [Fact]
+    public async Task RunNowWhileAgentLockIsBusy_ThrowsWithoutCreatingRun()
+    {
+        var (projects, root) = CreateWorkspace();
+        var client = new FakeChatClient("done");
+        var manager = new AutomationManager(projects, client, () => Now);
+        try
+        {
+            var (files, definition) = await SeedAsync(projects);
+            manager.Start();
+            using var lease = await manager.AcquireAgentRunLockAsync(TestContext.Current.CancellationToken);
+
+            var error = await Assert.ThrowsAsync<InvalidOperationException>(() => manager.RunNowAsync(definition));
+
+            Assert.Contains("busy", error.Message, StringComparison.OrdinalIgnoreCase);
+            Assert.Empty(await new AutomationRunStore(files).ListAsync());
+            Assert.Equal(0, client.CallCount);
+        }
+        finally
+        {
+            await manager.DisposeAsync();
+            Cleanup(root);
+        }
+    }
+
+    [Fact]
+    public async Task ScheduledRunsAcrossProjects_GlobalLockPreventsParallelModelCalls()
+    {
+        var (projects, root) = CreateWorkspace();
+        var client = new FakeChatClient("done", blockFirstCall: true);
+        var now = Now;
+        var manager = new AutomationManager(projects, client, () => now);
+        try
+        {
+            var (firstFiles, first) = await SeedAsync(projects, "alpha", id: "first");
+            var (secondFiles, second) = await SeedAsync(projects, "beta", id: "second");
+            manager.Start();
+
+            now = Now.AddMinutes(5);
+            await manager.TickAsync(now);
+            await client.FirstCallStarted.Task.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+
+            Assert.Equal(1, client.CallCount);
+            Assert.Single(await new AutomationRunStore(firstFiles).ListAsync());
+            Assert.Single(await new AutomationRunStore(secondFiles).ListAsync());
+
+            client.ReleaseFirstCall();
+            await EventuallyAsync(async () =>
+                (await new AutomationRunStore(firstFiles).ListAsync()).Single().Status
+                    is AutomationRunStatus.Done or AutomationRunStatus.Error or AutomationRunStatus.Skipped
+                && (await new AutomationRunStore(secondFiles).ListAsync()).Single().Status
+                    is AutomationRunStatus.Done or AutomationRunStatus.Error or AutomationRunStatus.Skipped);
+
+            var firstRun = Assert.Single(await new AutomationRunStore(firstFiles).ListAsync());
+            var secondRun = Assert.Single(await new AutomationRunStore(secondFiles).ListAsync());
+            Assert.Equal(AutomationRunStatus.Done, firstRun.Status);
+            Assert.Equal(AutomationRunStatus.Done, secondRun.Status);
+            Assert.Equal(2, client.CallCount);
+            Assert.Equal(1, client.MaximumConcurrentCalls);
+            Assert.Equal(now, (await new AutomationStore(firstFiles).LoadAsync(first.Id)).LastRunUtc);
+            Assert.Equal(now, (await new AutomationStore(secondFiles).LoadAsync(second.Id)).LastRunUtc);
+        }
+        finally
+        {
+            client.ReleaseFirstCall();
+            await manager.DisposeAsync();
+            Cleanup(root);
+        }
+    }
+
+    [Fact]
+    public async Task StartupPastSchedules_WritesOnlyMissedSkippedRunsAndNoBacklog()
+    {
+        var (projects, root) = CreateWorkspace();
+        var client = new FakeChatClient("must-not-run");
+        var manager = new AutomationManager(projects, client, () => Now);
+        try
+        {
+            var (files, once) = await SeedAsync(
+                projects, id: "past-once", atUtc: Now.AddMinutes(-5));
+            var (_, interval) = await SeedAsync(
+                projects,
+                id: "past-interval",
+                scheduleType: AutomationScheduleType.Interval,
+                intervalSeconds: 60,
+                nextRunUtc: Now.AddMinutes(-2));
+
+            manager.Start();
+            manager.Start();
+            await manager.TickAsync(Now);
+            await manager.TickAsync(Now.AddSeconds(1));
+
+            var runs = await new AutomationRunStore(files).ListAsync();
+            Assert.Equal(2, runs.Count);
+            Assert.All(runs, run =>
+            {
+                Assert.Equal(AutomationRunTrigger.Missed, run.Trigger);
+                Assert.Equal(AutomationRunStatus.Skipped, run.Status);
+                Assert.Null(run.StartedUtc);
+                Assert.Equal(Now, run.CompletedUtc);
+            });
+            Assert.Equal(0, client.CallCount);
+
+            var persistedOnce = await new AutomationStore(files).LoadAsync(once.Id);
+            Assert.False(persistedOnce.Enabled);
+            Assert.Null(persistedOnce.NextRunUtc);
+            var persistedInterval = await new AutomationStore(files).LoadAsync(interval.Id);
+            Assert.True(persistedInterval.Enabled);
+            Assert.Equal(Now.AddSeconds(60), persistedInterval.NextRunUtc);
+            Assert.Equal(2, (await new AutomationRunStore(files).ListAsync()).Count);
+        }
+        finally
+        {
+            await manager.DisposeAsync();
+            Cleanup(root);
+        }
+    }
+
+    [Theory]
+    [InlineData(AutomationScheduleType.Once, AutomationRunStatus.Queued)]
+    [InlineData(AutomationScheduleType.Once, AutomationRunStatus.Running)]
+    [InlineData(AutomationScheduleType.Interval, AutomationRunStatus.Queued)]
+    [InlineData(AutomationScheduleType.Interval, AutomationRunStatus.Running)]
+    public async Task StartupInterruptedRun_SkipsWithoutResumeOrDuplicateMissedRun(
+        AutomationScheduleType scheduleType,
+        AutomationRunStatus interruptedStatus)
+    {
+        var (projects, root) = CreateWorkspace();
+        var client = new FakeChatClient("must-not-run");
+        var manager = new AutomationManager(projects, client, () => Now);
+        try
+        {
+            var (files, definition) = await SeedAsync(
+                projects,
+                scheduleType: scheduleType,
+                atUtc: scheduleType == AutomationScheduleType.Once ? Now.AddMinutes(-1) : null,
+                intervalSeconds: scheduleType == AutomationScheduleType.Interval ? 60 : null,
+                nextRunUtc: Now.AddMinutes(-1));
+            var interrupted = new AutomationRun
+            {
+                Id = "interrupted-run",
+                AutomationId = definition.Id,
+                OwnerSessionId = definition.OwnerSessionId,
+                SessionId = "old-child",
+                SkillId = definition.SkillId,
+                Trigger = AutomationRunTrigger.Scheduled,
+                Status = interruptedStatus,
+                StartedUtc = interruptedStatus == AutomationRunStatus.Running ? Now.AddMinutes(-1) : null,
+            };
+            await new AutomationRunStore(files).SaveAsync(interrupted);
+
+            manager.Start();
+            await manager.TickAsync(Now);
+            await manager.TickAsync(Now.AddSeconds(1));
+
+            var run = Assert.Single(await new AutomationRunStore(files).ListAsync());
+            Assert.Equal(interrupted.Id, run.Id);
+            Assert.Equal(AutomationRunStatus.Skipped, run.Status);
+            Assert.Equal(Now, run.CompletedUtc);
+            Assert.Equal(0, client.CallCount);
+
+            var persisted = await new AutomationStore(files).LoadAsync(definition.Id);
+            if (scheduleType == AutomationScheduleType.Once)
+            {
+                Assert.False(persisted.Enabled);
+                Assert.Null(persisted.NextRunUtc);
+            }
+            else
+            {
+                Assert.Equal(Now.AddSeconds(60), persisted.NextRunUtc);
+            }
+        }
+        finally
+        {
+            await manager.DisposeAsync();
+            Cleanup(root);
+        }
+    }
+
+    [Fact]
+    public async Task GracefulShutdown_RunningIntervalIsSkippedAndRestartDoesNotDuplicate()
+    {
+        var (projects, root) = CreateWorkspace();
+        var client = new FakeChatClient("must-not-complete", blockFirstCall: true);
+        var now = Now;
+        var manager = new AutomationManager(projects, client, () => now);
+        WorkspaceFiles? files = null;
+        AutomationDefinition? definition = null;
+        try
+        {
+            (files, definition) = await SeedAsync(
+                projects,
+                scheduleType: AutomationScheduleType.Interval,
+                intervalSeconds: 60,
+                nextRunUtc: Now.AddMinutes(1));
+            manager.Start();
+            now = Now.AddMinutes(1);
+            await manager.TickAsync(now);
+            await client.FirstCallStarted.Task.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+
+            await manager.DisposeAsync();
+
+            var run = Assert.Single(await new AutomationRunStore(files).ListAsync());
+            Assert.Equal(AutomationRunStatus.Skipped, run.Status);
+            Assert.Equal(now, run.CompletedUtc);
+            var persisted = await new AutomationStore(files).LoadAsync(definition.Id);
+            Assert.Equal(now.AddSeconds(60), persisted.NextRunUtc);
+
+            using var restartedClient = new FakeChatClient("must-not-run");
+            var restarted = new AutomationManager(projects, restartedClient, () => now);
+            restarted.Start();
+            await restarted.TickAsync(now);
+            await restarted.DisposeAsync();
+            Assert.Single(await new AutomationRunStore(files).ListAsync());
+            Assert.Equal(0, restartedClient.CallCount);
+        }
+        finally
+        {
+            client.ReleaseFirstCall();
+            await manager.DisposeAsync();
+            Cleanup(root);
+        }
+    }
+
+    [Fact]
+    public async Task RunNow_UsesSkillAuditExcludedToolsAndPersistsBackgroundCanvas()
+    {
+        var (projects, root) = CreateWorkspace();
+        var client = new FakeChatClient("created", inspectCall: async (_, options, ct) =>
+        {
+            var create = Assert.Single(options!.Tools!.OfType<AIFunction>());
+            Assert.Equal("create_text_node", create.Name);
+            await create.InvokeAsync(new AIFunctionArguments
+            {
+                ["content"] = "automation node",
+                ["x"] = 120d,
+                ["y"] = 240d,
+            }, ct);
+        });
+        var manager = new AutomationManager(projects, client, () => Now);
+        try
+        {
+            var (files, definition) = await SeedAsync(
+                projects, tools: ["create_text_node", "delegate_task"]);
+            var canvasStore = new CanvasStore(files);
+            var canvas = await canvasStore.LoadAsync();
+            var existing = canvasStore.AddNode(canvas, CanvasNodeType.Text, 1, 2);
+            existing.Data.TextContent = "existing";
+            await canvasStore.SaveAsync(canvas);
+            var changedProjects = new List<string>();
+            manager.CanvasChanged += changedProjects.Add;
+            manager.Start();
+
+            await manager.RunNowAsync(definition);
+
+            var run = Assert.Single(await new AutomationRunStore(files).ListAsync());
+            Assert.Equal(AutomationRunTrigger.Manual, run.Trigger);
+            Assert.Equal(AutomationRunStatus.Done, run.Status);
+            Assert.Equal("created", run.Output);
+            Assert.Equal(["delegate_task"], run.ExcludedTools);
+            Assert.Equal(Now, run.StartedUtc);
+            Assert.Equal(Now, run.CompletedUtc);
+            Assert.Equal(1, client.CallCount);
+            Assert.Equal(["alpha"], changedProjects);
+
+            var request = Assert.Single(client.Requests);
+            Assert.Equal(ChatRole.System, request[0].Role);
+            Assert.Contains(AgentInstructions.Parent, request[0].Text);
+            Assert.Contains("Skill instructions for automation", request[0].Text);
+            Assert.Equal(definition.Task, request[^1].Text);
+
+            var savedCanvas = await canvasStore.LoadAsync();
+            Assert.Equal(2, savedCanvas.Nodes.Count);
+            Assert.Contains(savedCanvas.Nodes, node => node.Data.TextContent == "existing");
+            Assert.Contains(savedCanvas.Nodes, node =>
+                node.Data.TextContent == "automation node" && node.X == 120 && node.Y == 240);
+
+            var child = await new AgentSessionStore(files).LoadAsync(run.SessionId);
+            Assert.Equal(definition.OwnerSessionId, child.ParentSessionId);
+            Assert.Equal("created", child.Messages[^1].Content);
+        }
+        finally
+        {
+            await manager.DisposeAsync();
+            Cleanup(root);
+        }
+    }
+
+    private static (ProjectStore Projects, string Root) CreateWorkspace()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "cf-automation-manager-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        return (new ProjectStore(root), root);
+    }
+
+    private static async Task<(WorkspaceFiles Files, AutomationDefinition Definition)> SeedAsync(
+        ProjectStore projects,
+        string projectName = "alpha",
+        string id = "automation-1",
+        AutomationScheduleType scheduleType = AutomationScheduleType.Once,
+        DateTime? atUtc = null,
+        int? intervalSeconds = null,
+        DateTime? nextRunUtc = null,
+        string[]? tools = null)
+    {
+        if (projects.ListProjects().All(project => project.Name != projectName))
+            await projects.CreateProjectAsync(projectName);
+        var files = projects.OpenProject(projectName);
+        var owner = new AgentSession { Id = "owner-1", Title = "Owner" };
+        await new AgentSessionStore(files).SaveAsync(owner);
+        await files.MkdirAsync("skills", TestContext.Current.CancellationToken);
+        await files.MkdirAsync("skills/skill-1", TestContext.Current.CancellationToken);
+        await files.WriteJsonAsync("skills/skill-1/skill.json", new
+        {
+            id = "skill-1",
+            name = "Automation skill",
+            description = "Test skill",
+            version = "1.0.0",
+            tools = tools ?? ["get_canvas_summary"],
+            defaultTask = "Fallback task",
+        }, ct: TestContext.Current.CancellationToken);
+        await files.WriteAsync(
+            "skills/skill-1/instructions.md",
+            "Skill instructions for automation",
+            ct: TestContext.Current.CancellationToken);
+
+        var scheduledAt = atUtc ?? (scheduleType == AutomationScheduleType.Once ? Now.AddMinutes(5) : null);
+        var definition = new AutomationDefinition
+        {
+            Id = id,
+            Name = "Automation " + id,
+            OwnerSessionId = owner.Id,
+            SkillId = "skill-1",
+            Task = "Run the automation task",
+            ScheduleType = scheduleType,
+            AtUtc = scheduledAt,
+            IntervalSeconds = intervalSeconds,
+            NextRunUtc = nextRunUtc ?? scheduledAt,
+            CreatedUtc = Now,
+            UpdatedUtc = Now,
+        };
+        await new AutomationStore(files).SaveAsync(definition);
+        return (files, definition);
+    }
+
+    private static async Task EventuallyAsync(Func<Task<bool>> condition)
+    {
+        for (var attempt = 0; attempt < 250; attempt++)
+        {
+            try
+            {
+                if (await condition()) return;
+            }
+            catch (IOException)
+            {
+                // Windows can briefly lock a destination while WorkspaceFiles atomically replaces it.
+            }
+
+            await Task.Delay(20, TestContext.Current.CancellationToken);
+        }
+
+        Assert.True(await condition(), "The expected automation state was not reached within five seconds.");
+    }
+
+    private static void Cleanup(string root)
+    {
+        if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
+    }
+
+    private sealed class FakeChatClient : IChatClient
+    {
+        private readonly string _output;
+        private readonly bool _blockFirstCall;
+        private readonly Func<int, ChatOptions?, CancellationToken, Task>? _inspectCall;
+        private int _callCount;
+        private int _currentCalls;
+        private int _maximumConcurrentCalls;
+
+        public FakeChatClient(
+            string output,
+            bool blockFirstCall = false,
+            Func<int, ChatOptions?, CancellationToken, Task>? inspectCall = null)
+        {
+            _output = output;
+            _blockFirstCall = blockFirstCall;
+            _inspectCall = inspectCall;
+        }
+
+        public TaskCompletionSource FirstCallStarted { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource FirstCallRelease { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public ConcurrentQueue<IReadOnlyList<ChatMessage>> Requests { get; } = new();
+        public int CallCount => Volatile.Read(ref _callCount);
+        public int MaximumConcurrentCalls => Volatile.Read(ref _maximumConcurrentCalls);
+
+        public Task<ChatResponse> GetResponseAsync(
+            IEnumerable<ChatMessage> messages,
+            ChatOptions? options = null,
+            CancellationToken cancellationToken = default) =>
+            throw new NotSupportedException();
+
+        public async IAsyncEnumerable<ChatResponseUpdate> GetStreamingResponseAsync(
+            IEnumerable<ChatMessage> messages,
+            ChatOptions? options = null,
+            [EnumeratorCancellation] CancellationToken cancellationToken = default)
+        {
+            var call = Interlocked.Increment(ref _callCount);
+            var current = Interlocked.Increment(ref _currentCalls);
+            InterlockedExtensions.Max(ref _maximumConcurrentCalls, current);
+            Requests.Enqueue(messages.ToList());
+            try
+            {
+                if (_inspectCall is not null)
+                    await _inspectCall(call, options, cancellationToken);
+                if (_blockFirstCall && call == 1)
+                {
+                    FirstCallStarted.TrySetResult();
+                    await FirstCallRelease.Task.WaitAsync(cancellationToken);
+                }
+
+                yield return new ChatResponseUpdate(ChatRole.Assistant, _output);
+            }
+            finally
+            {
+                Interlocked.Decrement(ref _currentCalls);
+            }
+        }
+
+        public void ReleaseFirstCall() => FirstCallRelease.TrySetResult();
+
+        public object? GetService(Type serviceType, object? serviceKey = null) => null;
+
+        public void Dispose() => ReleaseFirstCall();
+    }
+
+    private static class InterlockedExtensions
+    {
+        public static void Max(ref int location, int value)
+        {
+            int current;
+            while ((current = Volatile.Read(ref location)) < value)
+            {
+                if (Interlocked.CompareExchange(ref location, value, current) == current) return;
+            }
+        }
+    }
+}
