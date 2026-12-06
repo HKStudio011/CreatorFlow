@@ -1,0 +1,645 @@
+@page "/automations"
+@using System.Globalization
+@using CreatorFlow.Core.Automations
+@using CreatorFlow.Core.Skills
+@using CreatorFlow.Core.Workspace
+@inject AutomationManager AutomationManager
+@inject ProjectStore ProjectStore
+
+<div class="automations-page">
+    <header class="automations-header">
+        <div>
+            <h1>Tự động hóa</h1>
+            <p>Tạo lịch chạy skill và kiểm tra toàn bộ kết quả theo từng project.</p>
+        </div>
+        @if (_projects.Count > 0)
+        {
+            <label for="automation-project">
+                Dự án
+                <select id="automation-project"
+                        class="cf-select"
+                        value="@_selectedProject"
+                        @onchange="ProjectChanged"
+                        disabled="@_busy">
+                    @foreach (var project in _projects)
+                    {
+                        <option value="@project.Name">@project.Name</option>
+                    }
+                </select>
+            </label>
+        }
+    </header>
+
+    @if (!string.IsNullOrWhiteSpace(_error))
+    {
+        <p class="automation-message automation-error" role="alert">@_error</p>
+    }
+    @if (!string.IsNullOrWhiteSpace(_notice))
+    {
+        <p class="automation-message automation-notice" role="status">@_notice</p>
+    }
+
+    @if (_projects.Count == 0)
+    {
+        <section class="automation-empty automation-empty-page">
+            <h2>Chưa có project</h2>
+            <p>Tạo một project trước khi thiết lập tự động hóa.</p>
+            <NavLink class="cf-btn" href="projects">Mở trang Projects</NavLink>
+        </section>
+    }
+    else
+    {
+        <div class="automations-workspace">
+            <aside class="automation-composer" aria-labelledby="automation-create-title">
+                <div class="automation-section-heading">
+                    <div>
+                        <h2 id="automation-create-title">Tạo tự động hóa</h2>
+                        <p>Lịch một lần dùng giờ UTC; lịch lặp tối thiểu 60 giây.</p>
+                    </div>
+                </div>
+
+                <form @onsubmit="CreateAsync" @onsubmit:preventDefault="true">
+                    <label for="automation-name">Tên</label>
+                    <input id="automation-name"
+                           class="cf-input"
+                           placeholder="Ví dụ: Cập nhật storyboard buổi sáng"
+                           @bind="_name"
+                           disabled="@_busy" />
+
+                    <label for="automation-owner">ID phiên sở hữu</label>
+                    <input id="automation-owner"
+                           class="cf-input"
+                           placeholder="Owner session ID"
+                           autocomplete="off"
+                           spellcheck="false"
+                           @bind="_ownerSessionId"
+                           disabled="@_busy" />
+
+                    <label for="automation-skill">Skill</label>
+                    <select id="automation-skill"
+                            class="cf-select"
+                            value="@_skillId"
+                            @onchange="SkillChanged"
+                            disabled="@(_busy || _skills.Count == 0)">
+                        @if (_skills.Count == 0)
+                        {
+                            <option value="">Không có skill hợp lệ</option>
+                        }
+                        @foreach (var skill in _skills)
+                        {
+                            <option value="@skill.Id">@skill.Name (@skill.Id)</option>
+                        }
+                    </select>
+                    @if (_skills.Count == 0)
+                    {
+                        <small>Thêm skill hợp lệ vào thư mục skills/ của project để tiếp tục.</small>
+                    }
+
+                    <label for="automation-task">Nhiệm vụ</label>
+                    <textarea id="automation-task"
+                              rows="5"
+                              placeholder="Nội dung gửi cho agent khi chạy"
+                              @bind="_task"
+                              disabled="@_busy"></textarea>
+                    <small>Nhiệm vụ mặc định của skill được điền sẵn. Nếu để trống, hệ thống dùng defaultTask làm dự phòng.</small>
+
+                    <div class="automation-schedule-fields">
+                        <div>
+                            <label for="automation-schedule">Kiểu lịch</label>
+                            <select id="automation-schedule"
+                                    class="cf-select"
+                                    @bind="_scheduleType"
+                                    disabled="@_busy">
+                                <option value="@AutomationScheduleType.Once">Một lần</option>
+                                <option value="@AutomationScheduleType.Interval">Lặp theo giây</option>
+                            </select>
+                        </div>
+                        @if (_scheduleType == AutomationScheduleType.Once)
+                        {
+                            <div>
+                                <label for="automation-at-utc">Thời điểm chạy (UTC)</label>
+                                <input id="automation-at-utc"
+                                       class="cf-input"
+                                       type="datetime-local"
+                                       value="@_atUtcInput"
+                                       @onchange="AtUtcChanged"
+                                       disabled="@_busy" />
+                            </div>
+                        }
+                        else
+                        {
+                            <div>
+                                <label for="automation-interval">Khoảng lặp (giây)</label>
+                                <input id="automation-interval"
+                                       class="cf-input"
+                                       type="number"
+                                       min="60"
+                                       step="1"
+                                       @bind="_intervalSeconds"
+                                       disabled="@_busy" />
+                            </div>
+                        }
+                    </div>
+
+                    <button class="cf-btn-primary automation-submit"
+                            type="submit"
+                            disabled="@(_busy || _skills.Count == 0 || _automationStore is null)">
+                        @(_busy ? "Đang xử lý…" : "Tạo tự động hóa")
+                    </button>
+                </form>
+            </aside>
+
+            <div class="automation-content">
+                <section class="automation-section" aria-labelledby="automation-definitions-title">
+                    <div class="automation-section-heading automation-section-heading-row">
+                        <div>
+                            <h2 id="automation-definitions-title">Danh sách tự động hóa</h2>
+                            <p>@_definitions.Count cấu hình trong project đang chọn.</p>
+                        </div>
+                        <button class="cf-btn"
+                                type="button"
+                                @onclick="RefreshAsync"
+                                disabled="@(_busy || _automationStore is null)">
+                            Làm mới
+                        </button>
+                    </div>
+
+                    @if (_definitions.Count == 0)
+                    {
+                        <div class="automation-empty">
+                            <strong>Chưa có tự động hóa</strong>
+                            <p>Chọn skill và thiết lập lịch chạy đầu tiên ở bên trái.</p>
+                        </div>
+                    }
+                    else
+                    {
+                        <div class="automation-definition-list">
+                            @foreach (var definition in _definitions)
+                            {
+                                <article class="automation-definition" @key="definition.Id">
+                                    <div class="automation-definition-main">
+                                        <div class="automation-definition-title">
+                                            <h3>@definition.Name</h3>
+                                            <span class="@(definition.Enabled ? "automation-state is-active" : "automation-state")">
+                                                @(definition.Enabled ? "Đang bật" : "Đã tắt")
+                                            </span>
+                                        </div>
+                                        <p class="automation-definition-task">@definition.Task</p>
+                                        <dl class="automation-definition-meta">
+                                            <div>
+                                                <dt>Skill</dt>
+                                                <dd><code>@definition.SkillId</code></dd>
+                                            </div>
+                                            <div>
+                                                <dt>Phiên sở hữu</dt>
+                                                <dd><code>@definition.OwnerSessionId</code></dd>
+                                            </div>
+                                            <div>
+                                                <dt>Lịch</dt>
+                                                <dd>@ScheduleText(definition)</dd>
+                                            </div>
+                                            <div>
+                                                <dt>Chạy tiếp</dt>
+                                                <dd class="automation-scheduled">@FormatUtc(definition.NextRunUtc)</dd>
+                                            </div>
+                                            <div>
+                                                <dt>Chạy gần nhất</dt>
+                                                <dd>@FormatUtc(definition.LastRunUtc)</dd>
+                                            </div>
+                                        </dl>
+                                    </div>
+                                    <div class="automation-definition-actions">
+                                        <button class="cf-btn"
+                                                type="button"
+                                                @onclick="() => SetEnabledAsync(definition, !definition.Enabled)"
+                                                disabled="@_busy">
+                                            @(definition.Enabled ? "Tắt" : "Bật")
+                                        </button>
+                                        <button class="cf-btn-primary"
+                                                type="button"
+                                                @onclick="() => RunNowAsync(definition)"
+                                                disabled="@_busy">
+                                            Chạy ngay
+                                        </button>
+                                        <button class="cf-btn automation-danger"
+                                                type="button"
+                                                @onclick="() => DeleteAsync(definition)"
+                                                disabled="@_busy">
+                                            Xóa
+                                        </button>
+                                    </div>
+                                </article>
+                            }
+                        </div>
+                    }
+                </section>
+
+                <section class="automation-section" aria-labelledby="automation-history-title">
+                    <div class="automation-section-heading">
+                        <h2 id="automation-history-title">Lịch sử chạy</h2>
+                        <p>Mở từng lượt để xem kết quả, lỗi và các công cụ bị loại khỏi automation.</p>
+                    </div>
+
+                    @if (_runs.Count == 0)
+                    {
+                        <div class="automation-empty">
+                            <strong>Chưa có lượt chạy</strong>
+                            <p>Lịch sử scheduled, manual và missed sẽ xuất hiện tại đây.</p>
+                        </div>
+                    }
+                    else
+                    {
+                        <div class="automation-run-list">
+                            @foreach (var run in _runs)
+                            {
+                                <details class="automation-run" @key="run.Id">
+                                    <summary>
+                                        <span class="automation-run-heading">
+                                            <strong>@AutomationName(run)</strong>
+                                            <small>@TriggerText(run.Trigger) · @FormatUtc(run.StartedUtc)</small>
+                                        </span>
+                                        <span class="@RunStatusClass(run.Status)">@StatusText(run.Status)</span>
+                                    </summary>
+                                    <div class="automation-run-body">
+                                        <dl class="automation-run-meta">
+                                            <div>
+                                                <dt>Skill</dt>
+                                                <dd><code>@run.SkillId</code></dd>
+                                            </div>
+                                            <div>
+                                                <dt>Session</dt>
+                                                <dd><code>@(string.IsNullOrWhiteSpace(run.SessionId) ? "—" : run.SessionId)</code></dd>
+                                            </div>
+                                            <div>
+                                                <dt>Bắt đầu</dt>
+                                                <dd>@FormatUtc(run.StartedUtc)</dd>
+                                            </div>
+                                            <div>
+                                                <dt>Kết thúc</dt>
+                                                <dd>@FormatUtc(run.CompletedUtc)</dd>
+                                            </div>
+                                        </dl>
+
+                                        <section class="automation-run-detail">
+                                            <h3>Kết quả</h3>
+                                            <pre>@(string.IsNullOrWhiteSpace(run.Output) ? "—" : run.Output)</pre>
+                                        </section>
+                                        <section class="automation-run-detail">
+                                            <h3>Lỗi</h3>
+                                            <pre class="@(string.IsNullOrWhiteSpace(run.Error) ? "" : "automation-error")">@(string.IsNullOrWhiteSpace(run.Error) ? "—" : run.Error)</pre>
+                                        </section>
+                                        <section class="automation-run-detail">
+                                            <h3>Công cụ bị loại</h3>
+                                            <p class="automation-excluded-tools">
+                                                @(run.ExcludedTools.Count == 0 ? "Không có" : string.Join(", ", run.ExcludedTools))
+                                            </p>
+                                        </section>
+                                    </div>
+                                </details>
+                            }
+                        </div>
+                    }
+                </section>
+            </div>
+        </div>
+    }
+</div>
+
+@code {
+    private IReadOnlyList<ProjectInfo> _projects = [];
+    private List<SkillDefinition> _skills = [];
+    private List<AutomationDefinition> _definitions = [];
+    private List<AutomationRun> _runs = [];
+    private AutomationStore? _automationStore;
+    private AutomationRunStore? _runStore;
+    private string? _selectedProject;
+    private string _name = "";
+    private string _ownerSessionId = "";
+    private string _skillId = "";
+    private string _task = "";
+    private AutomationScheduleType _scheduleType = AutomationScheduleType.Once;
+    private string _atUtcInput = DefaultAtUtcInput();
+    private int _intervalSeconds = 300;
+    private string? _error;
+    private string? _notice;
+    private bool _busy;
+    private int _generation;
+
+    private SkillDefinition? SelectedSkill => _skills.FirstOrDefault(
+        skill => string.Equals(skill.Id, _skillId, StringComparison.Ordinal));
+
+    /// <summary>Loads the first project and its skills, definitions, and run history.</summary>
+    protected override async Task OnInitializedAsync()
+    {
+        _projects = ProjectStore.ListProjects();
+        if (_projects.Count > 0)
+            await SelectProjectAsync(_projects[0].Name);
+    }
+
+    private Task ProjectChanged(ChangeEventArgs args) => SelectProjectAsync(args.Value?.ToString());
+
+    private async Task SelectProjectAsync(string? projectName)
+    {
+        var generation = ++_generation;
+        _selectedProject = projectName;
+        _error = null;
+        _notice = null;
+        _skills = [];
+        _definitions = [];
+        _runs = [];
+        _automationStore = null;
+        _runStore = null;
+        ResetForm();
+        if (string.IsNullOrWhiteSpace(projectName)) return;
+
+        try
+        {
+            var files = ProjectStore.OpenProject(projectName);
+            var automationStore = new AutomationStore(files);
+            var runStore = new AutomationRunStore(files);
+            var definitions = await automationStore.ListAsync();
+            var runs = await runStore.ListAsync();
+
+            IReadOnlyList<SkillDefinition> skills = [];
+            string? skillError = null;
+            try
+            {
+                skills = await new SkillLibrary(files).ListAsync();
+            }
+            catch (Exception ex)
+            {
+                skillError = $"Không thể tải skill của project: {ex.Message}";
+            }
+
+            if (generation != _generation) return;
+            _automationStore = automationStore;
+            _runStore = runStore;
+            _definitions = definitions.ToList();
+            _runs = runs.ToList();
+            _skills = skills.ToList();
+            _error = skillError;
+            ResetForm();
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            if (generation != _generation) return;
+            _error = $"Không thể tải dữ liệu tự động hóa của project: {ex.Message}";
+        }
+    }
+
+    private void SkillChanged(ChangeEventArgs args)
+    {
+        _skillId = args.Value?.ToString() ?? "";
+        _task = SelectedSkill?.DefaultTask ?? "";
+    }
+
+    private void AtUtcChanged(ChangeEventArgs args) => _atUtcInput = args.Value?.ToString() ?? "";
+
+    private void ResetForm()
+    {
+        _name = "";
+        _ownerSessionId = "";
+        _scheduleType = AutomationScheduleType.Once;
+        _atUtcInput = DefaultAtUtcInput();
+        _intervalSeconds = 300;
+        var skill = _skills.FirstOrDefault();
+        _skillId = skill?.Id ?? "";
+        _task = skill?.DefaultTask ?? "";
+    }
+
+    private Task RefreshAsync() => RunBusyAsync(async () =>
+    {
+        await ReloadDataAsync();
+        _notice = "Đã làm mới danh sách và lịch sử chạy.";
+    });
+
+    private Task CreateAsync() => RunBusyAsync(async () =>
+    {
+        if (_automationStore is null) return;
+        var nowUtc = DateTime.UtcNow;
+        var skill = SelectedSkill;
+        ValidateForm(skill, nowUtc);
+
+        var definition = new AutomationDefinition
+        {
+            Name = _name.Trim(),
+            OwnerSessionId = _ownerSessionId.Trim(),
+            SkillId = skill!.Id,
+            Task = _task,
+            ScheduleType = _scheduleType,
+            Enabled = true,
+            CreatedUtc = nowUtc,
+            UpdatedUtc = nowUtc,
+        };
+        if (_scheduleType == AutomationScheduleType.Once)
+            definition.AtUtc = ParseAtUtc();
+        else
+            definition.IntervalSeconds = _intervalSeconds;
+
+        AutomationValidator.ValidateAndNormalize(definition, skill.DefaultTask, nowUtc);
+        await _automationStore.SaveAsync(definition);
+        await ReloadDataAsync();
+        ResetForm();
+        _notice = $"Đã tạo tự động hóa '{definition.Name}'.";
+    });
+
+    private Task SetEnabledAsync(AutomationDefinition definition, bool enabled) => RunBusyAsync(async () =>
+    {
+        if (_automationStore is null) return;
+        var updated = CopyDefinition(definition);
+        var nowUtc = DateTime.UtcNow;
+        if (enabled)
+        {
+            ValidatePersistedSchedule(updated, nowUtc);
+            if (updated.ScheduleType == AutomationScheduleType.Interval)
+                updated.NextRunUtc = null;
+
+            var fallbackTask = _skills.FirstOrDefault(skill => skill.Id == updated.SkillId)?.DefaultTask;
+            AutomationValidator.ValidateAndNormalize(updated, fallbackTask, nowUtc);
+        }
+
+        updated.Enabled = enabled;
+        updated.UpdatedUtc = nowUtc;
+        await _automationStore.SaveAsync(updated);
+        await ReloadDataAsync();
+        _notice = enabled
+            ? $"Đã bật '{updated.Name}'."
+            : $"Đã tắt '{updated.Name}'. Các lượt chạy theo lịch tiếp theo sẽ bị chặn.";
+    });
+
+    private Task DeleteAsync(AutomationDefinition definition) => RunBusyAsync(async () =>
+    {
+        if (_automationStore is null) return;
+        await _automationStore.DeleteAsync(definition.Id);
+        await ReloadDataAsync();
+        _notice = $"Đã xóa '{definition.Name}'. Lịch sử chạy vẫn được giữ.";
+    });
+
+    private Task RunNowAsync(AutomationDefinition definition) => RunBusyAsync(async () =>
+    {
+        await AutomationManager.RunNowAsync(definition);
+        await ReloadDataAsync();
+        var latestManualRun = _runs.FirstOrDefault(run =>
+            run.AutomationId == definition.Id && run.Trigger == AutomationRunTrigger.Manual);
+        if (latestManualRun?.Status == AutomationRunStatus.Error)
+        {
+            _error = $"Lượt chạy '{definition.Name}' thất bại: {latestManualRun.Error}";
+            return;
+        }
+
+        _notice = latestManualRun is null
+            ? $"Đã kết thúc yêu cầu chạy '{definition.Name}'."
+            : $"Đã chạy '{definition.Name}' với trạng thái {StatusText(latestManualRun.Status)}.";
+    }, manualRun: true);
+
+    private async Task RunBusyAsync(Func<Task> action, bool manualRun = false)
+    {
+        if (_busy) return;
+        _busy = true;
+        _error = null;
+        _notice = null;
+        try
+        {
+            await action();
+        }
+        catch (InvalidOperationException) when (manualRun)
+        {
+            _error = "Agent đang bận. Chưa có lượt chạy mới nào được tạo; hãy thử lại khi agent rảnh.";
+        }
+        catch (ArgumentException ex)
+        {
+            _error = ex.Message;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _error = $"Không thể hoàn tất thao tác: {ex.Message}";
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    private async Task ReloadDataAsync()
+    {
+        if (_automationStore is null || _runStore is null) return;
+        var definitions = await _automationStore.ListAsync();
+        var runs = await _runStore.ListAsync();
+        _definitions = definitions.ToList();
+        _runs = runs.ToList();
+    }
+
+    private void ValidateForm(SkillDefinition? skill, DateTime nowUtc)
+    {
+        if (string.IsNullOrWhiteSpace(_name))
+            throw new ArgumentException("Nhập tên cho tự động hóa.");
+        if (string.IsNullOrWhiteSpace(_ownerSessionId))
+            throw new ArgumentException("Nhập ID phiên sở hữu.");
+        if (skill is null)
+            throw new ArgumentException("Chọn một skill hợp lệ trong project.");
+        if (string.IsNullOrWhiteSpace(_task) && string.IsNullOrWhiteSpace(skill.DefaultTask))
+            throw new ArgumentException("Nhập nhiệm vụ hoặc thêm defaultTask cho skill.");
+
+        if (_scheduleType == AutomationScheduleType.Once)
+        {
+            if (!TryParseAtUtc(out var atUtc))
+                throw new ArgumentException("Nhập thời điểm chạy UTC hợp lệ.");
+            if (atUtc <= nowUtc)
+                throw new ArgumentException("Thời điểm chạy một lần phải ở tương lai (UTC).");
+        }
+        else if (_scheduleType == AutomationScheduleType.Interval && _intervalSeconds < 60)
+        {
+            throw new ArgumentException("Khoảng lặp phải từ 60 giây trở lên.");
+        }
+    }
+
+    private static void ValidatePersistedSchedule(AutomationDefinition definition, DateTime nowUtc)
+    {
+        if (definition.ScheduleType == AutomationScheduleType.Once
+            && (definition.AtUtc is not { } atUtc || atUtc <= nowUtc))
+        {
+            throw new ArgumentException(
+                $"Không thể bật '{definition.Name}' vì thời điểm chạy một lần không còn ở tương lai. Hãy tạo lịch mới.");
+        }
+
+        if (definition.ScheduleType == AutomationScheduleType.Interval
+            && definition.IntervalSeconds is not >= 60)
+        {
+            throw new ArgumentException(
+                $"Không thể bật '{definition.Name}' vì khoảng lặp phải từ 60 giây trở lên.");
+        }
+    }
+
+    private DateTime ParseAtUtc()
+    {
+        if (!TryParseAtUtc(out var atUtc))
+            throw new ArgumentException("Nhập thời điểm chạy UTC hợp lệ.");
+        return atUtc;
+    }
+
+    private bool TryParseAtUtc(out DateTime atUtc) => DateTime.TryParse(
+        _atUtcInput,
+        CultureInfo.InvariantCulture,
+        DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal,
+        out atUtc);
+
+    private static string DefaultAtUtcInput() =>
+        DateTime.UtcNow.AddMinutes(5).ToString("yyyy-MM-dd'T'HH:mm", CultureInfo.InvariantCulture);
+
+    private static AutomationDefinition CopyDefinition(AutomationDefinition source) => new()
+    {
+        Id = source.Id,
+        Name = source.Name,
+        OwnerSessionId = source.OwnerSessionId,
+        SkillId = source.SkillId,
+        Task = source.Task,
+        ScheduleType = source.ScheduleType,
+        AtUtc = source.AtUtc,
+        IntervalSeconds = source.IntervalSeconds,
+        Enabled = source.Enabled,
+        NextRunUtc = source.NextRunUtc,
+        LastRunUtc = source.LastRunUtc,
+        CreatedUtc = source.CreatedUtc,
+        UpdatedUtc = source.UpdatedUtc,
+    };
+
+    private string AutomationName(AutomationRun run) =>
+        _definitions.FirstOrDefault(definition => definition.Id == run.AutomationId)?.Name
+        ?? $"Automation đã xóa ({run.AutomationId})";
+
+    private static string ScheduleText(AutomationDefinition definition) =>
+        definition.ScheduleType == AutomationScheduleType.Once
+            ? $"Một lần lúc {FormatUtc(definition.AtUtc)}"
+            : $"Mỗi {definition.IntervalSeconds?.ToString(CultureInfo.InvariantCulture) ?? "—"} giây";
+
+    private static string FormatUtc(DateTime? value) => value is { } time
+        ? time.ToUniversalTime().ToString("HH:mm:ss dd/MM/yyyy 'UTC'", CultureInfo.InvariantCulture)
+        : "—";
+
+    private static string TriggerText(AutomationRunTrigger trigger) => trigger switch
+    {
+        AutomationRunTrigger.Scheduled => "Theo lịch",
+        AutomationRunTrigger.Manual => "Thủ công",
+        AutomationRunTrigger.Missed => "Bị lỡ",
+        _ => trigger.ToString(),
+    };
+
+    private static string StatusText(AutomationRunStatus status) => status switch
+    {
+        AutomationRunStatus.Queued => "Đang chờ",
+        AutomationRunStatus.Running => "Đang chạy",
+        AutomationRunStatus.Done => "Hoàn tất",
+        AutomationRunStatus.Error => "Lỗi",
+        AutomationRunStatus.Skipped => "Đã bỏ qua",
+        _ => status.ToString(),
+    };
+
+    private static string RunStatusClass(AutomationRunStatus status) => status switch
+    {
+        AutomationRunStatus.Queued => "automation-run-status is-scheduled",
+        AutomationRunStatus.Running => "automation-run-status is-active",
+        AutomationRunStatus.Done => "automation-run-status is-active",
+        AutomationRunStatus.Error => "automation-run-status is-error",
+        _ => "automation-run-status",
+    };
+}
