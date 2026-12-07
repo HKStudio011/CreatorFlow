@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Text;
 using CreatorFlow.Core.Mcp;
 using CreatorFlow.Core.Workspace;
 using Microsoft.Extensions.AI;
@@ -154,6 +155,46 @@ public class McpConnectionContractTests
     }
 
     [Fact]
+    public void DirectStdioProcessStartInfo_NeverUsesShellOrEscapesArguments()
+    {
+        var definition = new McpServerDefinition
+        {
+            Id = "options",
+            Name = "Options",
+            Transport = McpTransportType.Stdio,
+            Command = @"C:\Tools\server.exe",
+            Arguments = ["server.dll", "argument with spaces", "&|<>^;"],
+            Environment = new Dictionary<string, string> { ["CREATORFLOW_CONTRACT"] = "configured-value" },
+        };
+        Environment.SetEnvironmentVariable("CREATORFLOW_PARENT_ONLY_SECRET", "must-not-leak");
+        try
+        {
+            var options = SdkMcpClientSessionFactory.CreateStdioOptions(definition);
+            var startInfo = DirectStdioClientTransport.CreateStartInfo(options);
+
+            Assert.Equal(@"C:\Tools\server.exe", startInfo.FileName);
+            Assert.False(startInfo.UseShellExecute);
+            Assert.True(startInfo.CreateNoWindow);
+            Assert.Equal(string.Empty, startInfo.Arguments);
+            Assert.Equal(definition.Arguments, startInfo.ArgumentList);
+            Assert.DoesNotContain("cmd.exe", startInfo.FileName, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain("/c", startInfo.ArgumentList);
+            Assert.True(startInfo.RedirectStandardInput);
+            Assert.True(startInfo.RedirectStandardOutput);
+            Assert.True(startInfo.RedirectStandardError);
+            AssertUtf8WithoutBom(startInfo.StandardInputEncoding);
+            AssertUtf8WithoutBom(startInfo.StandardOutputEncoding);
+            AssertUtf8WithoutBom(startInfo.StandardErrorEncoding);
+            Assert.Equal("configured-value", startInfo.Environment["CREATORFLOW_CONTRACT"]);
+            Assert.DoesNotContain("CREATORFLOW_PARENT_ONLY_SECRET", startInfo.Environment.Keys);
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("CREATORFLOW_PARENT_ONLY_SECRET", null);
+        }
+    }
+
+    [Fact]
     public void StdioOptions_DirectArgumentsCuratedEnvironmentAndOverlay_AreBounded()
     {
         var definition = new McpServerDefinition
@@ -249,6 +290,13 @@ public class McpConnectionContractTests
             new SdkMcpClientSessionFactory().ConnectAsync(definition, ct));
 
         Assert.Equal("POST /sse HTTP/1.1", await endpoint.RequestLineAsync(ct));
+    }
+
+    private static void AssertUtf8WithoutBom(Encoding? encoding)
+    {
+        Assert.NotNull(encoding);
+        Assert.Equal(Encoding.UTF8.CodePage, encoding.CodePage);
+        Assert.Empty(encoding.GetPreamble());
     }
 
     private static string ReadSingleText(CallToolResult result) =>

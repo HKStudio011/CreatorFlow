@@ -11,7 +11,7 @@ public sealed class SdkMcpClientSessionFactory : IMcpClientSessionFactory
         ArgumentNullException.ThrowIfNull(server);
         IClientTransport transport = server.Transport switch
         {
-            McpTransportType.Stdio => new StdioClientTransport(CreateStdioOptions(server)),
+            McpTransportType.Stdio => new DirectStdioClientTransport(CreateStdioOptions(server)),
             McpTransportType.StreamableHttp => new HttpClientTransport(CreateHttpOptions(server)),
             _ => throw new ArgumentException("MCP transport is not supported.", nameof(server)),
         };
