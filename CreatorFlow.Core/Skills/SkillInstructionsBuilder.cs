@@ -1,4 +1,5 @@
 using CreatorFlow.Core.Agents;
+using CreatorFlow.Core.Mcp;
 
 namespace CreatorFlow.Core.Skills;
 
@@ -21,7 +22,8 @@ public static class SkillInstructionsBuilder
 
     internal static string KnownToolList { get; } = string.Join(", ", ToolOrder);
 
-    internal static bool IsKnownTool(string? tool) => tool is not null && KnownTools.Contains(tool);
+    internal static bool IsKnownTool(string? tool) =>
+        tool is not null && (KnownTools.Contains(tool) || McpToolNaming.IsValidExposedId(tool));
 
     /// <summary>
     /// Appends non-empty skill instructions to <see cref="AgentInstructions.Parent"/> in skill id order.
@@ -43,7 +45,7 @@ public static class SkillInstructionsBuilder
     }
 
     /// <summary>
-    /// Returns the distinct known tools requested by the skills in the registered tool order.
+    /// Returns built-ins in legacy order followed by distinct valid MCP ids in Ordinal order.
     /// Null skills, null tool lists, and unknown tool names are ignored.
     /// </summary>
     public static IReadOnlyList<string> BuildTools(IEnumerable<SkillDefinition>? skills)
@@ -60,6 +62,8 @@ public static class SkillInstructionsBuilder
             }
         }
 
-        return ToolOrder.Where(requested.Contains).ToArray();
+        return ToolOrder.Where(requested.Contains)
+            .Concat(requested.Where(McpToolNaming.IsValidExposedId).Order(StringComparer.Ordinal))
+            .ToArray();
     }
 }

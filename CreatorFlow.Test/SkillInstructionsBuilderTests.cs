@@ -86,6 +86,44 @@ public class SkillInstructionsBuilderTests
     }
 
     [Fact]
+    public void BuildTools_AppendsDistinctValidMcpIdsInOrdinalOrder()
+    {
+        var skills = new[]
+        {
+            new SkillDefinition
+            {
+                Tools = [
+                    "mcp__zeta__echo",
+                    "delegate_task",
+                    "mcp__alpha__zulu",
+                    "mcp__alpha__echo",
+                ],
+            },
+            new SkillDefinition
+            {
+                Tools = [
+                    "recall",
+                    "mcp__alpha__echo",
+                    "mcp__alpha__Alpha",
+                    "mcp__malformed",
+                    "run_code",
+                ],
+            },
+        };
+
+        var tools = SkillInstructionsBuilder.BuildTools(skills);
+
+        Assert.Equal([
+            "recall",
+            "delegate_task",
+            "mcp__alpha__Alpha",
+            "mcp__alpha__echo",
+            "mcp__alpha__zulu",
+            "mcp__zeta__echo",
+        ], tools);
+    }
+
+    [Fact]
     public void BuildTools_NullInputNullToolsAndUnknownTools_AreSafe()
     {
         Assert.Empty(SkillInstructionsBuilder.BuildTools(null));

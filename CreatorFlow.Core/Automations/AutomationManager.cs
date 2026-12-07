@@ -1,5 +1,6 @@
 using CreatorFlow.Core.Agents;
 using CreatorFlow.Core.Canvas;
+using CreatorFlow.Core.Mcp;
 using CreatorFlow.Core.Skills;
 using CreatorFlow.Core.Workspace;
 using Microsoft.Extensions.AI;
@@ -18,6 +19,7 @@ public sealed class AutomationManager : IAsyncDisposable
 
     private readonly ProjectStore _projects;
     private readonly IChatClient _chatClient;
+    private readonly McpToolGateway? _mcpTools;
     private readonly Func<DateTime> _utcNow;
     private readonly SemaphoreSlim _agentRunLock = new(1, 1);
     private readonly SemaphoreSlim _tickLock = new(1, 1);
@@ -31,13 +33,17 @@ public sealed class AutomationManager : IAsyncDisposable
     private bool _disposed;
     private int _healthLogCount;
 
-    /// <summary>Binds the manager to a workspace and its shared chat client.</summary>
-    public AutomationManager(ProjectStore projects, IChatClient chatClient)
-        : this(projects, chatClient, static () => DateTime.UtcNow)
+    /// <summary>Binds the manager to a workspace, its shared chat client, and optional MCP tools.</summary>
+    public AutomationManager(ProjectStore projects, IChatClient chatClient, McpToolGateway? mcpTools = null)
+        : this(projects, chatClient, static () => DateTime.UtcNow, mcpTools)
     {
     }
 
-    internal AutomationManager(ProjectStore projects, IChatClient chatClient, Func<DateTime> utcNow)
+    internal AutomationManager(
+        ProjectStore projects,
+        IChatClient chatClient,
+        Func<DateTime> utcNow,
+        McpToolGateway? mcpTools = null)
     {
         ArgumentNullException.ThrowIfNull(projects);
         ArgumentNullException.ThrowIfNull(chatClient);
@@ -45,6 +51,7 @@ public sealed class AutomationManager : IAsyncDisposable
         _projects = projects;
         _chatClient = chatClient;
         _utcNow = utcNow;
+        _mcpTools = mcpTools;
     }
 
     /// <summary>Raised after a background run saves its project canvas.</summary>
@@ -461,7 +468,10 @@ public sealed class AutomationManager : IAsyncDisposable
             active.Run.ExcludedTools = requestedTools
                 .Where(tool => tool == DelegateToolName)
                 .ToList();
-            var allowedTools = requestedTools.Where(tool => tool != DelegateToolName).ToArray();
+            var requestedMcpTools = requestedTools.Where(McpToolNaming.IsValidExposedId).ToArray();
+            var allowedTools = requestedTools
+                .Where(tool => tool != DelegateToolName && !McpToolNaming.IsValidExposedId(tool))
+                .ToArray();
             var effectiveTask = string.IsNullOrWhiteSpace(definition.Task)
                 ? skill.DefaultTask?.Trim() ?? ""
                 : definition.Task.Trim();
@@ -482,12 +492,41 @@ public sealed class AutomationManager : IAsyncDisposable
             active.Run.SessionId = child.Id;
             await runStore.SaveAsync(active.Run).ConfigureAwait(false);
 
-            var tools = AgentTooling.CreateTools(
+            if (requestedMcpTools.Length > 0 && _mcpTools is null)
+            {
+                active.Run.ExcludedTools = active.Run.ExcludedTools
+                    .Concat(requestedMcpTools)
+                    .Distinct(StringComparer.Ordinal)
+                    .ToList();
+                throw new InvalidDataException(string.Join(" ", requestedMcpTools.Select(id =>
+                    $"Required MCP tool '{id}' is unavailable because no MCP gateway is configured.")));
+            }
+
+            IReadOnlyList<AITool> mcpTools = [];
+            if (_mcpTools is not null)
+            {
+                var snapshot = await _mcpTools.CreateAutomationSnapshotAsync(
+                    active.Files,
+                    child.Id,
+                    active.Run.Id,
+                    requestedMcpTools,
+                    _shutdown.Token).ConfigureAwait(false);
+                active.Run.ExcludedTools = active.Run.ExcludedTools
+                    .Concat(snapshot.ExcludedTools)
+                    .Distinct(StringComparer.Ordinal)
+                    .ToList();
+                if (snapshot.Failures.Count > 0)
+                    throw new InvalidDataException(string.Join(" ", snapshot.Failures));
+                mcpTools = snapshot.Tools;
+            }
+
+            var builtInTools = AgentTooling.CreateTools(
                 new CanvasTools(canvasStore, canvas),
                 new WorkspaceTools(active.Files),
                 new MemoryTools(active.Files),
                 delegateTools: null,
                 allowedTools);
+            var tools = AgentTooling.MergeTools(builtInTools, mcpTools);
             var instructions = SkillInstructionsBuilder.BuildInstructions([skill]);
             var runtime = new AgentRuntime(_chatClient, sessions);
             var output = new BoundedAutomationOutput();

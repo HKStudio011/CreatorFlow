@@ -4,8 +4,10 @@ using System.Runtime.CompilerServices;
 using CreatorFlow.Core.Agents;
 using CreatorFlow.Core.Automations;
 using CreatorFlow.Core.Canvas;
+using CreatorFlow.Core.Mcp;
 using CreatorFlow.Core.Workspace;
 using Microsoft.Extensions.AI;
+using ModelContextProtocol.Client;
 
 namespace CreatorFlow.Test;
 
@@ -473,6 +475,141 @@ public class AutomationManagerTests
     }
 
     [Fact]
+    public async Task RunNow_SkillMcpIntersection_AddsOnlyRequestedGloballyEnabledTool()
+    {
+        var (projects, root) = CreateWorkspace();
+        await using var harness = new AutomationMcpHarness();
+        harness.AddServer("alpha", "echo", "other");
+        harness.AddServer("beta", "echo");
+        var client = new FakeChatClient("done", inspectCall: (_, options, _) =>
+        {
+            Assert.Equal(
+                ["get_canvas_summary", "mcp__alpha__echo"],
+                options!.Tools!.Select(tool => tool.Name));
+            return Task.CompletedTask;
+        });
+        var manager = new AutomationManager(projects, client, () => Now, harness.Gateway);
+        try
+        {
+            var (files, definition) = await SeedAsync(projects, tools: [
+                "get_canvas_summary",
+                "delegate_task",
+                "mcp__alpha__echo",
+                "mcp__alpha__echo",
+            ]);
+
+            await manager.RunNowAsync(definition);
+
+            var run = Assert.Single(await new AutomationRunStore(files).ListAsync());
+            AssertTerminal(run, AutomationRunStatus.Done);
+            Assert.Equal(["delegate_task"], run.ExcludedTools);
+            Assert.Equal(1, client.CallCount);
+        }
+        finally
+        {
+            await manager.DisposeAsync();
+            Cleanup(root);
+        }
+    }
+
+    [Fact]
+    public async Task RunNow_NoMcpSkill_DoesNotReceiveGloballyEnabledTools()
+    {
+        var (projects, root) = CreateWorkspace();
+        await using var harness = new AutomationMcpHarness();
+        harness.AddServer("alpha", "echo");
+        var client = new FakeChatClient("done", inspectCall: (_, options, _) =>
+        {
+            Assert.Equal("get_canvas_summary", Assert.Single(options!.Tools!).Name);
+            return Task.CompletedTask;
+        });
+        var manager = new AutomationManager(projects, client, () => Now, harness.Gateway);
+        try
+        {
+            var (files, definition) = await SeedAsync(projects);
+
+            await manager.RunNowAsync(definition);
+
+            var run = Assert.Single(await new AutomationRunStore(files).ListAsync());
+            AssertTerminal(run, AutomationRunStatus.Done);
+            Assert.Empty(run.ExcludedTools);
+            Assert.Equal(1, client.CallCount);
+            Assert.Equal(0, harness.ConnectCount("alpha"));
+        }
+        finally
+        {
+            await manager.DisposeAsync();
+            Cleanup(root);
+        }
+    }
+
+    [Theory]
+    [InlineData("server-off")]
+    [InlineData("tool-off")]
+    [InlineData("stale")]
+    [InlineData("missing-gateway")]
+    public async Task RunNow_RequiredMcpFailure_ErrorsBeforeModelAndReleasesLockWithNextSchedule(
+        string failureMode)
+    {
+        const string requiredId = "mcp__alpha__echo";
+        var (projects, root) = CreateWorkspace();
+        await using var harness = new AutomationMcpHarness();
+        if (failureMode != "missing-gateway")
+        {
+            harness.AddServer("alpha", "echo");
+            switch (failureMode)
+            {
+                case "server-off":
+                    harness.Store.SetEnabled("alpha", false);
+                    break;
+                case "tool-off":
+                    harness.Store.SetToolEnabled("alpha", requiredId, false);
+                    break;
+                case "stale":
+                    harness.SetTools("alpha");
+                    break;
+            }
+        }
+
+        var client = new FakeChatClient("must not be called");
+        var gateway = failureMode == "missing-gateway" ? null : harness.Gateway;
+        var manager = new AutomationManager(projects, client, () => Now, gateway);
+        try
+        {
+            var (files, definition) = await SeedAsync(
+                projects,
+                scheduleType: AutomationScheduleType.Interval,
+                intervalSeconds: 60,
+                nextRunUtc: Now.AddMinutes(10),
+                tools: ["get_canvas_summary", "delegate_task", requiredId]);
+
+            await manager.RunNowAsync(definition);
+
+            var run = Assert.Single(await new AutomationRunStore(files).ListAsync());
+            AssertTerminal(run, AutomationRunStatus.Error);
+            Assert.NotNull(run.Error);
+            Assert.Contains(requiredId, run.Error);
+            Assert.Equal(["delegate_task", requiredId], run.ExcludedTools);
+            Assert.Equal(Now, run.CompletedUtc);
+            Assert.Equal(0, client.CallCount);
+
+            var persisted = await new AutomationStore(files).LoadAsync(definition.Id);
+            Assert.True(persisted.Enabled);
+            Assert.Equal(Now, persisted.LastRunUtc);
+            Assert.Equal(Now.AddSeconds(60), persisted.NextRunUtc);
+
+            using var lockTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(1));
+            using var lease = await manager.AcquireAgentRunLockAsync(lockTimeout.Token);
+            Assert.Single(await new AutomationRunStore(files).ListAsync());
+        }
+        finally
+        {
+            await manager.DisposeAsync();
+            Cleanup(root);
+        }
+    }
+
+    [Fact]
     public async Task RunNow_ProjectScoped_UsesSelectedProjectWhenIdsMatch()
     {
         var (projects, root) = CreateWorkspace();
@@ -619,6 +756,75 @@ public class AutomationManagerTests
     private static void Cleanup(string root)
     {
         if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
+    }
+
+    private sealed class AutomationMcpHarness : IAsyncDisposable
+    {
+        private readonly Dictionary<string, FakeMcpClient> _clients = new(StringComparer.Ordinal);
+        private readonly Dictionary<string, string[]> _toolNames = new(StringComparer.Ordinal);
+
+        public AutomationMcpHarness()
+        {
+            Store = new McpConfigurationStore(new AppSettings());
+            Factory = new AutomationSessionFactory(this);
+            Connections = new McpConnectionManager(Store, Factory);
+            Gateway = new McpToolGateway(Store, Connections);
+        }
+
+        public McpConfigurationStore Store { get; }
+        public McpToolGateway Gateway { get; }
+        private AutomationSessionFactory Factory { get; }
+        private McpConnectionManager Connections { get; }
+
+        public void AddServer(string id, params string[] enabledOriginalNames)
+        {
+            Store.Save(new McpServerDefinition
+            {
+                Id = id,
+                Name = id,
+                Enabled = true,
+                Transport = McpTransportType.Stdio,
+                Command = "unused",
+                EnabledTools = enabledOriginalNames
+                    .Select(name => McpToolNaming.Create(id, name))
+                    .ToList(),
+            });
+            _clients[id] = new FakeMcpClient();
+            SetTools(id, enabledOriginalNames);
+        }
+
+        public void SetTools(string id, params string[] originalNames) => _toolNames[id] = originalNames;
+
+        public int ConnectCount(string id) => Factory.ConnectCount(id);
+
+        public IReadOnlyList<McpClientTool> ListTools(string id) =>
+            _toolNames[id].Select(name => McpPolicyToolTests.CreateTool(_clients[id], name)).ToArray();
+
+        public ValueTask DisposeAsync() => Connections.DisposeAsync();
+    }
+
+    private sealed class AutomationSessionFactory(AutomationMcpHarness harness) : IMcpClientSessionFactory
+    {
+        private readonly Dictionary<string, int> _connectCounts = new(StringComparer.Ordinal);
+
+        public int ConnectCount(string serverId) => _connectCounts.GetValueOrDefault(serverId);
+
+        public Task<IMcpClientSession> ConnectAsync(
+            McpServerDefinition server,
+            CancellationToken cancellationToken)
+        {
+            _connectCounts[server.Id] = ConnectCount(server.Id) + 1;
+            return Task.FromResult<IMcpClientSession>(
+                new AutomationSession(() => harness.ListTools(server.Id)));
+        }
+    }
+
+    private sealed class AutomationSession(Func<IReadOnlyList<McpClientTool>> tools) : IMcpClientSession
+    {
+        public Task<IReadOnlyList<McpClientTool>> ListToolsAsync(CancellationToken cancellationToken) =>
+            Task.FromResult(tools());
+
+        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
     }
 
     private sealed class FakeChatClient : IChatClient

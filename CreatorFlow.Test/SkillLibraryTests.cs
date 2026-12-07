@@ -129,6 +129,48 @@ public class SkillLibraryTests
     }
 
     [Fact]
+    public async Task LoadAsync_ValidMcpTool_AcceptsNamespacedId()
+    {
+        var (files, root) = Create();
+        try
+        {
+            await WriteSkillAsync(
+                files,
+                "mcp",
+                id: "mcp",
+                tools: ["recall", "mcp__server-1__Tool_2"]);
+
+            var skill = await new SkillLibrary(files).LoadAsync(
+                "mcp", TestContext.Current.CancellationToken);
+
+            Assert.Equal(["recall", "mcp__server-1__Tool_2"], skill.Tools);
+        }
+        finally { Cleanup(root); }
+    }
+
+    [Theory]
+    [InlineData("mcp__")]
+    [InlineData("mcp__alpha__")]
+    [InlineData("mcp__Alpha__echo")]
+    [InlineData("mcp__alpha__echo.name")]
+    public async Task LoadAsync_MalformedMcpTool_ThrowsWithFileAndReason(string tool)
+    {
+        var (files, root) = Create();
+        try
+        {
+            await WriteSkillAsync(files, "bad", id: "bad", tools: [tool]);
+
+            var error = await Assert.ThrowsAsync<InvalidDataException>(() => new SkillLibrary(files).LoadAsync(
+                "bad", TestContext.Current.CancellationToken));
+
+            Assert.Contains("skills/bad/skill.json", error.Message);
+            Assert.Contains(tool, error.Message);
+            Assert.Contains("tool", error.Message, StringComparison.OrdinalIgnoreCase);
+        }
+        finally { Cleanup(root); }
+    }
+
+    [Fact]
     public async Task LoadAsync_UnknownTool_ThrowsWithFileAndReason()
     {
         var (files, root) = Create();
