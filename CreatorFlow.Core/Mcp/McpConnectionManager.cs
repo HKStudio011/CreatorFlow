@@ -11,6 +11,7 @@ public sealed class McpConnectionManager : IAsyncDisposable
     private readonly IMcpClientSessionFactory _factory;
     private readonly ConcurrentDictionary<string, ConnectionState> _states = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, SemaphoreSlim> _gates = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<Task, byte> _lateConnectCleanups = new();
     private readonly object _disposeSync = new();
     private Task? _disposeTask;
     private int _disposed;
@@ -254,7 +255,7 @@ public sealed class McpConnectionManager : IAsyncDisposable
         }
         catch
         {
-            _ = DisposeLateSessionAsync(pending);
+            TrackLateConnectCleanup(pending);
             throw;
         }
     }
@@ -264,6 +265,7 @@ public sealed class McpConnectionManager : IAsyncDisposable
         var serverIds = _gates.Keys.Order(StringComparer.Ordinal).ToArray();
         await Task.WhenAll(serverIds.Select(serverId => DisconnectCoreAsync(serverId, CancellationToken.None)))
             .ConfigureAwait(false);
+        await WaitForLateConnectCleanupsAsync().ConfigureAwait(false);
     }
 
     private async Task ReloadServerAsync(string serverId, CancellationToken cancellationToken)
@@ -309,16 +311,52 @@ public sealed class McpConnectionManager : IAsyncDisposable
         }
     }
 
+    private void TrackLateConnectCleanup(Task<IMcpClientSession> pending)
+    {
+        var cleanup = DisposeLateSessionAsync(pending);
+        _lateConnectCleanups[cleanup] = 0;
+        _ = cleanup.ContinueWith(
+            static (task, state) =>
+            {
+                var cleanups = (ConcurrentDictionary<Task, byte>)state!;
+                cleanups.TryRemove(task, out _);
+                _ = task.Exception;
+            },
+            _lateConnectCleanups,
+            CancellationToken.None,
+            TaskContinuationOptions.ExecuteSynchronously,
+            TaskScheduler.Default);
+    }
+
+    private async Task WaitForLateConnectCleanupsAsync()
+    {
+        while (true)
+        {
+            var cleanups = _lateConnectCleanups.Keys.ToArray();
+            if (cleanups.Length == 0) return;
+            using var deadline = new CancellationTokenSource(
+                TimeSpan.FromSeconds(SdkMcpClientSessionFactory.ShutdownTimeoutSeconds));
+            try
+            {
+                await Task.WhenAll(cleanups).WaitAsync(deadline.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (deadline.IsCancellationRequested)
+            {
+                return;
+            }
+        }
+    }
+
     private static async Task DisposeLateSessionAsync(Task<IMcpClientSession> pending)
     {
         try
         {
             var session = await pending.ConfigureAwait(false);
-            await session.DisposeAsync().ConfigureAwait(false);
+            await DisposeSessionQuietlyAsync(session).ConfigureAwait(false);
         }
         catch
         {
-            // The initiating operation observes the connection error; late cleanup is best effort.
+            // The initiating operation observes the connection error; late cleanup observes it here too.
         }
     }
 
@@ -326,7 +364,11 @@ public sealed class McpConnectionManager : IAsyncDisposable
     {
         var session = state.Session;
         state.Session = null;
-        if (session is null) return;
+        if (session is not null) await DisposeSessionQuietlyAsync(session).ConfigureAwait(false);
+    }
+
+    private static async Task DisposeSessionQuietlyAsync(IMcpClientSession session)
+    {
         try
         {
             using var deadline = new CancellationTokenSource(

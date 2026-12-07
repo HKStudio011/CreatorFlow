@@ -6,6 +6,17 @@ namespace CreatorFlow.Core.Mcp;
 public sealed class SdkMcpClientSessionFactory : IMcpClientSessionFactory
 {
     internal const int ShutdownTimeoutSeconds = 10;
+    private readonly Func<IClientTransport, CancellationToken, Task<McpClient>> _createClient;
+
+    /// <summary>Creates a factory using the official SDK client initialization.</summary>
+    public SdkMcpClientSessionFactory()
+        : this(DefaultCreateClientAsync) { }
+
+    internal SdkMcpClientSessionFactory(Func<IClientTransport, CancellationToken, Task<McpClient>> createClient)
+    {
+        ArgumentNullException.ThrowIfNull(createClient);
+        _createClient = createClient;
+    }
 
     /// <inheritdoc />
     public async Task<IMcpClientSession> ConnectAsync(McpServerDefinition server, CancellationToken cancellationToken)
@@ -20,19 +31,71 @@ public sealed class SdkMcpClientSessionFactory : IMcpClientSessionFactory
 
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         timeout.CancelAfter(TimeSpan.FromSeconds(server.ConnectTimeoutSeconds));
+        Task<McpClient>? pending = null;
         try
         {
-            var client = await McpClient.CreateAsync(transport, cancellationToken: timeout.Token).ConfigureAwait(false);
+            pending = _createClient(transport, timeout.Token);
+            var client = await pending.WaitAsync(timeout.Token).ConfigureAwait(false);
             return new SdkMcpClientSession(client, transport as IAsyncDisposable);
         }
         catch (Exception error)
         {
-            if (transport is IAsyncDisposable disposable) await disposable.DisposeAsync().ConfigureAwait(false);
+            var lateClientCleanup = pending is null ? Task.CompletedTask : DisposeLateClientAsync(pending);
+            using var shutdown = new CancellationTokenSource(TimeSpan.FromSeconds(ShutdownTimeoutSeconds));
+            await DisposeTransportAsync(transport, shutdown.Token).ConfigureAwait(false);
+            try
+            {
+                await lateClientCleanup.WaitAsync(shutdown.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (shutdown.IsCancellationRequested)
+            {
+                // The pending client remains observed and receives the same bounded disposal on materialization.
+            }
+
             if (error is OperationCanceledException && !cancellationToken.IsCancellationRequested && timeout.IsCancellationRequested)
                 throw new TimeoutException($"MCP server '{server.Id}' did not connect within {server.ConnectTimeoutSeconds} seconds.", error);
             throw;
         }
     }
+
+    private static async Task DisposeTransportAsync(IClientTransport transport, CancellationToken cancellationToken)
+    {
+        try
+        {
+            if (transport is DirectStdioClientTransport directStdio)
+            {
+                // Initialization failure is an abort: kill the owned tree now instead of waiting for protocol shutdown.
+                await directStdio.DisposeAsync(new CancellationToken(canceled: true)).ConfigureAwait(false);
+            }
+            else if (transport is IAsyncDisposable disposable)
+            {
+                await disposable.DisposeAsync().AsTask().WaitAsync(cancellationToken).ConfigureAwait(false);
+            }
+        }
+        catch
+        {
+            // The connection error remains primary; transport cleanup is bounded and best effort.
+        }
+    }
+
+    private static async Task DisposeLateClientAsync(Task<McpClient> pending)
+    {
+        try
+        {
+            var client = await pending.ConfigureAwait(false);
+            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(ShutdownTimeoutSeconds));
+            await client.DisposeAsync().AsTask().WaitAsync(deadline.Token).ConfigureAwait(false);
+        }
+        catch
+        {
+            // Pending initialization and late disposal failures are observed without reviving transport ownership.
+        }
+    }
+
+    private static Task<McpClient> DefaultCreateClientAsync(
+        IClientTransport transport,
+        CancellationToken cancellationToken) =>
+        McpClient.CreateAsync(transport, cancellationToken: cancellationToken);
 
     internal static StdioClientTransportOptions CreateStdioOptions(McpServerDefinition server)
     {

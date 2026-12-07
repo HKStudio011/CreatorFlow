@@ -240,6 +240,96 @@ public class McpLifecycleTests
     }
 
     [Fact]
+    public async Task DisposeAsync_DelayedFactorySession_TracksAndDisposesLateSessionExactlyOnce()
+    {
+        var factory = new DelayedSessionFactory();
+        await using var harness = new LifecycleHarness(factory);
+        harness.AddServer("alpha", "stdio", 1, "echo");
+        var ct = TestContext.Current.CancellationToken;
+        var discovery = harness.Manager.DiscoverAsync("alpha", ct);
+        await factory.ConnectStarted.Task.WaitAsync(TimeSpan.FromSeconds(2), ct);
+        var timedOut = await discovery.WaitAsync(TimeSpan.FromSeconds(3), ct);
+        Assert.NotNull(timedOut.Error);
+        var lateSession = new DisposableSession();
+
+        var stopwatch = Stopwatch.StartNew();
+        var disposal = harness.Manager.DisposeAsync().AsTask();
+        await Task.Delay(TimeSpan.FromMilliseconds(100), ct);
+        try
+        {
+            Assert.False(disposal.IsCompleted, "Manager disposal returned without tracking the delayed factory connection.");
+            factory.Complete(lateSession);
+            await disposal.WaitAsync(TimeSpan.FromSeconds(12), ct);
+            Assert.Equal(1, lateSession.DisposeCount);
+            Assert.True(
+                stopwatch.Elapsed <= TimeSpan.FromSeconds(12),
+                $"Late-session disposal took {stopwatch.Elapsed.TotalSeconds:F2}s instead of using the shared deadline.");
+        }
+        finally
+        {
+            factory.Complete(lateSession);
+            await lateSession.Disposed.Task.WaitAsync(TimeSpan.FromSeconds(2), ct);
+            if (!disposal.IsCompleted) await disposal;
+        }
+    }
+
+    [Theory]
+    [InlineData("factory")]
+    [InlineData("manager")]
+    public async Task NonCooperativeStdioInitialization_TimeoutKillsRootAndChildBeforeReturn(string owner)
+    {
+        var fixture = new McpTransportFixture();
+        LifecycleHarness? harness = null;
+        var pidFile = Path.Combine(Path.GetTempPath(), "cf-mcp-init-" + Guid.NewGuid().ToString("N") + ".json");
+        string[] processIds = [];
+        try
+        {
+            var ct = TestContext.Current.CancellationToken;
+            var definition = await fixture.StartAsync(
+                "stdio",
+                enabled: true,
+                ct,
+                nonCooperativeStdioInitialization: true);
+            definition.ConnectTimeoutSeconds = 1;
+            definition.Environment!["CREATORFLOW_TEST_PID_FILE"] = pidFile;
+            var factory = new SdkMcpClientSessionFactory(NonCooperativeClientAsync);
+
+            Task RunAsync() => owner == "factory"
+                ? Assert.ThrowsAsync<TimeoutException>(async () => await factory.ConnectAsync(definition, ct))
+                : RunManagerAsync();
+
+            async Task RunManagerAsync()
+            {
+                harness = new LifecycleHarness(factory);
+                harness.AddServer(definition, "echo");
+                var result = await harness.Manager.DiscoverAsync("contract", ct);
+                Assert.NotNull(result.Error);
+                await harness.Manager.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(12), ct);
+            }
+
+            var operation = RunAsync();
+            processIds = await ReadProcessIdsAsync(pidFile, ct);
+            Assert.Equal(2, processIds.Length);
+            Assert.NotEqual(processIds[0], processIds[1]);
+            await operation.WaitAsync(TimeSpan.FromSeconds(15), ct);
+            AssertProcessNotRunning(processIds[0]);
+            AssertProcessNotRunning(processIds[1]);
+        }
+        finally
+        {
+            if (processIds.Length == 2)
+            {
+                await CleanupProcessTreeAsync(processIds[0]);
+                await CleanupProcessTreeAsync(processIds[1]);
+            }
+
+            if (harness is not null) await harness.DisposeAsync();
+            await fixture.DisposeAsync();
+            if (File.Exists(pidFile)) File.Delete(pidFile);
+        }
+    }
+
+    [Fact]
     public async Task DiscoveryFailure_EvictsOnlyFailedSessionAndRecovers()
     {
         await using var harness = new LifecycleHarness();
@@ -486,6 +576,38 @@ public class McpLifecycleTests
         }
     }
 
+    private static async Task<McpClient> NonCooperativeClientAsync(
+        IClientTransport transport,
+        CancellationToken cancellationToken)
+    {
+        _ = await transport.ConnectAsync(cancellationToken);
+        await Task.Delay(Timeout.InfiniteTimeSpan);
+        throw new InvalidOperationException("The non-cooperative test client completed unexpectedly.");
+    }
+
+    private static async Task<string[]> ReadProcessIdsAsync(string path, CancellationToken cancellationToken)
+    {
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        timeout.CancelAfter(TimeSpan.FromSeconds(5));
+        while (true)
+        {
+            try
+            {
+                if (File.Exists(path))
+                {
+                    var lines = await File.ReadAllLinesAsync(path, timeout.Token);
+                    if (lines.Length == 2 && lines.All(line => int.TryParse(line, out _))) return lines;
+                }
+            }
+            catch (IOException)
+            {
+                // The fixture may still be publishing the two process ids.
+            }
+
+            await Task.Delay(50, timeout.Token);
+        }
+    }
+
     private static ValueTask<object?> InvokeAsync(
         McpToolSnapshot snapshot,
         string serverId,
@@ -506,6 +628,20 @@ public class McpLifecycleTests
 
         var contents = Assert.IsType<AIContent[]>(result);
         return Assert.IsType<TextContent>(Assert.Single(contents)).Text;
+    }
+
+    private static void AssertProcessNotRunning(string processId)
+    {
+        var pid = int.Parse(processId, System.Globalization.CultureInfo.InvariantCulture);
+        try
+        {
+            using var process = Process.GetProcessById(pid);
+            Assert.True(process.HasExited, $"Owned fixture process {pid} was still running when connection cleanup returned.");
+        }
+        catch (ArgumentException)
+        {
+            // The operating system has already released the process id.
+        }
     }
 
     private static async Task AssertProcessExitedAsync(string processId, CancellationToken cancellationToken)
@@ -603,6 +739,41 @@ public class McpLifecycleTests
         {
             await Manager.DisposeAsync();
             if (Directory.Exists(_root)) Directory.Delete(_root, recursive: true);
+        }
+    }
+
+    private sealed class DelayedSessionFactory : IMcpClientSessionFactory
+    {
+        private readonly TaskCompletionSource<IMcpClientSession> _completion = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public TaskCompletionSource ConnectStarted { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public Task<IMcpClientSession> ConnectAsync(
+            McpServerDefinition server,
+            CancellationToken cancellationToken)
+        {
+            ConnectStarted.TrySetResult();
+            return _completion.Task;
+        }
+
+        public void Complete(IMcpClientSession session) => _completion.TrySetResult(session);
+    }
+
+    private sealed class DisposableSession : IMcpClientSession
+    {
+        private int _disposeCount;
+
+        public TaskCompletionSource Disposed { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public int DisposeCount => _disposeCount;
+
+        public Task<IReadOnlyList<McpClientTool>> ListToolsAsync(CancellationToken cancellationToken) =>
+            Task.FromResult<IReadOnlyList<McpClientTool>>([]);
+
+        public ValueTask DisposeAsync()
+        {
+            Interlocked.Increment(ref _disposeCount);
+            Disposed.TrySetResult();
+            return ValueTask.CompletedTask;
         }
     }
 

@@ -11,9 +11,11 @@ if (args.Length == 1 && args[0] == "--child")
     return;
 }
 
-if (args.Length == 2 && args[0] == "--transport" && args[1] is "stdio" or "stdio-unresponsive")
+if (args.Length == 2 && args[0] == "--transport" &&
+    args[1] is "stdio" or "stdio-unresponsive" or "stdio-initialize-unresponsive")
 {
-    var unresponsive = args[1] == "stdio-unresponsive";
+    var unresponsive = args[1] is "stdio-unresponsive" or "stdio-initialize-unresponsive";
+    var nonCooperativeInitialization = args[1] == "stdio-initialize-unresponsive";
     System.Diagnostics.Process? child = null;
     try
     {
@@ -30,6 +32,15 @@ if (args.Length == 2 && args[0] == "--transport" && args[1] is "stdio" or "stdio
             child = System.Diagnostics.Process.Start(childStartInfo)
                 ?? throw new InvalidOperationException("Could not start the unresponsive child fixture.");
             Environment.SetEnvironmentVariable("CREATORFLOW_TEST_CHILD_PID", child.Id.ToString());
+        }
+
+        if (nonCooperativeInitialization)
+        {
+            var pidFile = Environment.GetEnvironmentVariable("CREATORFLOW_TEST_PID_FILE");
+            if (!string.IsNullOrEmpty(pidFile))
+                File.WriteAllLines(pidFile, [Environment.ProcessId.ToString(), child!.Id.ToString()]);
+            await Task.Delay(Timeout.InfiniteTimeSpan);
+            return;
         }
 
         var builder = Host.CreateApplicationBuilder(args);
