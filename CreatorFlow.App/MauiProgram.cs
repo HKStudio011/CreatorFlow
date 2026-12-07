@@ -2,6 +2,7 @@
 using CreatorFlow.Core.Workspace;
 using CreatorFlow.Core.Agents;
 using CreatorFlow.Core.Automations;
+using CreatorFlow.Core.Mcp;
 using Microsoft.Extensions.Logging;
 
 namespace CreatorFlow.App
@@ -34,6 +35,9 @@ namespace CreatorFlow.App
 
             builder.Services.AddSingleton(new ProjectStore(workspaceRoot));
             builder.Services.AddSingleton(AppSettings.LoadOrDefault(settingsPath));
+            builder.Services.AddSingleton<McpConfigurationStore>();
+            builder.Services.AddSingleton<McpConnectionManager>();
+            builder.Services.AddSingleton<McpToolGateway>();
 
             // AI agent (M2): OpenAI-compatible local LLM client (Unsloth/LM Studio/Ollama).
             builder.Services.AddSingleton(sp => LlmClientFactory.Create(sp.GetRequiredService<AppSettings>()));

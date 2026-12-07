@@ -92,6 +92,51 @@ public class AgentToolingTests
     }
 
     [Fact]
+    public void MergeTools_WithoutMcpTools_PreservesBuiltInOrderAndInstances()
+    {
+        var builtInTools = new[]
+        {
+            CreateTool("recall"),
+            CreateTool("create_text_node"),
+        };
+
+        var merged = AgentTooling.MergeTools(builtInTools, []);
+
+        Assert.Equal(builtInTools, merged);
+    }
+
+    [Fact]
+    public void MergeTools_AppendsMcpToolsInOrdinalNameOrder()
+    {
+        var firstBuiltIn = CreateTool("create_text_node");
+        var secondBuiltIn = CreateTool("recall");
+        var lastMcpTool = CreateTool("mcp__zeta__echo");
+        var firstMcpTool = CreateTool("mcp__alpha__echo");
+
+        var merged = AgentTooling.MergeTools(
+            [firstBuiltIn, secondBuiltIn],
+            [lastMcpTool, firstMcpTool]);
+
+        Assert.Equal(
+            ["create_text_node", "recall", "mcp__alpha__echo", "mcp__zeta__echo"],
+            merged.Select(tool => tool.Name));
+        Assert.Same(firstBuiltIn, merged[0]);
+        Assert.Same(secondBuiltIn, merged[1]);
+        Assert.Same(firstMcpTool, merged[2]);
+        Assert.Same(lastMcpTool, merged[3]);
+    }
+
+    [Fact]
+    public void MergeTools_DuplicateName_ThrowsInsteadOfOverridingBuiltIn()
+    {
+        var exception = Assert.Throws<InvalidOperationException>(() => AgentTooling.MergeTools(
+            [CreateTool("recall")],
+            [CreateTool("recall")]));
+
+        Assert.Contains("recall", exception.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task SkillSelector_SelectionIsSavedOnCurrentSession()
     {
         using var fixture = new Fixture();
@@ -139,6 +184,10 @@ public class AgentToolingTests
             if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
         }
     }
+
+    private static AITool CreateTool(string name) => AIFunctionFactory.Create(NoOp, name: name);
+
+    private static void NoOp() { }
 
     private sealed class FakeChatClient : IChatClient
     {

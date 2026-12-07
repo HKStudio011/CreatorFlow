@@ -64,4 +64,27 @@ public static class AgentTooling
 
         return tools;
     }
+
+    /// <summary>
+    /// Combines built-in tools in their existing order with MCP tools sorted by exposed name.
+    /// Duplicate names fail instead of replacing either tool.
+    /// </summary>
+    public static List<AITool> MergeTools(
+        IEnumerable<AITool> builtInTools,
+        IEnumerable<AITool> mcpTools)
+    {
+        ArgumentNullException.ThrowIfNull(builtInTools);
+        ArgumentNullException.ThrowIfNull(mcpTools);
+
+        var merged = new List<AITool>();
+        var names = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var tool in builtInTools.Concat(mcpTools.OrderBy(tool => tool.Name, StringComparer.Ordinal)))
+        {
+            if (!names.Add(tool.Name))
+                throw new InvalidOperationException($"Duplicate agent tool name '{tool.Name}'.");
+            merged.Add(tool);
+        }
+
+        return merged;
+    }
 }

@@ -64,6 +64,28 @@ public class AgentDelegationServiceTests
     }
 
     [Fact]
+    public async Task DelegateAsync_ParentMcpSnapshot_DoesNotChangeReadOnlyChildTools()
+    {
+        using var fixture = new Fixture();
+        var parentTools = AgentTooling.MergeTools(
+            [CreateParentTool("delegate_task")],
+            [CreateParentTool("mcp__local__echo")]);
+        Assert.Equal(
+            ["delegate_task", "mcp__local__echo"],
+            parentTools.Select(tool => tool.Name));
+        var client = Returning("child report");
+        var service = fixture.CreateService(client);
+
+        await service.DelegateAsync(
+            fixture.Parent, "Inspect without MCP", DelegationPurpose.General, null,
+            TestContext.Current.CancellationToken);
+
+        var childToolNames = client.LastOptions!.Tools!.Select(tool => tool.Name).ToArray();
+        Assert.Equal(["get_canvas_summary", "read_workspace_file", "recall"], childToolNames);
+        Assert.DoesNotContain(childToolNames, name => name.StartsWith("mcp__", StringComparison.Ordinal));
+    }
+
+    [Fact]
     public async Task DelegateAsync_ThirdDelegationForSameMessage_IsRejectedWithoutCreatingFiles()
     {
         using var fixture = new Fixture();
@@ -297,6 +319,10 @@ public class AgentDelegationServiceTests
 
         Assert.Equal(before, SnapshotFiles(fixture.Root));
     }
+
+    private static AITool CreateParentTool(string name) => AIFunctionFactory.Create(ParentTool, name: name);
+
+    private static void ParentTool() { }
 
     private static FakeChatClient Returning(params string[] chunks) =>
         new((_, _, ct) => Stream(chunks, ct));

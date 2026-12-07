@@ -1,6 +1,7 @@
 @using CreatorFlow.Core.Agents
 @using CreatorFlow.Core.Automations
 @using CreatorFlow.Core.Canvas
+@using CreatorFlow.Core.Mcp
 @using CreatorFlow.Core.Skills
 @using CreatorFlow.Core.Storyboard
 @using CreatorFlow.Core.Workspace
@@ -9,6 +10,7 @@
 @inject IChatClient ChatClient
 @inject ProjectStore ProjectStore
 @inject AutomationManager AutomationManager
+@inject McpToolGateway McpToolGateway
 
 <div class="agent-chat mt-4 rounded border p-3">
     <div class="flex items-center gap-2 text-sm">
@@ -70,6 +72,19 @@
             <div class="text-red-600">@error</div>
         }
     </div>
+
+    @if (mcpWarnings.Count > 0)
+    {
+        <section class="agent-mcp-warnings" aria-label="Cảnh báo MCP" role="status">
+            <strong>Một số MCP tools đã bị loại khỏi lượt chạy này:</strong>
+            <ul>
+                @foreach (var warning in mcpWarnings)
+                {
+                    <li>@warning</li>
+                }
+            </ul>
+        </section>
+    }
 
     @if (!string.IsNullOrEmpty(storyboardNotice))
     {
@@ -220,6 +235,7 @@
     private string input = "";
     private string streaming = "";
     private string? error;
+    private IReadOnlyList<string> mcpWarnings = [];
     private string? skillError;
     private string? activityError;
     private string? storyboardError;
@@ -354,6 +370,7 @@
 
         sending = true;
         error = null;
+        mcpWarnings = [];
         storyboardNotice = null;
         if (!storyboardRequiresReload) storyboardError = null;
         streaming = "";
@@ -375,8 +392,12 @@
             var allowedTools = current.EnabledSkillIds.Count == 0
                 ? AgentTooling.RegisteredToolNames
                 : SkillInstructionsBuilder.BuildTools(enabledSkills);
-            var tools = AgentTooling.CreateTools(
+            var builtInTools = AgentTooling.CreateTools(
                 canvasTools, workspaceTools, memoryTools, delegateTools, allowedTools);
+            var mcpSnapshot = await McpToolGateway.CreateInteractiveSnapshotAsync(
+                files, current.Id, CancellationToken.None);
+            mcpWarnings = mcpSnapshot.Warnings;
+            var tools = AgentTooling.MergeTools(builtInTools, mcpSnapshot.Tools);
             var systemInstructions = SkillInstructionsBuilder.BuildInstructions(enabledSkills);
 
             var message = input;
