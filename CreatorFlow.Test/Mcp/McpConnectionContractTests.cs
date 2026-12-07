@@ -8,10 +8,11 @@ using ModelContextProtocol.Protocol;
 
 namespace CreatorFlow.Test.Mcp;
 
+[Collection("Mcp process lifecycle")]
 public class McpConnectionContractTests
 {
     private static readonly string[] ExpectedTools =
-        ["context_value", "echo", "fail", "large_text", "process_id", "wait"];
+        ["context_value", "disconnect", "echo", "fail", "large_text", "process_id", "wait"];
 
     [Theory]
     [InlineData("stdio")]

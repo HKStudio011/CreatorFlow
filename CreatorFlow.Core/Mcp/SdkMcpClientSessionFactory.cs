@@ -5,6 +5,8 @@ namespace CreatorFlow.Core.Mcp;
 /// <summary>Creates MCP sessions using official SDK transports.</summary>
 public sealed class SdkMcpClientSessionFactory : IMcpClientSessionFactory
 {
+    internal const int ShutdownTimeoutSeconds = 10;
+
     /// <inheritdoc />
     public async Task<IMcpClientSession> ConnectAsync(McpServerDefinition server, CancellationToken cancellationToken)
     {
@@ -49,7 +51,7 @@ public sealed class SdkMcpClientSessionFactory : IMcpClientSessionFactory
             WorkingDirectory = server.WorkingDirectory,
             InheritEnvironmentVariables = false,
             EnvironmentVariables = environment,
-            ShutdownTimeout = TimeSpan.FromSeconds(10),
+            ShutdownTimeout = TimeSpan.FromSeconds(ShutdownTimeoutSeconds),
         };
     }
 

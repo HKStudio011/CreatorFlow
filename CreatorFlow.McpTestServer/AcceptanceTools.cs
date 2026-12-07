@@ -46,6 +46,14 @@ public sealed class AcceptanceTools
         return Environment.GetEnvironmentVariable(name) ?? string.Empty;
     }
 
+    /// <summary>Terminates the test server without a tool response to exercise disconnect handling.</summary>
+    [McpServerTool(Name = "disconnect"), Description("Terminates the test server without a tool response.")]
+    public static string Disconnect()
+    {
+        Environment.Exit(0);
+        return string.Empty;
+    }
+
     /// <summary>Returns the test server process id.</summary>
     [McpServerTool(Name = "process_id"), Description("Returns the test server process id.")]
     public static string ProcessId() => Environment.ProcessId.ToString(System.Globalization.CultureInfo.InvariantCulture);

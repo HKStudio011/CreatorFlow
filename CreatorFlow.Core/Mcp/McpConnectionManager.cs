@@ -3,13 +3,16 @@ using ModelContextProtocol.Client;
 
 namespace CreatorFlow.Core.Mcp;
 
-/// <summary>Caches MCP sessions and produces connection-only or discovery results.</summary>
+/// <summary>Caches current MCP sessions and produces connection-only or discovery results.</summary>
 public sealed class McpConnectionManager : IAsyncDisposable
 {
     private const int MaximumDiscoveredTools = 128;
     private readonly McpConfigurationStore _store;
     private readonly IMcpClientSessionFactory _factory;
-    private readonly ConcurrentDictionary<string, SessionState> _states = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, ConnectionState> _states = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, SemaphoreSlim> _gates = new(StringComparer.Ordinal);
+    private readonly object _disposeSync = new();
+    private Task? _disposeTask;
     private int _disposed;
 
     /// <summary>Creates a manager backed by official SDK sessions.</summary>
@@ -31,8 +34,7 @@ public sealed class McpConnectionManager : IAsyncDisposable
         try
         {
             var server = _store.GetRequired(serverId);
-            var session = await GetOrConnectAsync(server, cancellationToken).ConfigureAwait(false);
-            _ = await session.ListToolsAsync(cancellationToken).ConfigureAwait(false);
+            _ = await ConnectAndListAsync(server, cancellationToken).ConfigureAwait(false);
             return new McpDiscoveryResult { ServerId = serverId };
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -59,12 +61,11 @@ public sealed class McpConnectionManager : IAsyncDisposable
                     Error = $"MCP server '{serverId}' is disabled.",
                 };
 
-            var session = await GetOrConnectAsync(server, cancellationToken).ConfigureAwait(false);
-            var tools = await session.ListToolsAsync(cancellationToken).ConfigureAwait(false);
+            var connection = await ConnectAndListAsync(server, cancellationToken).ConfigureAwait(false);
             return new McpDiscoveryResult
             {
                 ServerId = serverId,
-                Tools = CreateDescriptors(server, tools),
+                Tools = CreateDescriptors(server, connection.Tools),
             };
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -77,42 +78,77 @@ public sealed class McpConnectionManager : IAsyncDisposable
         }
     }
 
+    /// <summary>Disposes cached states whose server was removed, disabled, or had connection configuration changed.</summary>
+    public async Task ReloadAsync(CancellationToken cancellationToken)
+    {
+        if (_disposed != 0)
+        {
+            await DisposeAsync().ConfigureAwait(false);
+            return;
+        }
+
+        var serverIds = _states.Keys.Order(StringComparer.Ordinal).ToArray();
+        foreach (var serverId in serverIds)
+            await ReloadServerAsync(serverId, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>Disconnects one cached server if present and invalidates snapshots bound to its state.</summary>
+    public async Task DisconnectAsync(string serverId, CancellationToken cancellationToken)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(serverId);
+        if (_disposed != 0)
+        {
+            await DisposeAsync().ConfigureAwait(false);
+            return;
+        }
+
+        await DisconnectCoreAsync(serverId, cancellationToken).ConfigureAwait(false);
+    }
+
     /// <inheritdoc />
-    public async ValueTask DisposeAsync()
+    public ValueTask DisposeAsync()
     {
-        if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
-        var states = _states.Values.ToArray();
-        _states.Clear();
-        await Task.WhenAll(states.Select(DisposeStateAsync)).ConfigureAwait(false);
-    }
-
-    private async Task<IMcpClientSession> GetOrConnectAsync(
-        McpServerDefinition server, CancellationToken cancellationToken)
-    {
-        ObjectDisposedException.ThrowIf(_disposed != 0, this);
-        var state = _states.GetOrAdd(server.Id, static _ => new SessionState());
-        await state.Gate.WaitAsync(cancellationToken).ConfigureAwait(false);
-        try
+        lock (_disposeSync)
         {
-            ObjectDisposedException.ThrowIf(_disposed != 0, this);
-            return state.Session ??= await _factory.ConnectAsync(server, cancellationToken).ConfigureAwait(false);
-        }
-        finally
-        {
-            state.Gate.Release();
+            Interlocked.Exchange(ref _disposed, 1);
+            _disposeTask ??= DisposeAllAsync();
+            return new ValueTask(_disposeTask);
         }
     }
 
-    internal async Task<IReadOnlyList<McpClientTool>> ListToolsForPolicyAsync(
-        McpServerDefinition server, CancellationToken cancellationToken)
+    internal async Task<(ConnectionState State, IReadOnlyList<McpClientTool> Tools)> ListToolsForPolicyAsync(
+        McpServerDefinition server,
+        CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(server);
-        var session = await GetOrConnectAsync(server, cancellationToken).ConfigureAwait(false);
-        return await session.ListToolsAsync(cancellationToken).ConfigureAwait(false);
+        return await ConnectAndListAsync(server, cancellationToken).ConfigureAwait(false);
+    }
+
+    internal bool IsInvocationAllowed(ConnectionState state, string exposedToolId)
+    {
+        ArgumentNullException.ThrowIfNull(state);
+        ArgumentException.ThrowIfNullOrWhiteSpace(exposedToolId);
+        if (_disposed != 0 ||
+            !_states.TryGetValue(state.Server.Id, out var currentState) ||
+            !ReferenceEquals(state, currentState))
+            return false;
+
+        try
+        {
+            var current = _store.GetRequired(state.Server.Id);
+            return current.Enabled &&
+                SameConnectionIdentity(state.Server, current) &&
+                current.EnabledTools.Contains(exposedToolId, StringComparer.Ordinal);
+        }
+        catch (KeyNotFoundException)
+        {
+            return false;
+        }
     }
 
     internal static IReadOnlyList<McpToolDescriptor> CreateDescriptors(
-        McpServerDefinition server, IReadOnlyList<McpClientTool> tools)
+        McpServerDefinition server,
+        IReadOnlyList<McpClientTool> tools)
     {
         if (tools.Count > MaximumDiscoveredTools)
             throw new InvalidDataException(
@@ -143,18 +179,198 @@ public sealed class McpConnectionManager : IAsyncDisposable
         return descriptors.OrderBy(tool => tool.ExposedId, StringComparer.Ordinal).ToArray();
     }
 
-    private static async Task DisposeStateAsync(SessionState state)
+    private async Task<(ConnectionState State, IReadOnlyList<McpClientTool> Tools)> ConnectAndListAsync(
+        McpServerDefinition server,
+        CancellationToken cancellationToken)
     {
-        await state.Gate.WaitAsync().ConfigureAwait(false);
+        ObjectDisposedException.ThrowIf(_disposed != 0, this);
+        var gate = _gates.GetOrAdd(server.Id, static _ => new SemaphoreSlim(1, 1));
+        await gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        ConnectionState? state = null;
         try
         {
-            if (state.Session is not null) await state.Session.DisposeAsync().ConfigureAwait(false);
-            state.Session = null;
+            ObjectDisposedException.ThrowIf(_disposed != 0, this);
+            if (_states.TryGetValue(server.Id, out var existing))
+            {
+                if (SameConnectionIdentity(existing.Server, server))
+                {
+                    state = existing;
+                }
+                else
+                {
+                    _states.TryRemove(server.Id, out _);
+                    await DisposeStateQuietlyAsync(existing).ConfigureAwait(false);
+                }
+            }
+
+            if (state is null)
+            {
+                state = new ConnectionState(server);
+                _states[server.Id] = state;
+            }
+
+            ObjectDisposedException.ThrowIf(_disposed != 0, this);
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            timeout.CancelAfter(TimeSpan.FromSeconds(server.ConnectTimeoutSeconds));
+            try
+            {
+                state.Session ??= await ConnectAsync(state.Server, timeout.Token).ConfigureAwait(false);
+                var tools = await state.Session.ListToolsAsync(timeout.Token).WaitAsync(timeout.Token).ConfigureAwait(false);
+                return (state, tools);
+            }
+            catch (OperationCanceledException error) when (
+                !cancellationToken.IsCancellationRequested && timeout.IsCancellationRequested)
+            {
+                throw new TimeoutException(
+                    $"MCP server '{server.Id}' did not connect and list tools within {server.ConnectTimeoutSeconds} seconds.",
+                    error);
+            }
+        }
+        catch
+        {
+            if (state is not null)
+            {
+                if (_states.TryGetValue(server.Id, out var current) && ReferenceEquals(state, current))
+                    _states.TryRemove(server.Id, out _);
+                await DisposeStateQuietlyAsync(state).ConfigureAwait(false);
+            }
+
+            throw;
         }
         finally
         {
-            state.Gate.Release();
+            gate.Release();
         }
+    }
+
+    private async Task<IMcpClientSession> ConnectAsync(
+        McpServerDefinition server,
+        CancellationToken cancellationToken)
+    {
+        var pending = _factory.ConnectAsync(server, cancellationToken);
+        try
+        {
+            return await pending.WaitAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch
+        {
+            _ = DisposeLateSessionAsync(pending);
+            throw;
+        }
+    }
+
+    private async Task DisposeAllAsync()
+    {
+        var serverIds = _gates.Keys.Order(StringComparer.Ordinal).ToArray();
+        await Task.WhenAll(serverIds.Select(serverId => DisconnectCoreAsync(serverId, CancellationToken.None)))
+            .ConfigureAwait(false);
+    }
+
+    private async Task ReloadServerAsync(string serverId, CancellationToken cancellationToken)
+    {
+        if (!_states.TryGetValue(serverId, out _)) return;
+        var gate = _gates.GetOrAdd(serverId, static _ => new SemaphoreSlim(1, 1));
+        await gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            if (_disposed != 0 || !_states.TryGetValue(serverId, out var state)) return;
+            McpServerDefinition? current;
+            try
+            {
+                current = _store.GetRequired(serverId);
+            }
+            catch (KeyNotFoundException)
+            {
+                current = null;
+            }
+
+            if (current is not null && current.Enabled && SameConnectionIdentity(state.Server, current)) return;
+            _states.TryRemove(serverId, out _);
+            await DisposeStateQuietlyAsync(state).ConfigureAwait(false);
+        }
+        finally
+        {
+            gate.Release();
+        }
+    }
+
+    private async Task DisconnectCoreAsync(string serverId, CancellationToken cancellationToken)
+    {
+        var gate = _gates.GetOrAdd(serverId, static _ => new SemaphoreSlim(1, 1));
+        await gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            if (!_states.TryRemove(serverId, out var state)) return;
+            await DisposeStateQuietlyAsync(state).ConfigureAwait(false);
+        }
+        finally
+        {
+            gate.Release();
+        }
+    }
+
+    private static async Task DisposeLateSessionAsync(Task<IMcpClientSession> pending)
+    {
+        try
+        {
+            var session = await pending.ConfigureAwait(false);
+            await session.DisposeAsync().ConfigureAwait(false);
+        }
+        catch
+        {
+            // The initiating operation observes the connection error; late cleanup is best effort.
+        }
+    }
+
+    private static async Task DisposeStateQuietlyAsync(ConnectionState state)
+    {
+        var session = state.Session;
+        state.Session = null;
+        if (session is null) return;
+        try
+        {
+            using var deadline = new CancellationTokenSource(
+                TimeSpan.FromSeconds(SdkMcpClientSessionFactory.ShutdownTimeoutSeconds));
+            await session.DisposeAsync().AsTask().WaitAsync(deadline.Token).ConfigureAwait(false);
+        }
+        catch
+        {
+            // One broken or unresponsive session must not prevent unrelated lifecycle cleanup.
+        }
+    }
+
+    private static bool SameConnectionIdentity(McpServerDefinition left, McpServerDefinition right) =>
+        left.Transport == right.Transport &&
+        string.Equals(left.Command, right.Command, StringComparison.Ordinal) &&
+        string.Equals(left.WorkingDirectory, right.WorkingDirectory, StringComparison.Ordinal) &&
+        string.Equals(left.Url, right.Url, StringComparison.Ordinal) &&
+        left.ConnectTimeoutSeconds == right.ConnectTimeoutSeconds &&
+        (left.Arguments ?? []).SequenceEqual(right.Arguments ?? [], StringComparer.Ordinal) &&
+        SameDictionary(left.Environment, right.Environment, StringComparer.Ordinal) &&
+        SameDictionary(left.Headers, right.Headers, StringComparer.OrdinalIgnoreCase);
+
+    private static bool SameDictionary(
+        IReadOnlyDictionary<string, string>? left,
+        IReadOnlyDictionary<string, string>? right,
+        IEqualityComparer<string> keyComparer)
+    {
+        if (ReferenceEquals(left, right)) return true;
+        if (left is null || right is null || left.Count != right.Count) return false;
+        foreach (var pair in left)
+        {
+            var found = false;
+            foreach (var candidate in right)
+            {
+                if (!keyComparer.Equals(pair.Key, candidate.Key)) continue;
+                if (!string.Equals(pair.Value, candidate.Value, StringComparison.Ordinal)) return false;
+                found = true;
+                break;
+            }
+
+            if (!found) return false;
+        }
+
+        return true;
     }
 
     private static McpDiscoveryResult Failure(string serverId, Exception error) => new()
@@ -162,10 +378,10 @@ public sealed class McpConnectionManager : IAsyncDisposable
         ServerId = serverId,
         Error = $"MCP server '{serverId}' failed: {error.Message}",
     };
+}
 
-    private sealed class SessionState
-    {
-        public SemaphoreSlim Gate { get; } = new(1, 1);
-        public IMcpClientSession? Session { get; set; }
-    }
+internal sealed class ConnectionState(McpServerDefinition server)
+{
+    public McpServerDefinition Server { get; } = server;
+    public IMcpClientSession? Session { get; set; }
 }

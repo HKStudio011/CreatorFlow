@@ -56,6 +56,7 @@ public sealed class McpToolGateway
                         tools.Add(CreatePolicyTool(
                             files,
                             server,
+                            discovery.State,
                             discovery.RawByOriginalName[descriptor.OriginalName],
                             descriptor.ExposedId,
                             new McpCallAuditContext(sessionId, AutomationRunId: null)));
@@ -145,6 +146,7 @@ public sealed class McpToolGateway
                     tools.Add(CreatePolicyTool(
                         files,
                         server,
+                        discovery.State,
                         discovery.RawByOriginalName[descriptor.OriginalName],
                         descriptor.ExposedId,
                         new McpCallAuditContext(sessionId, automationRunId)));
@@ -173,40 +175,28 @@ public sealed class McpToolGateway
 
     private async Task<ServerDiscovery> DiscoverAsync(McpServerDefinition server, CancellationToken ct)
     {
-        var rawTools = await _connections.ListToolsForPolicyAsync(server, ct).ConfigureAwait(false);
-        var descriptors = McpConnectionManager.CreateDescriptors(server, rawTools);
+        var connection = await _connections.ListToolsForPolicyAsync(server, ct).ConfigureAwait(false);
+        var descriptors = McpConnectionManager.CreateDescriptors(server, connection.Tools);
         return new ServerDiscovery(
+            connection.State,
             descriptors,
-            rawTools.ToDictionary(tool => tool.ProtocolTool.Name, StringComparer.Ordinal));
+            connection.Tools.ToDictionary(tool => tool.ProtocolTool.Name, StringComparer.Ordinal));
     }
 
     private McpPolicyTool CreatePolicyTool(
         IWorkspaceFiles files,
         McpServerDefinition server,
+        ConnectionState state,
         McpClientTool inner,
         string exposedId,
         McpCallAuditContext context) =>
         new(
             inner,
             exposedId,
-            () => IsInvocationAllowed(server.Id, exposedId),
+            () => _connections.IsInvocationAllowed(state, exposedId),
             TimeSpan.FromSeconds(server.CallTimeoutSeconds),
             new McpCallAuditStore(files, ConfiguredSecrets(server)),
             context);
-
-    private bool IsInvocationAllowed(string serverId, string exposedId)
-    {
-        try
-        {
-            var current = _store.GetRequired(serverId);
-            return current.Enabled &&
-                (current.EnabledTools ?? []).Contains(exposedId, StringComparer.Ordinal);
-        }
-        catch (KeyNotFoundException)
-        {
-            return false;
-        }
-    }
 
     private static McpToolSnapshot CreateSnapshot(
         IEnumerable<AITool> tools,
@@ -252,6 +242,7 @@ public sealed class McpToolGateway
     }
 
     private sealed record ServerDiscovery(
+        ConnectionState State,
         IReadOnlyList<McpToolDescriptor> Descriptors,
         IReadOnlyDictionary<string, McpClientTool> RawByOriginalName);
 }
