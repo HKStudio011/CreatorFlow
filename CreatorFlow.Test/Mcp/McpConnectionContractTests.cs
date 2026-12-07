@@ -80,6 +80,8 @@ public class McpConnectionContractTests
             Assert.True(
                 stopwatch.Elapsed <= TimeSpan.FromSeconds(12),
                 $"Stdio disposal took {stopwatch.Elapsed.TotalSeconds:F2}s; the shared budget is 10s plus 2s scheduling tolerance.");
+            await AssertProcessExitedAsync(serverProcessId, ct);
+            await AssertProcessExitedAsync(childProcessId, ct);
         }
         finally
         {
@@ -87,9 +89,6 @@ public class McpConnectionContractTests
             await CleanupProcessTreeAsync(childProcessId);
             await fixture.DisposeAsync();
         }
-
-        await AssertProcessExitedAsync(serverProcessId!, ct);
-        await AssertProcessExitedAsync(childProcessId!, ct);
     }
 
     [Theory]
