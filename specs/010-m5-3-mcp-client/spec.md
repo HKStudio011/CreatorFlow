@@ -91,7 +91,7 @@ Bị loại sau khi user chọn B. Mở CreatorFlow cho external agents trước
 - stdio không kế thừa toàn bộ environment của parent: dùng curated default variables của SDK rồi overlay configured values để tránh rò parent credentials vào third-party child process.
 - stdio stderr và connection health logs phải bounded; protocol stdout không được ghi thành text log vô hạn.
 - Streamable HTTP phải chọn explicit `HttpTransportMode.StreamableHttp`, không dùng `AutoDetect` vì có thể fallback xuống legacy SSE. Chấp nhận `https://`; `http://` chỉ được phép cho loopback (`localhost`, `127.0.0.1`, `::1`). Custom headers hỗ trợ bearer/API key do user cấu hình; OAuth browser flow không thuộc M5.3.
-- Connect timeout mặc định 15 giây, tool-call timeout mặc định 60 giây; agent cancellation luôn được truyền xuống transport. Giá trị có thể điều chỉnh trong plan nếu SDK có contract tốt hơn nhưng phải bounded.
+- Connect timeout mặc định 15 giây (cho phép 1–300 giây), tool-call timeout mặc định 60 giây (cho phép 1–3600 giây); agent cancellation luôn được truyền xuống transport. Giá trị có thể điều chỉnh trong plan nếu SDK có contract tốt hơn nhưng phải bounded.
 - Delete/disable server dừng connection/process tương ứng. App shutdown dispose toàn bộ clients và stdio children; không còn process do app sở hữu sau khi host đóng.
 
 ### Tool results và audit

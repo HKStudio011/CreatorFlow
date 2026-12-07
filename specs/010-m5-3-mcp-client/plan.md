@@ -19,7 +19,7 @@
 - HTTP remote phải HTTPS; plain HTTP chỉ loopback. HTTP test server bind loopback dynamic port, stateless, `AllowedHosts=localhost;127.0.0.1;[::1]`, không CORS.
 - Global config: tối đa 16 servers, 128 discovered tools/server, 256 enabled MCP tools; server id `a-z0-9-` ≤32; exposed id `mcp__<serverId>__<originalToolName>` ≤128, Ordinal unique, không silent rename.
 - Server OFF giữ tool preferences; tool mới OFF. Per-run list là snapshot, nhưng disable/delete/transport replacement phải chặn invocation tiếp theo ngay tại wrapper.
-- Connect timeout 15s, call timeout 60s; result budget 65,536 UTF-8 bytes (oversize = explicit error), audit previews 4,000 chars; stderr/health logs bounded.
+- Connect timeout mặc định 15s (1–300s), call timeout mặc định 60s (1–3600s); result budget 65,536 UTF-8 bytes (oversize = explicit error), audit previews 4,000 chars; stderr/health logs bounded.
 - Interactive parent nhận globally enabled tools; delegated child giữ read-only built-ins, không MCP. Automation chỉ nhận `skill.tools ∩ globallyEnabledTools`; required stale/denied ids fail trước model call.
 - Không thay scheduler/global agent-run lock/delegation semantics; không cấu hình MCP → behavior và 295 tests hiện hữu nguyên trạng.
 - Evidence không screenshot; secrets không vào logs/artifacts; `npm run build` trước app builds; tests bằng `dotnet test --project CreatorFlow.Test/CreatorFlow.Test.csproj`; .NET builds chạy tuần tự.
