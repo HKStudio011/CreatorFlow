@@ -88,8 +88,9 @@ Bị loại sau khi user chọn B. Mở CreatorFlow cho external agents trước
 - Dùng official MCP C# SDK và pin version trong technical plan sau compatibility check; không tự viết JSON-RPC transport.
 - `ModelContextProtocol.Core` là dependency client phía Core. ASP.NET hosting chỉ được xuất hiện ở test server/tooling cho HTTP acceptance, không trong Core/UI production dependency graph.
 - stdio khởi chạy executable trực tiếp bằng executable + argument list, không qua shell. Manager chỉ sở hữu process do nó khởi chạy và phải dispose/kill process tree có giới hạn khi reconnect/delete/app shutdown.
+- stdio không kế thừa toàn bộ environment của parent: dùng curated default variables của SDK rồi overlay configured values để tránh rò parent credentials vào third-party child process.
 - stdio stderr và connection health logs phải bounded; protocol stdout không được ghi thành text log vô hạn.
-- Streamable HTTP chấp nhận `https://`; `http://` chỉ được phép cho loopback (`localhost`, `127.0.0.1`, `::1`). Custom headers hỗ trợ bearer/API key do user cấu hình; OAuth browser flow không thuộc M5.3.
+- Streamable HTTP phải chọn explicit `HttpTransportMode.StreamableHttp`, không dùng `AutoDetect` vì có thể fallback xuống legacy SSE. Chấp nhận `https://`; `http://` chỉ được phép cho loopback (`localhost`, `127.0.0.1`, `::1`). Custom headers hỗ trợ bearer/API key do user cấu hình; OAuth browser flow không thuộc M5.3.
 - Connect timeout mặc định 15 giây, tool-call timeout mặc định 60 giây; agent cancellation luôn được truyền xuống transport. Giá trị có thể điều chỉnh trong plan nếu SDK có contract tốt hơn nhưng phải bounded.
 - Delete/disable server dừng connection/process tương ứng. App shutdown dispose toàn bộ clients và stdio children; không còn process do app sở hữu sau khi host đóng.
 

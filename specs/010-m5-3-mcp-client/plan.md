@@ -1,0 +1,221 @@
+# M5.3 MCP Client Implementation Plan
+
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+
+**Goal:** CreatorFlow dùng MCP tools từ stdio và Streamable HTTP servers với global server/tool permissions, interactive + skill-scoped Automation, audit và dual-transport real acceptance.
+
+**Architecture:** `McpConfigurationStore` giữ immutable global snapshots; `McpConnectionManager` sở hữu SDK sessions/stdio processes; `McpToolGateway` tạo per-run tool snapshots. `McpPolicyTool : DelegatingAIFunction` bọc `McpClientTool.WithName(...)`, recheck deny-policy tại invocation, apply timeout/result budget và ghi redacted audit. Core không reference ASP.NET; một `CreatorFlow.McpTestServer` console/Web project riêng phục vụ contract tests trên cả hai transports.
+
+**Tech Stack:** .NET 10/C#, Microsoft.Extensions.AI 11.0.1, **ModelContextProtocol.Core 2.4.1**, ModelContextProtocol + AspNetCore 2.4.1 (test server only), xunit v3, Razor/Blazor, local OpenAI-compatible LLM.
+
+**Spec:** [spec.md](./spec.md) — design đã được user duyệt 2026-12-07.
+
+## Global Constraints
+
+- Core net10.0 thuần, không MAUI/ASP.NET; identifiers English + XML docs; docs/UI tiếng Việt; không tạo worktree.
+- Pin `ModelContextProtocol.Core` **2.4.1** ở Core; `ModelContextProtocol` và `ModelContextProtocol.AspNetCore` **2.4.1** chỉ ở `CreatorFlow.McpTestServer`/test tooling.
+- Cả stdio và Streamable HTTP là bắt buộc; HTTP client phải set `HttpTransportMode.StreamableHttp`, **không `AutoDetect`**, không legacy SSE fallback.
+- stdio: direct executable + argument list, no shell; `InheritEnvironmentVariables=false`; dùng `StdioClientTransportOptions.GetDefaultEnvironmentVariables()` rồi overlay configured values.
+- HTTP remote phải HTTPS; plain HTTP chỉ loopback. HTTP test server bind loopback dynamic port, stateless, `AllowedHosts=localhost;127.0.0.1;[::1]`, không CORS.
+- Global config: tối đa 16 servers, 128 discovered tools/server, 256 enabled MCP tools; server id `a-z0-9-` ≤32; exposed id `mcp__<serverId>__<originalToolName>` ≤128, Ordinal unique, không silent rename.
+- Server OFF giữ tool preferences; tool mới OFF. Per-run list là snapshot, nhưng disable/delete/transport replacement phải chặn invocation tiếp theo ngay tại wrapper.
+- Connect timeout 15s, call timeout 60s; result budget 65,536 UTF-8 bytes (oversize = explicit error), audit previews 4,000 chars; stderr/health logs bounded.
+- Interactive parent nhận globally enabled tools; delegated child giữ read-only built-ins, không MCP. Automation chỉ nhận `skill.tools ∩ globallyEnabledTools`; required stale/denied ids fail trước model call.
+- Không thay scheduler/global agent-run lock/delegation semantics; không cấu hình MCP → behavior và 295 tests hiện hữu nguyên trạng.
+- Evidence không screenshot; secrets không vào logs/artifacts; `npm run build` trước app builds; tests bằng `dotnet test --project CreatorFlow.Test/CreatorFlow.Test.csproj`; .NET builds chạy tuần tự.
+
+## Research Decisions
+
+- **SDK 2.4.1:** NuGet có `net10.0` assets; phụ thuộc `Microsoft.Extensions.AI.Abstractions >=10.11.0`, tương thích direct AI 11.0.1. Không nâng/hạ AI packages hiện hữu chỉ vì MCP.
+- **`McpClientTool.WithName`:** đổi model-facing name nhưng vẫn gọi original protocol tool name; tránh viết lại JSON schema/call serialization.
+- **`DelegatingAIFunction.InvokeCoreAsync(AIFunctionArguments, CancellationToken)`:** là trusted seam để deny/timeout/audit trước và sau inner invocation.
+- **stdio environment:** SDK mặc định inherit toàn bộ parent env có thể rò credentials; curated defaults + explicit overlay là bắt buộc.
+- **Test server:** console executable chạy `--transport stdio` và ASP.NET mode `--transport http --urls http://127.0.0.1:0`; HTTP in một dòng `READY <url>` để fixture lấy dynamic endpoint. Test logs/stderr không dùng protocol stdout ở stdio mode.
+
+## Review Focus
+
+- SDK `AutoDetect` âm thầm xuống legacy SSE → contract test phải chứng minh explicit Streamable HTTP và reject SSE-only endpoint (T002).
+- Parent `OPENAI_API_KEY`/tokens bị stdio child kế thừa → options test và real dummy-secret test phải chứng minh chỉ curated/configured env được forward (T004).
+- Model đã emit call nhưng user disable trước invocation → inner `McpClientTool` phải có **0 calls**, audit `denied` (T003).
+- Duplicate/overlong tool id hoặc discovery drift → fail closed, new tool OFF, reappearing identity khôi phục preference (T001/T003).
+- Server timeout/disconnect làm treo lease/scheduler hoặc process sống sau shutdown → terminal audit + lock release + idempotent disposal tests (T004/T006/T007).
+- Header/env/arguments/result chứa dummy secret hoặc >64KiB → redaction/budget tests, secret scan toàn evidence (T003/T008).
+
+---
+
+### Task 1: Global MCP configuration, validation và tool identity
+
+**Files:**
+- Create: `CreatorFlow.Core/Mcp/{McpTransportType,McpServerDefinition,McpServerValidator,McpConfigurationStore,McpToolNaming}.cs`
+- Modify: `CreatorFlow.Core/Workspace/AppSettings.cs`
+- Test: `CreatorFlow.Test/McpConfigurationTests.cs`
+
+**Interfaces:**
+- `McpServerDefinition`: `Id`, `Name`, `Enabled`, `Transport`, `Command`, `Arguments`, `WorkingDirectory`, `Environment`, `Url`, `Headers`, `EnabledTools`, `ConnectTimeoutSeconds=15`, `CallTimeoutSeconds=60`; `Arguments/EnabledTools` là `List<string>`, `Environment/Headers` là `Dictionary<string,string>`, transport-only fields nullable.
+- `McpServerValidator.ValidateAndNormalize(McpServerDefinition server)`; trims scalar config và reject invalid/irrelevant fields.
+- `McpConfigurationStore(AppSettings)`: `List()`, `GetRequired(id)`, `Save(definition)`, `Delete(id)`, `SetEnabled(id,bool)`, `SetToolEnabled(id,exposedToolId,bool)`; mọi input/output đều deep-clone, Save toàn bộ là all-or-nothing.
+- `McpToolNaming.Create(serverId,originalToolName) → string`, `IsValidExposedId(string?) → bool`, `TryGetServerId(exposedId) → string?`.
+
+- [ ] **Step 1 — RED:** viết tests cho legacy settings (`mcpServers` absent/null), deep-clone snapshots, duplicate ids, >16 servers, invalid stdio/http fields, remote plain HTTP, timeout bounds, >128 tools, >256 enabled tools, naming collisions/overlong/invalid names và new-tool/server-OFF preference semantics.
+- [ ] **Step 2 — chạy `dotnet test --project CreatorFlow.Test/CreatorFlow.Test.csproj -- --filter "FullyQualifiedName~McpConfigurationTests"`**, xác nhận FAIL do types chưa tồn tại/behavior thiếu.
+- [ ] **Step 3 — implement** model/validator/store/naming theo Global Constraints; `AppSettings.McpServers` mặc định empty và null-safe khi load legacy JSON.
+- [ ] **Step 4 — focused + full suite**, xác nhận GREEN và không đổi existing AppSettings round-trips.
+- [ ] **Step 5 — commit `feat(m5): add global MCP configuration and policy models`.**
+
+### Task 2: SDK sessions, real dual-transport test server và discovery
+
+**Files:**
+- Create: `CreatorFlow.Core/Mcp/{McpToolDescriptor,McpDiscoveryResult,IMcpClientSession,IMcpClientSessionFactory,SdkMcpClientSession,SdkMcpClientSessionFactory,McpConnectionManager}.cs`
+- Create: `CreatorFlow.McpTestServer/{CreatorFlow.McpTestServer.csproj,Program.cs,AcceptanceTools.cs}`
+- Modify: `CreatorFlow.Core/CreatorFlow.Core.csproj`, `CreatorFlow.Test/CreatorFlow.Test.csproj`, `CreatorFlow.slnx`
+- Test: `CreatorFlow.Test/Mcp/{McpTransportFixture.cs,McpConnectionContractTests.cs}`
+
+**Interfaces:**
+- `McpToolDescriptor`: `ServerId`, `OriginalName`, `ExposedId`, `Description`, `Enabled`; `McpDiscoveryResult`: `ServerId`, `Tools`, nullable `Error`.
+- `IMcpClientSession : IAsyncDisposable`: `ListToolsAsync(CancellationToken) → Task<IReadOnlyList<McpClientTool>>`.
+- `IMcpClientSessionFactory.ConnectAsync(McpServerDefinition,CancellationToken) → Task<IMcpClientSession>`; production implementation dùng `McpClient.CreateAsync`.
+- `McpConnectionManager(McpConfigurationStore)`; internal constructor nhận factory cho unit seams.
+- `TestConnectionAsync(serverId,ct)` cho phép test disabled config nhưng không expose tools; `DiscoverAsync(serverId,ct)` yêu cầu server ON; cả hai trả `McpDiscoveryResult`.
+- Test server tools: `echo`, `wait`, `fail`, `large_text`, `context_value`, `process_id`; cùng assembly/tools ở hai modes.
+
+- [ ] **Step 1 — test tooling:** tạo test server net10 với SDK 2.4.1; stdio logs chỉ stderr, HTTP stateless loopback dynamic port + host filtering. Test project reference test server với `ReferenceOutputAssembly=false`; fixture resolve built DLL và luôn kill server fixture trong `finally`.
+- [ ] **Step 2 — RED:** viết `[Theory]` cho `stdio` và `http`: initialize/list exact tool set/call `echo` với unique token/dispose; thêm captured-options tests cho explicit `StreamableHttp`, no shell và HTTPS rules. Viết SSE-only endpoint rejection test.
+- [ ] **Step 3 — chạy focused `McpConnectionContractTests`**, xác nhận client FAIL trên cả hai data rows trước implementation.
+- [ ] **Step 4 — implement** SDK factory/session/manager: stdio curated env + explicit overlay, `ShutdownTimeout=10s`; HTTP `HttpClientTransportOptions.TransportMode=StreamableHttp`; one cached session/server và deterministic discovery validation.
+- [ ] **Step 5 — chạy cả contract rows + full suite**, xác nhận GREEN; test server project không được production project nào reference.
+- [ ] **Step 6 — commit `feat(m5): connect MCP clients over stdio and HTTP`.**
+
+### Task 3: Policy-wrapped tools, bounded results và redacted audit
+
+**Files:**
+- Create: `CreatorFlow.Core/Mcp/{McpToolSnapshot,McpPolicyTool,McpToolGateway,McpCallAudit,McpCallAuditStore,McpRedactor,McpResultBudget}.cs`
+- Test: `CreatorFlow.Test/{McpPolicyToolTests,McpToolGatewayTests,McpCallAuditStoreTests}.cs`
+
+**Interfaces:**
+- `McpToolSnapshot(IReadOnlyList<AITool> Tools, IReadOnlyList<string> Warnings, IReadOnlyList<string> ExcludedTools, IReadOnlyList<string> Failures)`.
+- `McpToolGateway.CreateInteractiveSnapshotAsync(IWorkspaceFiles files,string sessionId,ct)` và `CreateAutomationSnapshotAsync(IWorkspaceFiles files,string sessionId,string automationRunId,IEnumerable<string> requestedToolIds,ct)`.
+- `McpPolicyTool : DelegatingAIFunction`: constructor nhận `McpClientTool inner`, `exposedId`, `Func<bool> isInvocationAllowed`, `TimeSpan callTimeout`, `McpCallAuditStore`, `McpCallAuditContext`; base nhận `inner.WithName(exposedId)`.
+- `InvokeCoreAsync(AIFunctionArguments,CancellationToken)`: deny trước inner call, linked timeout, call/result audit trong `finally`, `McpResultBudget.EnsureWithinBudget(result)` với 65,536 bytes.
+- `McpCallAuditContext(string SessionId,string? AutomationRunId)` nằm cùng `McpCallAudit.cs`; `McpCallAuditStore.SaveAsync/ListAsync/ListBySessionAsync`; audit enum `Done|Error|Denied`, liên kết session/run và original/exposed names.
+
+- [ ] **Step 1 — RED:** tests cho interactive global set, Automation intersection/failures, sorted deterministic tools, mid-run disable với inner call count **0**, new/removed/reappearing tools, timeout, oversized result, unsupported content error và redacted dummy secret trong args/result/error.
+- [ ] **Step 2 — chạy focused tests**, xác nhận FAIL; đặc biệt giữ test disable sau khi snapshot đã tạo.
+- [ ] **Step 3 — implement** gateway/wrapper/result guard/store/redactor; Automation có bất kỳ required MCP id denied/unavailable thì `Failures` non-empty và `Tools=[]`; interactive đưa lý do vào `Warnings` và tiếp tục built-ins.
+- [ ] **Step 4 — focused + full suite + both transport contract tests**, xác nhận GREEN; audit previews ≤4,000 chars và không có dummy secret.
+- [ ] **Step 5 — commit `feat(m5): enforce MCP tool policy and audit`.**
+
+### Task 4: Connection reload, failure isolation và owned-process disposal
+
+**Files:**
+- Modify: `CreatorFlow.Core/Mcp/{McpConnectionManager,SdkMcpClientSessionFactory,McpToolGateway}.cs`
+- Modify: `CreatorFlow.McpTestServer/{Program.cs,AcceptanceTools.cs}` chỉ khi failure fixtures cần thêm.
+- Test: `CreatorFlow.Test/Mcp/{McpLifecycleTests.cs,McpConnectionContractTests.cs}`
+
+**Interfaces:**
+- `McpConnectionManager.ReloadAsync(ct)`, `DisconnectAsync(serverId,ct)`, `DisposeAsync()` đều idempotent.
+- Internal `IsInvocationAllowed(ConnectionState,exposedToolId)` chỉ true khi state vẫn current, server/tool ON và config identity không đổi; wrapper từ T003 dùng guard này.
+- `ReloadAsync` dispose removed/disabled/transport-changed states; thay đổi chỉ tool preference không reconnect.
+
+- [ ] **Step 1 — RED:** tests cho timeout/cancellation/disconnect trên cả hai transports, một server lỗi không chặn server kia, command/URL replacement, disable/delete giữa run, no-op tool toggle không reconnect và repeated dispose.
+- [ ] **Step 2 — RED security/lifecycle:** captured stdio options không inherit parent dummy credential; real child đọc được configured dummy value nhưng không đọc parent-only secret. `process_id` chứng minh owned child và descendants không còn sau dispose.
+- [ ] **Step 3 — chạy focused tests**, xác nhận failures đúng nguyên nhân, không tăng timeout để che lỗi.
+- [ ] **Step 4 — implement** per-server ordered lifecycle, bounded stderr/health, reconnect/dispose và terminal error isolation; không giữ lock chờ I/O vô hạn.
+- [ ] **Step 5 — focused + full suite**, xác nhận GREEN, không process test nào sót lại và scheduler tests hiện hữu vẫn pass.
+- [ ] **Step 6 — commit `fix(m5): harden MCP connection lifecycle`.**
+
+### Task 5: Interactive parent integration và service registration
+
+**Files:**
+- Modify: `CreatorFlow.Core/Agents/AgentTooling.cs`, `CreatorFlow.UI/Components/Canvas/AgentChat.razor`
+- Modify: `CreatorFlow.App/MauiProgram.cs`, `CreatorFlow.App.Linux/MauiProgram.cs`
+- Test: `CreatorFlow.Test/{AgentToolingTests,AgentDelegationServiceTests}.cs`
+
+**Interfaces:**
+- `AgentTooling.MergeTools(IEnumerable<AITool> builtInTools,IEnumerable<AITool> mcpTools) → List<AITool>`; built-ins giữ order, MCP sort theo exposed id, duplicate name = error.
+- Hosts đăng ký singleton `McpConfigurationStore`, `McpConnectionManager`, `McpToolGateway`; `McpConnectionManager` lazy, không tự start process khi app start nếu không có enabled tools.
+- AgentChat dùng `CreateInteractiveSnapshotAsync` trong agent-run lease, merge tools và hiển thị warnings riêng; delegation constructor/tool set không đổi.
+
+- [ ] **Step 1 — RED:** merge tests cho no-MCP backward compatibility, deterministic order/collision; integration seam chứng minh parent nhận MCP snapshot còn `AgentDelegationService.CreateReadOnlyTools` vẫn đúng 3 built-ins và 0 MCP.
+- [ ] **Step 2 — implement** merge + AgentChat warnings/snapshot; không gửi MCP ids vào built-in registry và không làm mất storyboard preview rollback/global lease.
+- [ ] **Step 3 — đăng ký services ở cả hai hosts**, giữ `AutomationManager.Start()` một lần; không config MCP thì snapshot empty.
+- [ ] **Step 4 — focused + full suite + npm + Windows/Linux builds tuần tự**, xác nhận GREEN/0 errors.
+- [ ] **Step 5 — commit `feat(m5): expose MCP tools to interactive parent`.**
+
+### Task 6: Skill manifest và skill-scoped Automation
+
+**Files:**
+- Modify: `CreatorFlow.Core/Skills/{SkillInstructionsBuilder,SkillLibrary}.cs`, `CreatorFlow.Core/Automations/AutomationManager.cs`
+- Test: `CreatorFlow.Test/{SkillInstructionsBuilderTests,SkillLibraryTests,AutomationManagerTests}.cs`
+
+**Interfaces:**
+- `SkillInstructionsBuilder.IsKnownTool` chấp nhận built-in hoặc `McpToolNaming.IsValidExposedId`; `BuildTools` trả built-ins theo legacy order rồi MCP ids Ordinal distinct.
+- `AutomationManager(ProjectStore,IChatClient,McpToolGateway? mcpTools=null)`; internal clock constructor giữ compatible và nhận optional gateway sau `utcNow`.
+- Trước model call: tách requested MCP ids, gọi `CreateAutomationSnapshotAsync`; `ExcludedTools = delegate_task + snapshot.ExcludedTools` distinct; `Failures` non-empty → run `Error`, không tạo model request.
+
+- [ ] **Step 1 — RED:** skill manifest accepts valid/rejects malformed MCP ids; BuildTools order; Automation allowed intersection, globally OFF/stale/missing gateway fail trước model, no-MCP skill không nhận global MCP tools, error vẫn release lock và next schedule đúng.
+- [ ] **Step 2 — chạy focused tests**, xác nhận FAIL; giữ toàn bộ existing Automation tests làm backward-compat gate.
+- [ ] **Step 3 — implement** validation/builder/manager integration; không cho `delegate_task` hoặc child delegation thay đổi, không auto fallback tool.
+- [ ] **Step 4 — focused + full suite**, xác nhận GREEN và không có duplicate run/backlog mới.
+- [ ] **Step 5 — commit `feat(m5): scope automation MCP tools through skills`.**
+
+### Task 7: `/mcp` management UI và host shutdown
+
+**Files:**
+- Create: `CreatorFlow.UI/Components/Pages/{Mcp.razor,Mcp.razor.css}`
+- Modify: `CreatorFlow.UI/Components/Layout/NavMenu.razor`
+- Modify: `CreatorFlow.App/{MauiProgram.cs,App.xaml.cs}`, `CreatorFlow.App.Linux/{MauiProgram.cs,App.cs}`
+- Modify/Create: focused shutdown tests nếu coordinator được tách khỏi host.
+
+**Interfaces:**
+- UI chỉ mutate qua `McpConfigurationStore`; sau Save/Delete/transport change gọi `McpConnectionManager.ReloadAsync`; `TestConnectionAsync` không bật server/tools.
+- `/mcp` không project selector; server list + editor + tool list + recent audit/errors; audit được aggregate qua `ProjectStore.ListProjects()` và mỗi entry có project label; secrets dùng password inputs và không render lại value vào status/audit.
+- Window `Destroying` + process-exit backstop: dừng `AutomationManager` trước rồi `McpConnectionManager.DisposeAsync`; shutdown một lần, bounded wait 5s ở synchronous process-exit path.
+
+- [ ] **Step 1:** implement Studio Dark responsive page theo spec wireframe: add/edit/delete stdio/HTTP, server switch, refresh/discover, từng tool switch, saved preferences, connection errors và permission rail; mọi mutation validate và surface lỗi.
+- [ ] **Step 2:** implement host shutdown hooks ở cả `App` heads, idempotent và không block vô hạn; không kill HTTP server/process không thuộc app sở hữu.
+- [ ] **Step 3 — chạy focused config/lifecycle tests + full suite**, xác nhận GREEN.
+- [ ] **Step 4 — `npm run build` rồi Windows/Linux builds tuần tự**, xác nhận 0 warnings/errors từ thay đổi mới; tự review keyboard focus, responsive một cột và secret fields.
+- [ ] **Step 5 — commit `feat(m5): add MCP management and shutdown lifecycle`.**
+
+### Task 8: Real-model acceptance trên cả hai transports
+
+**Files:**
+- Create: `specs/010-m5-3-mcp-client/run-real-acceptance.ps1`
+- Create: `specs/010-m5-3-mcp-client/evidence/{stdio,http}/`
+
+**Interfaces:**
+- Script tạo temporary console harness net10 reference `CreatorFlow.Core`; đọc LLM config từ `data/settings.json` mà không in/commit secrets; dùng temp workspace dưới approved temp root và test server thật từ T002.
+
+- [ ] **Step 1:** script chạy từng transport với server id `acceptance`, chỉ `echo` ON và unique message/token. Prompt yêu cầu model gọi `mcp__acceptance__echo` đúng một lần rồi trả kết quả.
+- [ ] **Step 2:** assert đúng một audit `Done`, original tool `echo`, session/response chứa token, không có denied/failure call; dispose manager và xác nhận stdio PID kết thúc.
+- [ ] **Step 3:** lưu mỗi transport: sanitized `server.json`, `discovered-tools.json`, `agent-session.json`, `mcp-call.json`, `acceptance.log`, `verification.json`; force-add logs và secret-scan cả source evidence lẫn temp logs trước commit.
+- [ ] **Step 4 — chạy script lần lượt `--transport stdio` và `--transport http`**, đọc verification JSON để xác nhận cả hai PASS; không thay bằng mock hoặc bỏ qua transport lỗi.
+- [ ] **Step 5 — commit `test(m5): add dual transport MCP model evidence`.**
+
+### Task 9: Full verification, whole-branch/security review và convergence
+
+**Files:**
+- Modify: `specs/010-m5-3-mcp-client/{tasks.md,checklists/requirements.md}`
+- Create: `docs/reviews/2026-12-07-m5-3-ocr-delegate-review.md`
+
+- [ ] **Step 1:** chạy `npm run build` → full native xUnit → Windows app build → Linux head build tuần tự; ghi exact totals/log paths và cleanup mọi test process.
+- [ ] **Step 2:** kiểm tra no-MCP backward compatibility, dual-transport evidence, process list và secret scan; chạy lại real acceptance nếu source liên quan đã đổi sau T008.
+- [ ] **Step 3:** whole-branch OCR Delegate + focused security review cho stdio env/process ownership, SSE downgrade, HTTPS, invocation deny race, skill scope, result bounds, redaction và shutdown. Fix Critical/Important bằng regression tests rồi scoped re-review.
+- [ ] **Step 4:** cập nhật tasks/checklist/final review, commit `docs(m5): complete MCP client review and convergence`; working tree sạch, chưa merge/push nếu user chưa chọn.
+
+## File Structure
+
+```text
+CreatorFlow.Core/Mcp/          # config, SDK sessions, gateway/policy, bounded audit
+CreatorFlow.McpTestServer/     # disposable real stdio/HTTP server; no production reference
+CreatorFlow.Test/Mcp/          # shared transport fixture + contract/lifecycle tests
+CreatorFlow.UI/Components/Pages/ # Mcp.razor(.css) và navigation integration
+specs/010-m5-3-mcp-client/     # single spec/plan/tasks/evidence source
+```
+
+## Self-Review
+
+- **Spec coverage:** FR-001/002 → T001/T007; FR-003/013 → T002; FR-004/005/008/011 → T003/T005; FR-006 → T005; FR-007 → T006; FR-009/010 → T004/T007; FR-012 → T007; FR-014 → T008; FR-015/SC-006 → T009.
+- **Type consistency:** `McpToolSnapshot`, gateway signatures và optional `McpToolGateway` được dùng cùng tên ở T003/T005/T006/T008; wrapper dùng đúng `AIFunctionArguments` và `McpClientTool.WithName`.
+- **Review focus:** SSE downgrade, environment inheritance, mid-run deny, identity drift, failure/lease/process cleanup và secret/output bounds đều có owning task/tests.
+- **Proportion:** plan giữ signatures/assertions/commands, không viết method bodies; test server và acceptance script là test tooling, không mở production subsystem mới.
