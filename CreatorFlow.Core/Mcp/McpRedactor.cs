@@ -9,6 +9,7 @@ public sealed class McpRedactor
 {
     internal const int MaximumPreviewLength = 4_000;
     private const string Redacted = "[REDACTED]";
+    private const int MaximumNestedJsonDepth = 32;
     private static readonly Regex SecretAssignment = new(
         "(?<prefix>[\\\"']?(?:authorization|api[_-]?key|apikey|token|secret|password)[\\\"']?\\s*[:=]\\s*)(?<value>\\\"(?:\\\\.|[^\\\"\\\\])*\\\"|'(?:\\\\.|[^'\\\\])*'|[^,;}\\]\\r\\n]+)",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled,
@@ -27,9 +28,30 @@ public sealed class McpRedactor
     }
 
     /// <summary>Redacts secret values and secret-looking assignments in arbitrary text.</summary>
-    public string? Redact(string? text)
+    public string? Redact(string? text) => string.IsNullOrEmpty(text) ? text : RedactScalar(text, depth: 0);
+
+    private string RedactScalar(string text, int depth)
     {
-        if (string.IsNullOrEmpty(text)) return text;
+        var redacted = RedactPlainText(text);
+        if (depth >= MaximumNestedJsonDepth) return redacted;
+        var trimmed = redacted.AsSpan().TrimStart();
+        if (trimmed.IsEmpty || trimmed[0] is not ('{' or '[')) return redacted;
+
+        try
+        {
+            var nested = JsonNode.Parse(redacted);
+            if (nested is not (JsonObject or JsonArray)) return redacted;
+            var serialized = RedactNode(nested, depth + 1)?.ToJsonString() ?? "";
+            return RedactPlainText(serialized);
+        }
+        catch (JsonException)
+        {
+            return redacted;
+        }
+    }
+
+    private string RedactPlainText(string text)
+    {
         var redacted = text;
         foreach (var secret in _configuredSecrets)
             redacted = redacted.Replace(secret, Redacted, StringComparison.Ordinal);
@@ -52,7 +74,7 @@ public sealed class McpRedactor
         try
         {
             var node = JsonSerializer.SerializeToNode(value, value.GetType());
-            RedactNodes(node);
+            node = RedactNode(node, depth: 0);
             serialized = node?.ToJsonString() ?? "";
         }
         catch (Exception error) when (error is JsonException or NotSupportedException or InvalidOperationException)
@@ -72,20 +94,38 @@ public sealed class McpRedactor
         return redacted[..length];
     }
 
-    private static void RedactNodes(JsonNode? node)
+    private JsonNode? RedactNode(JsonNode? node, int depth)
     {
         if (node is JsonArray array)
         {
-            foreach (var child in array) RedactNodes(child);
-            return;
+            for (var index = 0; index < array.Count; index++)
+            {
+                var child = array[index];
+                var redacted = RedactNode(child, depth);
+                if (!ReferenceEquals(child, redacted)) array[index] = redacted;
+            }
+            return array;
         }
 
-        if (node is not JsonObject obj) return;
-        foreach (var property in obj.ToArray())
+        if (node is JsonObject obj)
         {
-            if (IsSecretKey(property.Key)) obj[property.Key] = Redacted;
-            else RedactNodes(property.Value);
+            foreach (var property in obj.ToArray())
+            {
+                if (IsSecretKey(property.Key))
+                {
+                    obj[property.Key] = Redacted;
+                    continue;
+                }
+
+                var redacted = RedactNode(property.Value, depth);
+                if (!ReferenceEquals(property.Value, redacted)) obj[property.Key] = redacted;
+            }
+            return obj;
         }
+
+        if (node is JsonValue value && value.TryGetValue<string>(out var text))
+            return JsonValue.Create(RedactScalar(text, depth));
+        return node;
     }
 
     private static bool IsSecretKey(string key)

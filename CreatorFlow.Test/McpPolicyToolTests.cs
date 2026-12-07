@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Text;
 using System.Text.Json;
 using CreatorFlow.Core.Mcp;
 using CreatorFlow.Core.Workspace;
@@ -243,6 +244,81 @@ public class McpPolicyToolTests
         }
     }
 
+    [Theory]
+    [InlineData("quotes-and-backslash")]
+    [InlineData("control")]
+    [InlineData("unicode")]
+    public async Task InvokeAsync_ConfiguredSecretWithJsonEscapes_IsRemovedFromWholeAudit(string secretKind)
+    {
+        var (files, root) = CreateWorkspace();
+        try
+        {
+            var secret = SpecialSecret(secretKind);
+            var client = new FakeMcpClient
+            {
+                Handler = (_, _) => Task.FromResult(TextResult($"ordinary-result={secret}")),
+            };
+            var store = new McpCallAuditStore(files, [secret]);
+            var tool = CreatePolicy(client, store, () => true, TimeSpan.FromSeconds(1));
+
+            _ = await tool.InvokeAsync(new AIFunctionArguments
+            {
+                ["note"] = $"ordinary-argument={secret}",
+            }, TestContext.Current.CancellationToken);
+
+            var raw = await ReadSingleAuditRawAsync(root);
+            AssertSecretAbsentFromWholeAudit(raw, secret);
+            var audit = Assert.Single(await store.ListAsync(TestContext.Current.CancellationToken));
+            Assert.Contains("[REDACTED]", audit.ArgumentsPreview, StringComparison.Ordinal);
+            Assert.Contains("[REDACTED]", audit.ResultPreview, StringComparison.Ordinal);
+            AssertValidBoundedText(audit.ArgumentsPreview);
+            AssertValidBoundedText(audit.ResultPreview);
+        }
+        finally
+        {
+            Cleanup(root);
+        }
+    }
+
+    [Fact]
+    public async Task InvokeAsync_NestedJsonObjectAndArrayText_RedactsSecretKeysWithoutConfiguredValues()
+    {
+        const string password = "DUMMY-NESTED-PASSWORD-0e96";
+        const string token = "DUMMY-NESTED-TOKEN-b31a";
+        const string nestedObject = "{\"password\":\"" + password + "\",\"note\":\"keep-object\"}";
+        const string nestedArray = "[{\"token\":\"" + token + "\"},{\"note\":\"keep-array\"}]";
+        var (files, root) = CreateWorkspace();
+        try
+        {
+            var client = new FakeMcpClient
+            {
+                Handler = (_, _) => Task.FromResult(TextResult(nestedObject)),
+            };
+            var store = new McpCallAuditStore(files);
+            var tool = CreatePolicy(client, store, () => true, TimeSpan.FromSeconds(1));
+
+            _ = await tool.InvokeAsync(new AIFunctionArguments
+            {
+                ["payload"] = nestedArray,
+            }, TestContext.Current.CancellationToken);
+
+            var raw = await ReadSingleAuditRawAsync(root);
+            AssertSecretAbsentFromWholeAudit(raw, password);
+            AssertSecretAbsentFromWholeAudit(raw, token);
+            var audit = Assert.Single(await store.ListAsync(TestContext.Current.CancellationToken));
+            Assert.Contains("keep-object", audit.ResultPreview, StringComparison.Ordinal);
+            Assert.Contains("keep-array", audit.ArgumentsPreview, StringComparison.Ordinal);
+            Assert.Contains("[REDACTED]", audit.ArgumentsPreview, StringComparison.Ordinal);
+            Assert.Contains("[REDACTED]", audit.ResultPreview, StringComparison.Ordinal);
+            AssertValidBoundedText(audit.ArgumentsPreview);
+            AssertValidBoundedText(audit.ResultPreview);
+        }
+        finally
+        {
+            Cleanup(root);
+        }
+    }
+
     [Fact]
     public async Task InvokeAsync_ThrownError_IsRedactedInAudit()
     {
@@ -338,6 +414,67 @@ public class McpPolicyToolTests
     {
         var path = Assert.Single(Directory.GetFiles(Path.Combine(root, "mcpCalls"), "*.json"));
         return await File.ReadAllTextAsync(path, TestContext.Current.CancellationToken);
+    }
+
+    private static string SpecialSecret(string kind) => kind switch
+    {
+        "quotes-and-backslash" => "DUMMY-\"quote\"-\\server\\path-SECRET",
+        "control" => "DUMMY-line1\r\nline2\t\u0001-SECRET",
+        "unicode" => "DUMMY-🌱-ả-秘密-SECRET",
+        _ => throw new ArgumentOutOfRangeException(nameof(kind)),
+    };
+
+    private static void AssertSecretAbsentFromWholeAudit(string rawAudit, string secret)
+    {
+        Assert.DoesNotContain(secret, rawAudit, StringComparison.Ordinal);
+        var encoded = secret;
+        for (var depth = 0; depth < 4; depth++)
+        {
+            encoded = JsonSerializer.Serialize(encoded)[1..^1];
+            Assert.DoesNotContain(encoded, rawAudit, StringComparison.OrdinalIgnoreCase);
+        }
+
+        using var audit = JsonDocument.Parse(rawAudit);
+        AssertDecodedJsonSecretFree(audit.RootElement, secret);
+    }
+
+    private static void AssertDecodedJsonSecretFree(JsonElement element, string secret)
+    {
+        switch (element.ValueKind)
+        {
+            case JsonValueKind.Object:
+                foreach (var property in element.EnumerateObject())
+                    AssertDecodedJsonSecretFree(property.Value, secret);
+                break;
+            case JsonValueKind.Array:
+                foreach (var child in element.EnumerateArray()) AssertDecodedJsonSecretFree(child, secret);
+                break;
+            case JsonValueKind.String:
+                var value = element.GetString()!;
+                Assert.DoesNotContain(secret, value, StringComparison.Ordinal);
+                var trimmed = value.AsSpan().TrimStart();
+                if (!trimmed.IsEmpty && trimmed[0] is '{' or '[')
+                {
+                    try
+                    {
+                        using var nested = JsonDocument.Parse(value);
+                        AssertDecodedJsonSecretFree(nested.RootElement, secret);
+                    }
+                    catch (JsonException)
+                    {
+                        // Bounded previews can intentionally end before a complete JSON document.
+                    }
+                }
+                break;
+        }
+    }
+
+    private static void AssertValidBoundedText(string? preview)
+    {
+        Assert.NotNull(preview);
+        Assert.True(preview.Length <= 4_000);
+        _ = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true)
+            .GetBytes(preview);
     }
 
     private static void Cleanup(string root)
