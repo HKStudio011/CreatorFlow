@@ -1,3 +1,5 @@
+using CreatorFlow.Core.Mcp;
+
 namespace CreatorFlow.Core.Workspace;
 
 /// <summary>
@@ -27,6 +29,9 @@ public sealed class AppSettings
 
     /// <summary>UI language code (e.g. <c>vi</c>, <c>en</c>).</summary>
     public string Language { get; set; } = "vi";
+
+    /// <summary>Global MCP server definitions and their saved tool permissions.</summary>
+    public List<McpServerDefinition> McpServers { get; set; } = [];
 
     /// <summary>Absolute path of the settings file this instance is bound to. Not serialized.</summary>
     [System.Text.Json.Serialization.JsonIgnore]
@@ -67,6 +72,7 @@ public sealed class AppSettings
         var files = new WorkspaceFiles(directory);
         var fileName = Path.GetFileName(settingsPath);
         var values = files.ReadJsonAsync<AppSettings>(fileName).GetAwaiter().GetResult();
+        values.McpServers ??= [];
         values.SettingsPath = settingsPath;
         return values;
     }
