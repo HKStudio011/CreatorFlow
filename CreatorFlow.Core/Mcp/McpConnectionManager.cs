@@ -103,7 +103,15 @@ public sealed class McpConnectionManager : IAsyncDisposable
         }
     }
 
-    private static IReadOnlyList<McpToolDescriptor> CreateDescriptors(
+    internal async Task<IReadOnlyList<McpClientTool>> ListToolsForPolicyAsync(
+        McpServerDefinition server, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(server);
+        var session = await GetOrConnectAsync(server, cancellationToken).ConfigureAwait(false);
+        return await session.ListToolsAsync(cancellationToken).ConfigureAwait(false);
+    }
+
+    internal static IReadOnlyList<McpToolDescriptor> CreateDescriptors(
         McpServerDefinition server, IReadOnlyList<McpClientTool> tools)
     {
         if (tools.Count > MaximumDiscoveredTools)

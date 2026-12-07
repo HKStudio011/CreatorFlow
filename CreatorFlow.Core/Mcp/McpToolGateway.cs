@@ -1,0 +1,257 @@
+using CreatorFlow.Core.Workspace;
+using Microsoft.Extensions.AI;
+using ModelContextProtocol.Client;
+
+namespace CreatorFlow.Core.Mcp;
+
+/// <summary>Creates deterministic per-run MCP tool snapshots from current global policy and discovery.</summary>
+public sealed class McpToolGateway
+{
+    private const string McpPrefix = "mcp__";
+    private readonly McpConfigurationStore _store;
+    private readonly McpConnectionManager _connections;
+
+    /// <summary>Binds the gateway to global configuration and the shared connection cache.</summary>
+    public McpToolGateway(McpConfigurationStore store, McpConnectionManager connections)
+    {
+        ArgumentNullException.ThrowIfNull(store);
+        ArgumentNullException.ThrowIfNull(connections);
+        _store = store;
+        _connections = connections;
+    }
+
+    /// <summary>Creates a snapshot containing every globally enabled and currently discovered MCP tool.</summary>
+    public async Task<McpToolSnapshot> CreateInteractiveSnapshotAsync(
+        IWorkspaceFiles files,
+        string sessionId,
+        CancellationToken ct)
+    {
+        ValidateContext(files, sessionId);
+        var tools = new List<AITool>();
+        var warnings = new List<string>();
+        var excluded = new List<string>();
+        foreach (var server in _store.List().OrderBy(server => server.Id, StringComparer.Ordinal))
+        {
+            var enabledIds = server.EnabledTools ?? [];
+            if (!server.Enabled)
+            {
+                foreach (var exposedId in enabledIds)
+                {
+                    excluded.Add(exposedId);
+                    warnings.Add($"MCP tool '{exposedId}' was excluded because server '{server.Id}' is disabled.");
+                }
+                continue;
+            }
+
+            if (enabledIds.Count == 0) continue;
+            try
+            {
+                var discovery = await DiscoverAsync(server, ct).ConfigureAwait(false);
+                var discoveredIds = new HashSet<string>(StringComparer.Ordinal);
+                foreach (var descriptor in discovery.Descriptors)
+                {
+                    discoveredIds.Add(descriptor.ExposedId);
+                    if (descriptor.Enabled)
+                    {
+                        tools.Add(CreatePolicyTool(
+                            files,
+                            server,
+                            discovery.RawByOriginalName[descriptor.OriginalName],
+                            descriptor.ExposedId,
+                            new McpCallAuditContext(sessionId, AutomationRunId: null)));
+                    }
+                    else
+                    {
+                        excluded.Add(descriptor.ExposedId);
+                    }
+                }
+
+                foreach (var savedId in enabledIds.Where(id => !discoveredIds.Contains(id)))
+                {
+                    excluded.Add(savedId);
+                    warnings.Add($"MCP tool '{savedId}' was excluded because it is no longer available.");
+                }
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception error)
+            {
+                foreach (var exposedId in enabledIds) excluded.Add(exposedId);
+                warnings.Add($"MCP server '{server.Id}' tools were excluded: {RedactError(server, error)}");
+            }
+        }
+
+        return CreateSnapshot(tools, warnings, excluded, failures: []);
+    }
+
+    /// <summary>Creates a fail-closed snapshot for the MCP identities requested by an automation skill.</summary>
+    public async Task<McpToolSnapshot> CreateAutomationSnapshotAsync(
+        IWorkspaceFiles files,
+        string sessionId,
+        string automationRunId,
+        IEnumerable<string> requestedToolIds,
+        CancellationToken ct)
+    {
+        ValidateContext(files, sessionId);
+        ArgumentException.ThrowIfNullOrWhiteSpace(automationRunId);
+        ArgumentNullException.ThrowIfNull(requestedToolIds);
+        var tools = new List<AITool>();
+        var excluded = new List<string>();
+        var failures = new List<string>();
+        var requested = requestedToolIds
+            .Where(id => id is not null && id.StartsWith(McpPrefix, StringComparison.Ordinal))
+            .Distinct(StringComparer.Ordinal)
+            .OrderBy(id => id, StringComparer.Ordinal)
+            .ToArray();
+        foreach (var invalidId in requested.Where(id => !McpToolNaming.IsValidExposedId(id)))
+            AddFailure(invalidId, "its exposed identity is invalid", excluded, failures);
+
+        var validRequests = requested.Where(McpToolNaming.IsValidExposedId).ToArray();
+        var servers = _store.List();
+        foreach (var group in validRequests.GroupBy(McpToolNaming.TryGetServerId))
+        {
+            var server = servers.FirstOrDefault(candidate =>
+                string.Equals(candidate.Id, group.Key, StringComparison.Ordinal));
+            if (server is null)
+            {
+                foreach (var exposedId in group)
+                    AddFailure(exposedId, "its server is deleted or unavailable", excluded, failures);
+                continue;
+            }
+
+            var candidates = new List<string>();
+            foreach (var exposedId in group)
+            {
+                if (!server.Enabled)
+                    AddFailure(exposedId, $"server '{server.Id}' is disabled", excluded, failures);
+                else if (!(server.EnabledTools ?? []).Contains(exposedId, StringComparer.Ordinal))
+                    AddFailure(exposedId, "it is denied by global tool policy", excluded, failures);
+                else
+                    candidates.Add(exposedId);
+            }
+
+            if (candidates.Count == 0) continue;
+            try
+            {
+                var discovery = await DiscoverAsync(server, ct).ConfigureAwait(false);
+                var candidateIds = new HashSet<string>(candidates, StringComparer.Ordinal);
+                var resolvedIds = new HashSet<string>(StringComparer.Ordinal);
+                foreach (var descriptor in discovery.Descriptors)
+                {
+                    if (!candidateIds.Contains(descriptor.ExposedId) || !descriptor.Enabled) continue;
+                    resolvedIds.Add(descriptor.ExposedId);
+                    tools.Add(CreatePolicyTool(
+                        files,
+                        server,
+                        discovery.RawByOriginalName[descriptor.OriginalName],
+                        descriptor.ExposedId,
+                        new McpCallAuditContext(sessionId, automationRunId)));
+                }
+
+                foreach (var exposedId in candidates.Where(id => !resolvedIds.Contains(id)))
+                    AddFailure(exposedId, "it is no longer discovered by the server", excluded, failures);
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception error)
+            {
+                foreach (var exposedId in candidates)
+                    AddFailure(exposedId, RedactError(server, error), excluded, failures);
+            }
+        }
+
+        return CreateSnapshot(
+            failures.Count == 0 ? tools : [],
+            warnings: [],
+            excluded,
+            failures);
+    }
+
+    private async Task<ServerDiscovery> DiscoverAsync(McpServerDefinition server, CancellationToken ct)
+    {
+        var rawTools = await _connections.ListToolsForPolicyAsync(server, ct).ConfigureAwait(false);
+        var descriptors = McpConnectionManager.CreateDescriptors(server, rawTools);
+        return new ServerDiscovery(
+            descriptors,
+            rawTools.ToDictionary(tool => tool.ProtocolTool.Name, StringComparer.Ordinal));
+    }
+
+    private McpPolicyTool CreatePolicyTool(
+        IWorkspaceFiles files,
+        McpServerDefinition server,
+        McpClientTool inner,
+        string exposedId,
+        McpCallAuditContext context) =>
+        new(
+            inner,
+            exposedId,
+            () => IsInvocationAllowed(server.Id, exposedId),
+            TimeSpan.FromSeconds(server.CallTimeoutSeconds),
+            new McpCallAuditStore(files, ConfiguredSecrets(server)),
+            context);
+
+    private bool IsInvocationAllowed(string serverId, string exposedId)
+    {
+        try
+        {
+            var current = _store.GetRequired(serverId);
+            return current.Enabled &&
+                (current.EnabledTools ?? []).Contains(exposedId, StringComparer.Ordinal);
+        }
+        catch (KeyNotFoundException)
+        {
+            return false;
+        }
+    }
+
+    private static McpToolSnapshot CreateSnapshot(
+        IEnumerable<AITool> tools,
+        IEnumerable<string> warnings,
+        IEnumerable<string> excluded,
+        IEnumerable<string> failures) =>
+        new(
+            tools.OrderBy(tool => tool.Name, StringComparer.Ordinal).ToArray(),
+            Sorted(warnings),
+            Sorted(excluded),
+            Sorted(failures));
+
+    private static string[] Sorted(IEnumerable<string> values) => values
+        .Distinct(StringComparer.Ordinal)
+        .OrderBy(value => value, StringComparer.Ordinal)
+        .ToArray();
+
+    private static void AddFailure(
+        string exposedId,
+        string reason,
+        ICollection<string> excluded,
+        ICollection<string> failures)
+    {
+        excluded.Add(exposedId);
+        failures.Add($"Required MCP tool '{exposedId}' is unavailable because {reason}.");
+    }
+
+    private static string RedactError(McpServerDefinition server, Exception error) =>
+        new McpRedactor(ConfiguredSecrets(server)).RedactAndCap(error.Message) ?? "Unknown MCP discovery error.";
+
+    private static string[] ConfiguredSecrets(McpServerDefinition server)
+    {
+        IEnumerable<string> secrets = [];
+        if (server.Environment is not null) secrets = secrets.Concat(server.Environment.Values);
+        if (server.Headers is not null) secrets = secrets.Concat(server.Headers.Values);
+        return secrets.Where(value => !string.IsNullOrEmpty(value)).Distinct(StringComparer.Ordinal).ToArray();
+    }
+
+    private static void ValidateContext(IWorkspaceFiles files, string sessionId)
+    {
+        ArgumentNullException.ThrowIfNull(files);
+        ArgumentException.ThrowIfNullOrWhiteSpace(sessionId);
+    }
+
+    private sealed record ServerDiscovery(
+        IReadOnlyList<McpToolDescriptor> Descriptors,
+        IReadOnlyDictionary<string, McpClientTool> RawByOriginalName);
+}

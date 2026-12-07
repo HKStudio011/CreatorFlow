@@ -1,0 +1,126 @@
+using System.Diagnostics;
+using Microsoft.Extensions.AI;
+using ModelContextProtocol.Client;
+
+namespace CreatorFlow.Core.Mcp;
+
+/// <summary>Enforces current invocation policy, timeout, result bounds and redacted audit around one MCP tool.</summary>
+public sealed class McpPolicyTool : DelegatingAIFunction
+{
+    private readonly string _serverId;
+    private readonly string _originalName;
+    private readonly string _exposedId;
+    private readonly Func<bool> _isInvocationAllowed;
+    private readonly TimeSpan _callTimeout;
+    private readonly McpCallAuditStore _audits;
+    private readonly McpCallAuditContext _context;
+
+    /// <summary>Wraps an SDK tool without changing the original protocol identity used for invocation.</summary>
+    public McpPolicyTool(
+        McpClientTool inner,
+        string exposedId,
+        Func<bool> isInvocationAllowed,
+        TimeSpan callTimeout,
+        McpCallAuditStore auditStore,
+        McpCallAuditContext context)
+        : base(Rename(inner, exposedId))
+    {
+        ArgumentNullException.ThrowIfNull(isInvocationAllowed);
+        ArgumentNullException.ThrowIfNull(auditStore);
+        ArgumentNullException.ThrowIfNull(context);
+        ArgumentException.ThrowIfNullOrWhiteSpace(context.SessionId);
+        if (callTimeout <= TimeSpan.Zero) throw new ArgumentOutOfRangeException(nameof(callTimeout));
+        _serverId = McpToolNaming.TryGetServerId(exposedId)!;
+        _originalName = inner.ProtocolTool.Name;
+        _exposedId = exposedId;
+        _isInvocationAllowed = isInvocationAllowed;
+        _callTimeout = callTimeout;
+        _audits = auditStore;
+        _context = context;
+    }
+
+    /// <inheritdoc />
+    protected override async ValueTask<object?> InvokeCoreAsync(
+        AIFunctionArguments arguments,
+        CancellationToken cancellationToken)
+    {
+        var stopwatch = Stopwatch.StartNew();
+        var audit = new McpCallAudit
+        {
+            ServerId = _serverId,
+            OriginalName = _originalName,
+            ExposedId = _exposedId,
+            SessionId = _context.SessionId,
+            AutomationRunId = _context.AutomationRunId,
+            Status = McpCallAuditStatus.Done,
+            StartedUtc = DateTime.UtcNow,
+            ArgumentsPreview = _audits.CreatePreview(arguments),
+        };
+        object? result = null;
+        try
+        {
+            if (!_isInvocationAllowed())
+            {
+                audit.Status = McpCallAuditStatus.Denied;
+                audit.ErrorCategory = "PolicyDenied";
+                throw new InvalidOperationException(
+                    $"MCP tool '{_exposedId}' is disabled or no longer available.");
+            }
+
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            timeout.CancelAfter(_callTimeout);
+            try
+            {
+                result = await base.InvokeCoreAsync(arguments, timeout.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException error) when (
+                !cancellationToken.IsCancellationRequested && timeout.IsCancellationRequested)
+            {
+                throw new TimeoutException(
+                    $"MCP tool '{_exposedId}' timed out after {_callTimeout.TotalSeconds:0.###} seconds.", error);
+            }
+
+            McpResultBudget.EnsureWithinBudget(result);
+            if (McpResultBudget.IsErrorResult(result))
+            {
+                audit.Status = McpCallAuditStatus.Error;
+                audit.ErrorCategory = "ToolError";
+                audit.ErrorMessage = _audits.CreatePreview(result);
+            }
+
+            return result;
+        }
+        catch (Exception error)
+        {
+            if (audit.Status != McpCallAuditStatus.Denied)
+                audit.Status = McpCallAuditStatus.Error;
+            audit.ErrorCategory ??= error switch
+            {
+                TimeoutException => "Timeout",
+                NotSupportedException => "UnsupportedContent",
+                InvalidDataException => "ResultTooLarge",
+                OperationCanceledException => "Cancelled",
+                _ => error.GetType().Name,
+            };
+            audit.ErrorMessage = error.Message;
+            throw;
+        }
+        finally
+        {
+            stopwatch.Stop();
+            audit.CompletedUtc = DateTime.UtcNow;
+            audit.DurationMs = stopwatch.ElapsedMilliseconds;
+            audit.ResultPreview = _audits.CreatePreview(result);
+            audit.ErrorMessage = _audits.RedactMessage(audit.ErrorMessage);
+            await _audits.SaveAsync(audit, CancellationToken.None).ConfigureAwait(false);
+        }
+    }
+
+    private static McpClientTool Rename(McpClientTool inner, string exposedId)
+    {
+        ArgumentNullException.ThrowIfNull(inner);
+        if (!McpToolNaming.IsValidExposedId(exposedId))
+            throw new ArgumentException("The exposed MCP tool id is invalid.", nameof(exposedId));
+        return inner.WithName(exposedId);
+    }
+}
