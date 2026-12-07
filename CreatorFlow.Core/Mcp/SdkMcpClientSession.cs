@@ -27,6 +27,24 @@ public sealed class SdkMcpClientSession : IMcpClientSession
     public async ValueTask DisposeAsync()
     {
         if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
+        if (_ownedTransport is DirectStdioClientTransport directStdio)
+        {
+            using var deadline = new CancellationTokenSource(directStdio.ShutdownTimeout);
+            try
+            {
+                await _client.DisposeAsync().AsTask().WaitAsync(deadline.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (deadline.IsCancellationRequested)
+            {
+                // The transport receives the same expired deadline and must kill cleanup immediately.
+            }
+            finally
+            {
+                await directStdio.DisposeAsync(deadline.Token).ConfigureAwait(false);
+            }
+            return;
+        }
+
         try
         {
             await _client.DisposeAsync().ConfigureAwait(false);

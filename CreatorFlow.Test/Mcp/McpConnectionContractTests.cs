@@ -48,6 +48,50 @@ public class McpConnectionContractTests
         if (transport == "stdio") await AssertProcessExitedAsync(serverProcessId!, ct);
     }
 
+    [Fact]
+    public async Task StdioDispose_UnresponsiveServer_KillsTreeWithinSharedDeadline()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var fixture = new McpTransportFixture();
+        string? serverProcessId = null;
+        string? childProcessId = null;
+        try
+        {
+            var definition = await fixture.StartAsync("stdio", enabled: true, ct, unresponsiveStdio: true);
+            await using var transport = new DirectStdioClientTransport(
+                SdkMcpClientSessionFactory.CreateStdioOptions(definition));
+            var client = await McpClient.CreateAsync(transport, cancellationToken: ct);
+            await using var session = new SdkMcpClientSession(new DelayedDisposeMcpClient(client), transport);
+            var tools = await client.ListToolsAsync(cancellationToken: ct);
+            serverProcessId = ReadSingleText(await Assert.Single(tools, tool => tool.ProtocolTool.Name == "process_id")
+                .CallAsync(cancellationToken: ct));
+            childProcessId = ReadSingleText(await Assert.Single(tools, tool => tool.ProtocolTool.Name == "context_value")
+                .CallAsync(new Dictionary<string, object?> { ["name"] = "CREATORFLOW_TEST_CHILD_PID" }, cancellationToken: ct));
+            Assert.NotEqual(serverProcessId, childProcessId);
+
+            // The 10s deadline has 2s for CI scheduling; a separate 20s watchdog prevents a hung test.
+            var stopwatch = Stopwatch.StartNew();
+            var disposal = session.DisposeAsync().AsTask();
+            var watchdog = Task.Delay(TimeSpan.FromSeconds(20), ct);
+            var completed = await Task.WhenAny(disposal, watchdog);
+            Assert.True(completed == disposal, "Stdio disposal exceeded the 20s outer watchdog.");
+            await disposal;
+            stopwatch.Stop();
+            Assert.True(
+                stopwatch.Elapsed <= TimeSpan.FromSeconds(12),
+                $"Stdio disposal took {stopwatch.Elapsed.TotalSeconds:F2}s; the shared budget is 10s plus 2s scheduling tolerance.");
+        }
+        finally
+        {
+            await CleanupProcessTreeAsync(serverProcessId);
+            await CleanupProcessTreeAsync(childProcessId);
+            await fixture.DisposeAsync();
+        }
+
+        await AssertProcessExitedAsync(serverProcessId!, ct);
+        await AssertProcessExitedAsync(childProcessId!, ct);
+    }
+
     [Theory]
     [InlineData("stdio")]
     [InlineData("http")]
@@ -302,6 +346,21 @@ public class McpConnectionContractTests
     private static string ReadSingleText(CallToolResult result) =>
         Assert.IsType<TextContentBlock>(Assert.Single(result.Content)).Text;
 
+    private static async Task CleanupProcessTreeAsync(string? processId)
+    {
+        if (!int.TryParse(processId, out var pid)) return;
+        try
+        {
+            using var process = Process.GetProcessById(pid);
+            if (!process.HasExited) process.Kill(entireProcessTree: true);
+            await process.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(2));
+        }
+        catch
+        {
+            // Best-effort backstop after the assertion path; never leave a fixture running.
+        }
+    }
+
     private static async Task AssertProcessExitedAsync(string processId, CancellationToken cancellationToken)
     {
         var pid = int.Parse(processId, System.Globalization.CultureInfo.InvariantCulture);
@@ -328,6 +387,40 @@ public class McpConnectionContractTests
         tool.ProtocolTool.Name = "invalid name";
         return [tool];
     }
+
+#pragma warning disable MCPEXP001, MCPEXP002
+    private sealed class DelayedDisposeMcpClient(McpClient inner) : McpClient
+    {
+        public override ServerCapabilities ServerCapabilities => inner.ServerCapabilities;
+        public override Implementation? ServerInfo => inner.ServerInfo;
+        public override string? ServerInstructions => inner.ServerInstructions;
+        public override string? SessionId => inner.SessionId;
+        public override string? NegotiatedProtocolVersion => inner.NegotiatedProtocolVersion;
+        public override Task<ClientCompletionDetails> Completion => inner.Completion;
+
+        public override ValueTask<IDictionary<string, InputResponse>> ResolveInputRequestsAsync(
+            IDictionary<string, InputRequest> inputRequests, CancellationToken cancellationToken) =>
+            inner.ResolveInputRequestsAsync(inputRequests, cancellationToken);
+
+        public override Task<JsonRpcResponse> SendRequestAsync(
+            JsonRpcRequest request, CancellationToken cancellationToken = default) =>
+            inner.SendRequestAsync(request, cancellationToken);
+
+        public override Task SendMessageAsync(
+            JsonRpcMessage message, CancellationToken cancellationToken = default) =>
+            inner.SendMessageAsync(message, cancellationToken);
+
+        public override IAsyncDisposable RegisterNotificationHandler(
+            string method, Func<JsonRpcNotification, CancellationToken, ValueTask> handler) =>
+            inner.RegisterNotificationHandler(method, handler);
+
+        public override async ValueTask DisposeAsync()
+        {
+            await Task.Delay(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+            await inner.DisposeAsync();
+        }
+    }
+#pragma warning restore MCPEXP001, MCPEXP002
 
     private sealed class FixedSessionFactory(IReadOnlyList<McpClientTool> tools) : IMcpClientSessionFactory
     {

@@ -22,6 +22,8 @@ internal sealed class DirectStdioClientTransport : IClientTransport, IAsyncDispo
 
     public string Name => _options.Name ?? "stdio-direct";
 
+    internal TimeSpan ShutdownTimeout => _options.ShutdownTimeout;
+
     public async Task<ITransport> ConnectAsync(CancellationToken cancellationToken = default)
     {
         ObjectDisposedException.ThrowIf(_disposed != 0, this);
@@ -45,7 +47,11 @@ internal sealed class DirectStdioClientTransport : IClientTransport, IAsyncDispo
         }
         catch
         {
-            if (process is not null) await ShutdownProcessAsync(process).ConfigureAwait(false);
+            if (process is not null)
+            {
+                using var deadline = new CancellationTokenSource(_options.ShutdownTimeout);
+                await ShutdownProcessAsync(process, deadline.Token).ConfigureAwait(false);
+            }
             _process = null;
             throw;
         }
@@ -87,33 +93,57 @@ internal sealed class DirectStdioClientTransport : IClientTransport, IAsyncDispo
     public async ValueTask DisposeAsync()
     {
         if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
-        await _lifecycle.WaitAsync().ConfigureAwait(false);
+        using var deadline = new CancellationTokenSource(_options.ShutdownTimeout);
+        await DisposeCoreAsync(deadline.Token).ConfigureAwait(false);
+    }
+
+    internal async ValueTask DisposeAsync(CancellationToken cancellationToken)
+    {
+        if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
+        await DisposeCoreAsync(cancellationToken).ConfigureAwait(false);
+    }
+
+    private async Task DisposeCoreAsync(CancellationToken cancellationToken)
+    {
+        var lockTaken = false;
         try
         {
+            try
+            {
+                await _lifecycle.WaitAsync(cancellationToken).ConfigureAwait(false);
+                lockTaken = true;
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                // Even with no time remaining, process cleanup must continue without waiting for the lock.
+            }
+
             var process = _process;
             _process = null;
-            if (process is not null) await ShutdownProcessAsync(process).ConfigureAwait(false);
+            if (process is not null) await ShutdownProcessAsync(process, cancellationToken).ConfigureAwait(false);
         }
         finally
         {
-            _lifecycle.Release();
-            _lifecycle.Dispose();
+            if (lockTaken)
+            {
+                _lifecycle.Release();
+                _lifecycle.Dispose();
+            }
         }
     }
 
-    private async Task ShutdownProcessAsync(Process process)
+    private async Task ShutdownProcessAsync(Process process, CancellationToken cancellationToken)
     {
         try
         {
             CloseStandardInput(process);
             if (IsRunning(process))
             {
-                using var timeout = new CancellationTokenSource(_options.ShutdownTimeout);
                 try
                 {
-                    await process.WaitForExitAsync(timeout.Token).ConfigureAwait(false);
+                    await process.WaitForExitAsync(cancellationToken).ConfigureAwait(false);
                 }
-                catch (OperationCanceledException) when (timeout.IsCancellationRequested)
+                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
                 {
                     Kill(process);
                 }
@@ -126,18 +156,25 @@ internal sealed class DirectStdioClientTransport : IClientTransport, IAsyncDispo
                 if (IsRunning(process))
                 {
                     Kill(process);
-                    await process.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(5)).ConfigureAwait(false);
+                    try
+                    {
+                        await process.WaitForExitAsync(cancellationToken).ConfigureAwait(false);
+                    }
+                    catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                    {
+                        // The shared deadline has expired; the kill has already been signalled.
+                    }
                 }
             }
             finally
             {
                 try
                 {
-                    await _stderrPump.WaitAsync(TimeSpan.FromSeconds(1)).ConfigureAwait(false);
+                    await _stderrPump.WaitAsync(cancellationToken).ConfigureAwait(false);
                 }
                 catch
                 {
-                    // The process has already been signalled and the process handle is released below.
+                    // Stderr draining may only use time remaining on the shared deadline.
                 }
                 finally
                 {

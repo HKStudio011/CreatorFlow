@@ -5,16 +5,58 @@ using Microsoft.AspNetCore.Hosting.Server.Features;
 using ModelContextProtocol.AspNetCore;
 using ModelContextProtocol.Server;
 
-if (args.Length == 2 && args[0] == "--transport" && args[1] == "stdio")
+if (args.Length == 1 && args[0] == "--child")
 {
-    var builder = Host.CreateApplicationBuilder(args);
-    builder.Logging.ClearProviders();
-    builder.Logging.AddConsole(options => options.LogToStandardErrorThreshold = LogLevel.Trace);
-    builder.Services.AddMcpServer()
-        .WithStdioServerTransport()
-        .WithTools<AcceptanceTools>();
+    await Task.Delay(Timeout.InfiniteTimeSpan);
+    return;
+}
 
-    await builder.Build().RunAsync();
+if (args.Length == 2 && args[0] == "--transport" && args[1] is "stdio" or "stdio-unresponsive")
+{
+    var unresponsive = args[1] == "stdio-unresponsive";
+    System.Diagnostics.Process? child = null;
+    try
+    {
+        if (unresponsive)
+        {
+            var childStartInfo = new System.Diagnostics.ProcessStartInfo
+            {
+                FileName = Environment.ProcessPath ?? "dotnet",
+                UseShellExecute = false,
+                CreateNoWindow = true,
+            };
+            childStartInfo.ArgumentList.Add(typeof(AcceptanceTools).Assembly.Location);
+            childStartInfo.ArgumentList.Add("--child");
+            child = System.Diagnostics.Process.Start(childStartInfo)
+                ?? throw new InvalidOperationException("Could not start the unresponsive child fixture.");
+            Environment.SetEnvironmentVariable("CREATORFLOW_TEST_CHILD_PID", child.Id.ToString());
+        }
+
+        var builder = Host.CreateApplicationBuilder(args);
+        builder.Logging.ClearProviders();
+        builder.Logging.AddConsole(options => options.LogToStandardErrorThreshold = LogLevel.Trace);
+        builder.Services.AddMcpServer()
+            .WithStdioServerTransport()
+            .WithTools<AcceptanceTools>();
+
+        await builder.Build().RunAsync();
+        if (unresponsive) await Task.Delay(Timeout.InfiniteTimeSpan);
+    }
+    finally
+    {
+        if (child is not null)
+        {
+            try
+            {
+                if (!child.HasExited) child.Kill(entireProcessTree: true);
+            }
+            catch (InvalidOperationException)
+            {
+                // The child exited before fixture cleanup.
+            }
+            child.Dispose();
+        }
+    }
     return;
 }
 

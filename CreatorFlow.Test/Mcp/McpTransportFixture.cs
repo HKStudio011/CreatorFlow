@@ -16,7 +16,8 @@ internal sealed class McpTransportFixture : IAsyncDisposable
     private Task _stderr = Task.CompletedTask;
     private int _disposed;
 
-    public async Task<McpServerDefinition> StartAsync(string transport, bool enabled, CancellationToken cancellationToken)
+    public async Task<McpServerDefinition> StartAsync(
+        string transport, bool enabled, CancellationToken cancellationToken, bool unresponsiveStdio = false)
     {
         var dllPath = ResolveServerDllPath();
         var definition = new McpServerDefinition
@@ -33,7 +34,7 @@ internal sealed class McpTransportFixture : IAsyncDisposable
             case "stdio":
                 definition.Transport = McpTransportType.Stdio;
                 definition.Command = "dotnet";
-                definition.Arguments = [dllPath, "--transport", "stdio"];
+                definition.Arguments = [dllPath, "--transport", unresponsiveStdio ? "stdio-unresponsive" : "stdio"];
                 definition.WorkingDirectory = Path.GetDirectoryName(dllPath);
                 definition.Environment = new Dictionary<string, string>
                 {
