@@ -1,9 +1,11 @@
 using System.Runtime.CompilerServices;
 using CreatorFlow.Core.Agents;
 using CreatorFlow.Core.Canvas;
+using CreatorFlow.Core.Mcp;
 using CreatorFlow.Core.Storyboard;
 using CreatorFlow.Core.Workspace;
 using Microsoft.Extensions.AI;
+using ModelContextProtocol.Client;
 
 namespace CreatorFlow.Test;
 
@@ -64,25 +66,84 @@ public class AgentDelegationServiceTests
     }
 
     [Fact]
-    public async Task DelegateAsync_ParentMcpSnapshot_DoesNotChangeReadOnlyChildTools()
+    public async Task ParentRun_McpSnapshotAndDelegation_IsolatesChildTools()
     {
+        const string exposedId = "mcp__local__echo";
         using var fixture = new Fixture();
-        var parentTools = AgentTooling.MergeTools(
-            [CreateParentTool("delegate_task")],
-            [CreateParentTool("mcp__local__echo")]);
-        Assert.Equal(
-            ["delegate_task", "mcp__local__echo"],
-            parentTools.Select(tool => tool.Name));
-        var client = Returning("child report");
-        var service = fixture.CreateService(client);
+        var store = new McpConfigurationStore(new AppSettings());
+        store.Save(new McpServerDefinition
+        {
+            Id = "local",
+            Name = "Local",
+            Enabled = true,
+            Transport = McpTransportType.Stdio,
+            Command = "unused",
+            EnabledTools = [exposedId],
+        });
+        await using var connections = new McpConnectionManager(
+            store, new FixedSessionFactory(new FakeMcpClient()));
+        var gateway = new McpToolGateway(store, connections);
+        var ct = TestContext.Current.CancellationToken;
+        var snapshot = await gateway.CreateInteractiveSnapshotAsync(fixture.Files, fixture.Parent.Id, ct);
+        var childClient = Returning("child report");
+        var service = fixture.CreateService(childClient);
+        var delegateTools = new DelegateTools(service, fixture.Parent);
+        var builtInTools = AgentTooling.CreateTools(
+            new CanvasTools(new CanvasStore(fixture.Files), fixture.Document),
+            new WorkspaceTools(fixture.Files),
+            new MemoryTools(fixture.Files),
+            delegateTools,
+            ["delegate_task"]);
+        var parentTools = AgentTooling.MergeTools(builtInTools, snapshot.Tools);
+        var parentModelCalls = 0;
+        var parentClient = new FakeChatClient((_, _, _) => ParentModelStream());
+        var parentRuntime = new AgentRuntime(
+            new FunctionInvokingChatClient(parentClient), fixture.Sessions);
 
-        await service.DelegateAsync(
-            fixture.Parent, "Inspect without MCP", DelegationPurpose.General, null,
-            TestContext.Current.CancellationToken);
+        async IAsyncEnumerable<ChatResponseUpdate> ParentModelStream(
+            [EnumeratorCancellation] CancellationToken cancellationToken = default)
+        {
+            if (Interlocked.Increment(ref parentModelCalls) == 1)
+            {
+                yield return new ChatResponseUpdate(ChatRole.Assistant,
+                    [new FunctionCallContent(
+                        "delegate-call-1",
+                        "delegate_task",
+                        new Dictionary<string, object?>
+                        {
+                            ["task"] = "Inspect through parent",
+                            ["purpose"] = "general",
+                        })]);
+            }
+            else
+            {
+                yield return new ChatResponseUpdate(ChatRole.Assistant, "parent complete");
+            }
+            await Task.CompletedTask;
+        }
 
-        var childToolNames = client.LastOptions!.Tools!.Select(tool => tool.Name).ToArray();
+        var parentChunks = new List<string>();
+        await foreach (var chunk in parentRuntime.SendAsync(
+            fixture.Parent, "Run parent delegation", parentTools, ct))
+        {
+            parentChunks.Add(chunk);
+        }
+
+        Assert.Equal("parent complete", string.Concat(parentChunks));
+        Assert.Equal(2, parentClient.CallCount);
+        Assert.Equal(1, childClient.CallCount);
+        var delegation = Assert.Single(await fixture.Delegations.ListByParentAsync(fixture.Parent.Id));
+        Assert.Equal(DelegationStatus.Done, delegation.Status);
+        Assert.Equal("Inspect through parent", delegation.Task);
+        Assert.NotNull(parentClient.LastOptions);
+        var parentToolNames = parentClient.LastOptions!.Tools!.Select(tool => tool.Name).ToArray();
+        Assert.Contains(exposedId, parentToolNames);
+        Assert.Contains("delegate_task", parentToolNames);
+        Assert.NotNull(childClient.LastOptions);
+        var childToolNames = childClient.LastOptions!.Tools!.Select(tool => tool.Name).ToArray();
         Assert.Equal(["get_canvas_summary", "read_workspace_file", "recall"], childToolNames);
         Assert.DoesNotContain(childToolNames, name => name.StartsWith("mcp__", StringComparison.Ordinal));
+        Assert.DoesNotContain("delegate_task", childToolNames);
     }
 
     [Fact]
@@ -320,9 +381,21 @@ public class AgentDelegationServiceTests
         Assert.Equal(before, SnapshotFiles(fixture.Root));
     }
 
-    private static AITool CreateParentTool(string name) => AIFunctionFactory.Create(ParentTool, name: name);
+    private sealed class FixedSessionFactory(FakeMcpClient client) : IMcpClientSessionFactory
+    {
+        public Task<IMcpClientSession> ConnectAsync(
+            McpServerDefinition server,
+            CancellationToken cancellationToken) =>
+            Task.FromResult<IMcpClientSession>(new FixedSession(client));
+    }
 
-    private static void ParentTool() { }
+    private sealed class FixedSession(FakeMcpClient client) : IMcpClientSession
+    {
+        public Task<IReadOnlyList<McpClientTool>> ListToolsAsync(CancellationToken cancellationToken) =>
+            Task.FromResult<IReadOnlyList<McpClientTool>>([McpPolicyToolTests.CreateTool(client)]);
+
+        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+    }
 
     private static FakeChatClient Returning(params string[] chunks) =>
         new((_, _, ct) => Stream(chunks, ct));
