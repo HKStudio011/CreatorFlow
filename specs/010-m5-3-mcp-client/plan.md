@@ -15,7 +15,7 @@
 - Core net10.0 thuần, không MAUI/ASP.NET; identifiers English + XML docs; docs/UI tiếng Việt; không tạo worktree.
 - Pin `ModelContextProtocol.Core` **2.4.1** ở Core; `ModelContextProtocol` và `ModelContextProtocol.AspNetCore` **2.4.1** chỉ ở `CreatorFlow.McpTestServer`/test tooling.
 - Cả stdio và Streamable HTTP là bắt buộc; HTTP client phải set `HttpTransportMode.StreamableHttp`, **không `AutoDetect`**, không legacy SSE fallback.
-- stdio: direct executable + argument list, no shell; `InheritEnvironmentVariables=false`; dùng `StdioClientTransportOptions.GetDefaultEnvironmentVariables()` rồi overlay configured values.
+- stdio: direct `ProcessStartInfo` + `ArgumentList`, `UseShellExecute=false`, no `cmd.exe`/shell; dùng SDK `StreamClientTransport` cho protocol streams. Không dùng `StdioClientTransport` vì SDK 2.4.1 tự bọc non-cmd commands bằng `cmd.exe /c` trên Windows. Vẫn dùng `StdioClientTransportOptions.GetDefaultEnvironmentVariables()` rồi overlay configured values, không inherit parent environment.
 - HTTP remote phải HTTPS; plain HTTP chỉ loopback. HTTP test server bind loopback dynamic port, stateless, `AllowedHosts=localhost;127.0.0.1;[::1]`, không CORS.
 - Global config: tối đa 16 servers, 128 discovered tools/server, 256 enabled MCP tools; server id `a-z0-9-` ≤32; exposed id `mcp__<serverId>__<originalToolName>` ≤128, Ordinal unique, không silent rename.
 - Server OFF giữ tool preferences; tool mới OFF. Per-run list là snapshot, nhưng disable/delete/transport replacement phải chặn invocation tiếp theo ngay tại wrapper.
@@ -30,6 +30,7 @@
 - **`McpClientTool.WithName`:** đổi model-facing name nhưng vẫn gọi original protocol tool name; tránh viết lại JSON schema/call serialization.
 - **`DelegatingAIFunction.InvokeCoreAsync(AIFunctionArguments, CancellationToken)`:** là trusted seam để deny/timeout/audit trước và sau inner invocation.
 - **stdio environment:** SDK mặc định inherit toàn bộ parent env có thể rò credentials; curated defaults + explicit overlay là bắt buộc.
+- **Windows no-shell:** source SDK 2.4.1 xác nhận `StdioClientTransport` bọc non-cmd commands bằng `cmd.exe /c`. CreatorFlow phải launch direct process và chỉ dùng SDK `StreamClientTransport(serverInput,serverOutput)` phía protocol; không thay đổi spec để chấp nhận shell.
 - **Test server:** console executable chạy `--transport stdio` và ASP.NET mode `--transport http --urls http://127.0.0.1:0`; HTTP in một dòng `READY <url>` để fixture lấy dynamic endpoint. Test logs/stderr không dùng protocol stdout ở stdio mode.
 
 ## Review Focus
@@ -65,7 +66,7 @@
 ### Task 2: SDK sessions, real dual-transport test server và discovery
 
 **Files:**
-- Create: `CreatorFlow.Core/Mcp/{McpToolDescriptor,McpDiscoveryResult,IMcpClientSession,IMcpClientSessionFactory,SdkMcpClientSession,SdkMcpClientSessionFactory,McpConnectionManager}.cs`
+- Create: `CreatorFlow.Core/Mcp/{McpToolDescriptor,McpDiscoveryResult,IMcpClientSession,IMcpClientSessionFactory,DirectStdioClientTransport,SdkMcpClientSession,SdkMcpClientSessionFactory,McpConnectionManager}.cs`
 - Create: `CreatorFlow.McpTestServer/{CreatorFlow.McpTestServer.csproj,Program.cs,AcceptanceTools.cs}`
 - Modify: `CreatorFlow.Core/CreatorFlow.Core.csproj`, `CreatorFlow.Test/CreatorFlow.Test.csproj`, `CreatorFlow.slnx`
 - Test: `CreatorFlow.Test/Mcp/{McpTransportFixture.cs,McpConnectionContractTests.cs}`
@@ -81,7 +82,7 @@
 - [ ] **Step 1 — test tooling:** tạo test server net10 với SDK 2.4.1; stdio logs chỉ stderr, HTTP stateless loopback dynamic port + host filtering. Test project reference test server với `ReferenceOutputAssembly=false`; fixture resolve built DLL và luôn kill server fixture trong `finally`.
 - [ ] **Step 2 — RED:** viết `[Theory]` cho `stdio` và `http`: initialize/list exact tool set/call `echo` với unique token/dispose; thêm captured-options tests cho explicit `StreamableHttp`, no shell và HTTPS rules. Viết SSE-only endpoint rejection test.
 - [ ] **Step 3 — chạy focused `McpConnectionContractTests`**, xác nhận client FAIL trên cả hai data rows trước implementation.
-- [ ] **Step 4 — implement** SDK factory/session/manager: stdio curated env + explicit overlay, `ShutdownTimeout=10s`; HTTP `HttpClientTransportOptions.TransportMode=StreamableHttp`; one cached session/server và deterministic discovery validation.
+- [ ] **Step 4 — implement** SDK factory/session/manager: stdio direct `ProcessStartInfo` (`UseShellExecute=false`, exact `ArgumentList`, curated env + explicit overlay) + `StreamClientTransport`, bounded shutdown 10s; HTTP `HttpClientTransportOptions.TransportMode=StreamableHttp`; one cached session/server và deterministic discovery validation.
 - [ ] **Step 5 — chạy cả contract rows + full suite**, xác nhận GREEN; test server project không được production project nào reference.
 - [ ] **Step 6 — commit `feat(m5): connect MCP clients over stdio and HTTP`.**
 
