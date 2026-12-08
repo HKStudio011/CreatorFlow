@@ -3,14 +3,19 @@ param(
     [Parameter(Position = 0)]
     [string]$Transport,
     [Parameter(Position = 1)]
-    [string]$TransportValue
+    [string]$TransportValue,
+    [switch]$SelfTest
 )
 
 # PowerShell treats the spec's literal `--transport stdio` as two positional values.
 if ($Transport -eq '--transport') { $Transport = $TransportValue }
 elseif ($Transport -like '--transport=*') { $Transport = $Transport.Substring('--transport='.Length) }
 elseif (-not [string]::IsNullOrEmpty($TransportValue)) { throw 'Unexpected positional argument.' }
-if ($Transport -notin @('stdio', 'http')) { throw 'Specify --transport stdio or --transport http.' }
+if ($SelfTest) {
+    if (-not [string]::IsNullOrEmpty($Transport)) { throw 'Do not combine -SelfTest with --transport.' }
+    $Transport = 'selftest'
+}
+elseif ($Transport -notin @('stdio', 'http')) { throw 'Specify --transport stdio or --transport http, or use -SelfTest.' }
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
@@ -20,10 +25,11 @@ $repoRoot = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../..'))
 $settingsPath = Join-Path $repoRoot 'data/settings.json'
 $serverProject = Join-Path $repoRoot 'CreatorFlow.McpTestServer/CreatorFlow.McpTestServer.csproj'
 $coreProject = Join-Path $repoRoot 'CreatorFlow.Core/CreatorFlow.Core.csproj'
-$evidenceDir = Join-Path $PSScriptRoot "evidence/$Transport"
 $tempRoot = [IO.Path]::GetFullPath((Join-Path $env:LOCALAPPDATA 'Temp/opencode'))
-$token = 'm53-{0}-{1}-{2}' -f $Transport, [DateTime]::UtcNow.ToString('yyyyMMddHHmmss'), [Guid]::NewGuid().ToString('N').Substring(0, 12)
+$tokenPrefix = $SelfTest ? 'canary' : 'm53'
+$token = '{0}-{1}-{2}-{3}' -f $tokenPrefix, $Transport, [DateTime]::UtcNow.ToString('yyyyMMddHHmmss'), [Guid]::NewGuid().ToString('N').Substring(0, 12)
 $runRoot = [IO.Path]::GetFullPath((Join-Path $tempRoot "m53-real-$token"))
+$evidenceDir = $SelfTest ? (Join-Path $runRoot 'outer-canary/evidence') : (Join-Path $PSScriptRoot "evidence/$Transport")
 $serverOutput = Join-Path $runRoot 'server'
 $harnessDir = Join-Path $runRoot 'harness'
 $workspaceDir = Join-Path $runRoot 'workspace'
@@ -76,6 +82,124 @@ function Get-ConfiguredSecrets {
     return $values.ToArray()
 }
 
+$script:EscapedSecretDepth = 5
+
+function Set-JsonHexCase {
+    param([string]$Text, [bool]$Uppercase)
+    return [regex]::Replace($Text, '\\u[0-9a-fA-F]{4}', {
+        param($match)
+        return $Uppercase ? $match.Value.ToUpperInvariant() : $match.Value.ToLowerInvariant()
+    })
+}
+
+function Get-SecretVariants {
+    param([string[]]$Secrets)
+
+    $variants = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    foreach ($secret in $Secrets) {
+        if ([string]::IsNullOrEmpty($secret)) { continue }
+        [void]$variants.Add($secret)
+        foreach ($encoder in @('ConvertToJson', 'SystemTextJson')) {
+            $current = $secret
+            for ($depth = 1; $depth -le $script:EscapedSecretDepth; $depth++) {
+                if ($encoder -eq 'ConvertToJson') {
+                    $current = ConvertTo-Json -InputObject $current -Compress
+                }
+                else {
+                    $current = [System.Text.Json.JsonSerializer]::Serialize($current, $current.GetType())
+                }
+                $forms = @($current)
+                if ($current.Length -ge 2) { $forms += $current.Substring(1, $current.Length - 2) }
+                foreach ($form in $forms) {
+                    [void]$variants.Add($form)
+                    [void]$variants.Add((Set-JsonHexCase -Text $form -Uppercase $true))
+                    [void]$variants.Add((Set-JsonHexCase -Text $form -Uppercase $false))
+                }
+            }
+        }
+    }
+    return @($variants | Where-Object { -not [string]::IsNullOrEmpty($_) } | Sort-Object Length -Descending)
+}
+
+function Protect-Text {
+    param([AllowEmptyString()][string]$Text, [string[]]$Variants)
+    $result = $Text
+    foreach ($variant in $Variants) {
+        if (-not [string]::IsNullOrEmpty($variant)) {
+            $result = $result.Replace($variant, '[REDACTED]', [StringComparison]::OrdinalIgnoreCase)
+        }
+    }
+    return $result
+}
+
+function Test-SecretVariant {
+    param([AllowEmptyString()][string]$Text, [string[]]$Variants)
+    foreach ($variant in $Variants) {
+        if (-not [string]::IsNullOrEmpty($variant) -and
+            $Text.IndexOf($variant, [StringComparison]::OrdinalIgnoreCase) -ge 0) { return $true }
+    }
+    return $false
+}
+
+function Invoke-OuterCanarySelfTest {
+    param([string]$Root)
+
+    $canarySecrets = @(
+        'CF-CANARY-QUOTE-"-BACKSLASH-\-CONTROL-' + "`r`n`t" + '-UNICODE-đ-雪-😀',
+        'CF-CANARY-NESTED-{"text":"quoted \\" and slash \\\\ and newline:\\n","unicode":"µ-😀"}'
+    )
+    $variants = @(Get-SecretVariants -Secrets $canarySecrets)
+    $rawOnlyMissCount = 0
+    $detectedVariantCount = 0
+    $redactedVariantCount = 0
+    $filesRedacted = 0
+    foreach ($context in @('evidence', 'temp-log')) {
+        $directory = Join-Path $Root $context
+        [IO.Directory]::CreateDirectory($directory) | Out-Null
+        $path = Join-Path $directory ($context -eq 'evidence' ? 'canary.json' : 'canary.log')
+        $lines = [Collections.Generic.List[string]]::new()
+        foreach ($variant in $variants) {
+            $line = "context=$context payload=$variant"
+            if (-not (Test-SecretVariant -Text $line -Variants $variants)) {
+                throw "Outer canary escaped variant was not detected in $context."
+            }
+            $detectedVariantCount++
+            if (-not (Test-SecretVariant -Text $line -Variants $canarySecrets)) { $rawOnlyMissCount++ }
+            $redacted = Protect-Text -Text $line -Variants $variants
+            if (Test-SecretVariant -Text $redacted -Variants $variants) {
+                throw "Outer canary escaped variant survived redaction in $context."
+            }
+            $redactedVariantCount++
+            $lines.Add($line)
+        }
+        $payload = [string]::Join([Environment]::NewLine, $lines)
+        Write-Utf8File -Path $path -Content $payload
+        if (-not (Test-SecretVariant -Text ([IO.File]::ReadAllText($path)) -Variants $variants)) {
+            throw "Outer canary file scan missed $context."
+        }
+        Write-Utf8File -Path $path -Content (Protect-Text -Text $payload -Variants $variants)
+        if (Test-SecretVariant -Text ([IO.File]::ReadAllText($path)) -Variants $variants) {
+            throw "Outer canary redacted file still contains a variant in $context."
+        }
+        $filesRedacted++
+    }
+    if ($rawOnlyMissCount -eq 0) { throw 'Outer canary did not prove a raw-only miss.' }
+    $hexCaseVariantCount = @($variants | Where-Object { $_ -match '\\u[0-9a-fA-F]{4}' }).Count
+    if ($hexCaseVariantCount -lt 2) { throw 'Outer canary did not exercise upper/lowercase JSON hex variants.' }
+    return [pscustomobject]@{
+        Status = 'PASS'
+        RawOnlyMissCount = $rawOnlyMissCount
+        DetectedVariantCount = $detectedVariantCount
+        RedactedVariantCount = $redactedVariantCount
+        VariantCountPerContext = $variants.Count
+        HexCaseVariantCount = $hexCaseVariantCount
+        EvidenceAndTempLogFilesRedacted = $filesRedacted
+        EscapeDepth = $script:EscapedSecretDepth
+        CaseInsensitive = $true
+        RealSecretsUsed = $false
+    }
+}
+
 function Assert-NoSecrets {
     param(
         [string]$Root,
@@ -84,16 +208,13 @@ function Assert-NoSecrets {
         [string]$Scope
     )
 
+    $variants = @(Get-SecretVariants -Secrets $Secrets)
     $matches = [Collections.Generic.List[string]]::new()
     foreach ($file in $Files) {
         if ($null -eq $file -or -not $file.Exists) { continue }
         $content = [IO.File]::ReadAllText($file.FullName)
-        foreach ($secret in $Secrets) {
-            if ([string]::IsNullOrEmpty($secret)) { continue }
-            if ($content.Contains($secret, [StringComparison]::Ordinal)) {
-                $matches.Add([IO.Path]::GetRelativePath($Root, $file.FullName))
-                break
-            }
+        if (Test-SecretVariant -Text $content -Variants $variants) {
+            $matches.Add([IO.Path]::GetRelativePath($Root, $file.FullName))
         }
     }
     if ($matches.Count -gt 0) {
@@ -103,10 +224,10 @@ function Assert-NoSecrets {
 }
 
 try {
-    if (-not (Test-Path -LiteralPath $settingsPath -PathType Leaf)) {
+    if (-not $SelfTest -and -not (Test-Path -LiteralPath $settingsPath -PathType Leaf)) {
         throw "LLM settings were not found at $settingsPath"
     }
-    if (-not (Test-Path -LiteralPath $serverProject -PathType Leaf)) {
+    if (-not $SelfTest -and -not (Test-Path -LiteralPath $serverProject -PathType Leaf)) {
         throw "MCP test server project was not found."
     }
     if (-not (Test-Path -LiteralPath $coreProject -PathType Leaf)) {
@@ -121,16 +242,19 @@ try {
     [IO.Directory]::CreateDirectory($harnessDir) | Out-Null
     [IO.Directory]::CreateDirectory($workspaceDir) | Out-Null
     [IO.Directory]::CreateDirectory($evidenceDir) | Out-Null
+    $outerCanary = Invoke-OuterCanarySelfTest -Root (Join-Path $runRoot 'outer-canary')
 
-    $buildLines = & dotnet build $serverProject --configuration Debug --output $serverOutput --nologo --verbosity minimal 2>&1
-    $buildExitCode = $LASTEXITCODE
-    $buildLines | ForEach-Object { $_.ToString() } | Set-Content -LiteralPath $buildLog -Encoding utf8
-    if ($buildExitCode -ne 0) {
-        throw "MCP test server build failed with exit code $buildExitCode. See temporary build log."
+    if (-not $SelfTest) {
+        $buildLines = & dotnet build $serverProject --configuration Debug --output $serverOutput --nologo --verbosity minimal 2>&1
+        $buildExitCode = $LASTEXITCODE
+        $buildLines | ForEach-Object { $_.ToString() } | Set-Content -LiteralPath $buildLog -Encoding utf8
+        if ($buildExitCode -ne 0) {
+            throw "MCP test server build failed with exit code $buildExitCode. See temporary build log."
+        }
     }
 
     $serverDll = Join-Path $serverOutput 'CreatorFlow.McpTestServer.dll'
-    if (-not (Test-Path -LiteralPath $serverDll -PathType Leaf)) {
+    if (-not $SelfTest -and -not (Test-Path -LiteralPath $serverDll -PathType Leaf)) {
         throw 'MCP test server DLL was not produced.'
     }
 
@@ -157,7 +281,9 @@ using System.Globalization;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
+using System.Text.RegularExpressions;
 using CreatorFlow.Core.Agents;
 using CreatorFlow.Core.Mcp;
 using CreatorFlow.Core.Workspace;
@@ -175,6 +301,13 @@ string RequiredArgument(string name)
         if (args[index] == name) return args[index + 1];
     }
     throw new ArgumentException($"Missing required argument {name}.");
+}
+
+if (args.Contains("--self-test", StringComparer.Ordinal))
+{
+    var summary = HarnessCanarySelfTest.Run(Path.GetFullPath(RequiredArgument("--run-root")));
+    Console.WriteLine(JsonSerializer.Serialize(summary));
+    return;
 }
 
 var transport = RequiredArgument("--transport");
@@ -215,14 +348,9 @@ var orderedSecrets = secrets.Where(value => !string.IsNullOrEmpty(value))
     .OrderByDescending(value => value.Length)
     .ThenBy(value => value, StringComparer.Ordinal)
     .ToArray();
+var secretVariants = SecretProtection.BuildVariants(orderedSecrets);
 
-string Safe(string? text)
-{
-    if (string.IsNullOrEmpty(text)) return text ?? "";
-    var result = text;
-    foreach (var secret in orderedSecrets) result = result.Replace(secret, "[REDACTED]", StringComparison.Ordinal);
-    return result;
-}
+string Safe(string? text) => SecretProtection.Redact(text, secretVariants);
 
 void Log(string message)
 {
@@ -233,8 +361,8 @@ void Log(string message)
 
 async Task WriteJsonAsync<T>(string path, T value)
 {
-    var json = JsonSerializer.Serialize(value, jsonOptions);
-    await File.WriteAllTextAsync(path, Safe(json), utf8).ConfigureAwait(false);
+    var json = SecretProtection.SerializeRedacted(value, jsonOptions, secretVariants);
+    await File.WriteAllTextAsync(path, json, utf8).ConfigureAwait(false);
 }
 
 void AssertNoSecrets(string root, IEnumerable<string> files, string scope)
@@ -243,13 +371,14 @@ void AssertNoSecrets(string root, IEnumerable<string> files, string scope)
     foreach (var file in files.Where(File.Exists).Distinct(StringComparer.OrdinalIgnoreCase))
     {
         var content = File.ReadAllText(file);
-        if (orderedSecrets.Any(secret => content.Contains(secret, StringComparison.Ordinal)))
+        if (SecretProtection.ContainsSecret(content, secretVariants))
             matches.Add(Path.GetRelativePath(root, file));
     }
     if (matches.Count > 0)
         throw new InvalidDataException($"Secret scan failed for {scope}: {string.Join(", ", matches.Order(StringComparer.Ordinal))}");
 }
 
+var harnessCanary = HarnessCanarySelfTest.Run(Path.Combine(runRoot, "harness-canary"));
 var message = $"real-mcp-echo:{token}";
 var harnessPid = Environment.ProcessId;
 var baselinePids = transport == "stdio"
@@ -548,6 +677,9 @@ var verification = new
     HttpServerProcessExited = transport == "http" ? (bool?)httpServerExited : null,
     EvidenceSecretScanPassed = failure is null,
     HarnessOwnedTemporaryLogSecretScanPassed = failure is null,
+    EscapedVariantScanDepth = SecretProtection.EscapeDepth,
+    EscapedVariantScanCaseInsensitive = true,
+    HarnessCanarySelfTest = harnessCanary,
     Error = failure is null ? null : Safe($"{failure.GetType().Name}: {failure.Message}"),
 };
 
@@ -600,6 +732,167 @@ static async Task PumpServerOutputAsync(
     finally
     {
         reader.Dispose();
+    }
+}
+
+internal sealed record CanarySummary(
+    string Status,
+    int RawOnlyMissCount,
+    int DetectedVariantCount,
+    int RedactedVariantCount,
+    int VariantCountPerContext,
+    int HexCaseVariantCount,
+    int EvidenceAndTempLogFilesRedacted,
+    int EscapeDepth,
+    bool CaseInsensitive,
+    bool RealSecretsUsed);
+
+internal static class SecretProtection
+{
+    public const int EscapeDepth = 5;
+    private static readonly Regex JsonHex = new(
+        "\\\\u[0-9a-fA-F]{4}",
+        RegexOptions.CultureInvariant | RegexOptions.Compiled,
+        TimeSpan.FromMilliseconds(250));
+
+    public static string[] BuildVariants(IEnumerable<string> secrets)
+    {
+        var variants = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var secret in secrets.Where(value => !string.IsNullOrEmpty(value)))
+        {
+            AddWithHexCases(secret);
+            var current = secret;
+            for (var depth = 1; depth <= EscapeDepth; depth++)
+            {
+                current = JsonSerializer.Serialize(current);
+                AddWithHexCases(current);
+                if (current.Length >= 2) AddWithHexCases(current[1..^1]);
+            }
+        }
+
+        return variants.Where(value => !string.IsNullOrEmpty(value))
+            .OrderByDescending(value => value.Length)
+            .ThenBy(value => value, StringComparer.Ordinal)
+            .ToArray();
+
+        void AddWithHexCases(string value)
+        {
+            variants.Add(value);
+            variants.Add(JsonHex.Replace(value, match => match.Value.ToUpperInvariant()));
+            variants.Add(JsonHex.Replace(value, match => match.Value.ToLowerInvariant()));
+        }
+    }
+
+    public static string Redact(string? text, IEnumerable<string> variants)
+    {
+        if (string.IsNullOrEmpty(text)) return text ?? "";
+        var result = text;
+        foreach (var variant in variants.Where(value => !string.IsNullOrEmpty(value)))
+            result = result.Replace(variant, "[REDACTED]", StringComparison.OrdinalIgnoreCase);
+        return result;
+    }
+
+    public static bool ContainsSecret(string? text, IEnumerable<string> variants)
+    {
+        if (string.IsNullOrEmpty(text)) return false;
+        return variants.Any(variant => !string.IsNullOrEmpty(variant) &&
+            text.Contains(variant, StringComparison.OrdinalIgnoreCase));
+    }
+
+    public static string SerializeRedacted<T>(
+        T value,
+        JsonSerializerOptions options,
+        IEnumerable<string> variants)
+    {
+        var node = JsonSerializer.SerializeToNode(value, options);
+        RedactNode(node, variants);
+        return Redact(node?.ToJsonString(options) ?? "null", variants);
+    }
+
+    private static void RedactNode(JsonNode? node, IEnumerable<string> variants)
+    {
+        if (node is JsonObject obj)
+        {
+            foreach (var property in obj.ToArray())
+            {
+                if (property.Value is JsonValue value && value.TryGetValue<string>(out var text))
+                    obj[property.Key] = JsonValue.Create(Redact(text, variants));
+                else
+                    RedactNode(property.Value, variants);
+            }
+        }
+        else if (node is JsonArray array)
+        {
+            for (var index = 0; index < array.Count; index++)
+            {
+                if (array[index] is JsonValue value && value.TryGetValue<string>(out var text))
+                    array[index] = JsonValue.Create(Redact(text, variants));
+                else
+                    RedactNode(array[index], variants);
+            }
+        }
+    }
+}
+
+internal static class HarnessCanarySelfTest
+{
+    public static CanarySummary Run(string root)
+    {
+        string[] canarySecrets =
+        [
+            "CF-CANARY-QUOTE-\"-BACKSLASH-\\-CONTROL-\r\n\t-UNICODE-đ-雪-😀",
+            "CF-CANARY-NESTED-{\"text\":\"quoted \\\" and slash \\\\ and newline:\\n\",\"unicode\":\"µ-😀\"}",
+        ];
+        var variants = SecretProtection.BuildVariants(canarySecrets);
+        var rawOnlyMissCount = 0;
+        var detectedVariantCount = 0;
+        var redactedVariantCount = 0;
+        var filesRedacted = 0;
+        var utf8 = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false);
+        foreach (var context in new[] { "evidence", "temp-log" })
+        {
+            var directory = Directory.CreateDirectory(Path.Combine(root, context)).FullName;
+            var path = Path.Combine(directory, context == "evidence" ? "canary.json" : "canary.log");
+            var lines = new List<string>();
+            foreach (var variant in variants)
+            {
+                var line = $"context={context} payload={variant}";
+                if (!SecretProtection.ContainsSecret(line, variants))
+                    throw new InvalidDataException($"Harness canary escaped variant was not detected in {context}.");
+                detectedVariantCount++;
+                if (!SecretProtection.ContainsSecret(line, canarySecrets)) rawOnlyMissCount++;
+                var redacted = SecretProtection.Redact(line, variants);
+                if (SecretProtection.ContainsSecret(redacted, variants))
+                    throw new InvalidDataException($"Harness canary escaped variant survived redaction in {context}.");
+                redactedVariantCount++;
+                lines.Add(line);
+            }
+
+            var payload = string.Join(Environment.NewLine, lines);
+            File.WriteAllText(path, payload, utf8);
+            if (!SecretProtection.ContainsSecret(File.ReadAllText(path), variants))
+                throw new InvalidDataException($"Harness canary file scan missed {context}.");
+            File.WriteAllText(path, SecretProtection.Redact(payload, variants), utf8);
+            if (SecretProtection.ContainsSecret(File.ReadAllText(path), variants))
+                throw new InvalidDataException($"Harness canary redacted file still contains a variant in {context}.");
+            filesRedacted++;
+        }
+
+        if (rawOnlyMissCount == 0) throw new InvalidDataException("Harness canary did not prove a raw-only miss.");
+        var hexCaseVariantCount = variants.Count(variant => Regex.IsMatch(variant, "\\\\u[0-9a-fA-F]{4}"));
+        if (hexCaseVariantCount < 2)
+            throw new InvalidDataException("Harness canary did not exercise upper/lowercase JSON hex variants.");
+        return new CanarySummary(
+            "PASS",
+            rawOnlyMissCount,
+            detectedVariantCount,
+            redactedVariantCount,
+            variants.Length,
+            hexCaseVariantCount,
+            filesRedacted,
+            SecretProtection.EscapeDepth,
+            CaseInsensitive: true,
+            RealSecretsUsed: false);
     }
 }
 
@@ -699,23 +992,47 @@ internal static class ProcessTree
 }
 '@
 
-    $harnessArguments = @(
-        'run', '--project', $harnessProject, '--configuration', 'Debug', '--',
-        '--transport', $Transport,
-        '--settings', $settingsPath,
-        '--server-dll', $serverDll,
-        '--run-root', $runRoot,
-        '--workspace', $workspaceDir,
-        '--evidence', $evidenceDir,
-        '--token', $token
-    )
+    if ($SelfTest) {
+        $harnessArguments = @(
+            'run', '--project', $harnessProject, '--configuration', 'Debug', '--',
+            '--self-test', '--run-root', (Join-Path $runRoot 'harness-canary')
+        )
+    }
+    else {
+        $harnessArguments = @(
+            'run', '--project', $harnessProject, '--configuration', 'Debug', '--',
+            '--transport', $Transport,
+            '--settings', $settingsPath,
+            '--server-dll', $serverDll,
+            '--run-root', $runRoot,
+            '--workspace', $workspaceDir,
+            '--evidence', $evidenceDir,
+            '--token', $token
+        )
+    }
     $harnessLines = & dotnet @harnessArguments 2>&1
     $harnessExitCode = $LASTEXITCODE
     $harnessLines | ForEach-Object { $_.ToString() } | Set-Content -LiteralPath $harnessLog -Encoding utf8
 
+    if ($SelfTest) {
+        if ($harnessExitCode -ne 0) { throw "Harness canary self-test failed with exit code $harnessExitCode." }
+        $lastOutputLine = ($harnessLines | Where-Object { -not [string]::IsNullOrWhiteSpace($_.ToString()) } | Select-Object -Last 1).ToString()
+        $harnessCanary = $lastOutputLine | ConvertFrom-Json
+        if ($outerCanary.Status -ne 'PASS' -or $harnessCanary.Status -ne 'PASS') { throw 'Canary self-test did not pass both layers.' }
+        $succeeded = $true
+        [pscustomobject]@{
+            status = 'PASS'
+            rawOnlyMissCount = $outerCanary.RawOnlyMissCount + $harnessCanary.RawOnlyMissCount
+            powerShell = $outerCanary
+            harness = $harnessCanary
+        } | ConvertTo-Json -Depth 10 -Compress
+        return
+    }
+
     $secrets = @((Get-ConfiguredSecrets -Path $settingsPath) + $dummySecrets) |
         Where-Object { -not [string]::IsNullOrEmpty($_) } |
         Sort-Object -Unique
+    $secretVariants = @(Get-SecretVariants -Secrets $secrets)
     $evidenceFiles = @(Get-ChildItem -LiteralPath $evidenceDir -Recurse -File)
     $temporaryLogs = @(Get-ChildItem -LiteralPath $runRoot -Recurse -File | Where-Object { $_.Extension -eq '.log' })
     Assert-NoSecrets -Root $evidenceDir -Files $evidenceFiles -Secrets $secrets -Scope 'source evidence'
@@ -730,7 +1047,11 @@ internal static class ProcessTree
     $verification | Add-Member -Force -NotePropertyName temporaryLogSecretScanPassed -NotePropertyValue $true
     $verification | Add-Member -Force -NotePropertyName scannedEvidenceFileCount -NotePropertyValue $evidenceFiles.Count
     $verification | Add-Member -Force -NotePropertyName scannedTemporaryLogFileCount -NotePropertyValue $temporaryLogs.Count
-    Write-Utf8File -Path $verificationPath -Content ($verification | ConvertTo-Json -Depth 20)
+    $verification | Add-Member -Force -NotePropertyName outerEscapedVariantScanDepth -NotePropertyValue $script:EscapedSecretDepth
+    $verification | Add-Member -Force -NotePropertyName outerEscapedVariantScanCaseInsensitive -NotePropertyValue $true
+    $verification | Add-Member -Force -NotePropertyName outerCanarySelfTest -NotePropertyValue $outerCanary
+    $verificationJson = $verification | ConvertTo-Json -Depth 20
+    Write-Utf8File -Path $verificationPath -Content (Protect-Text -Text $verificationJson -Variants $secretVariants)
     Assert-NoSecrets -Root $evidenceDir -Files @(Get-ChildItem -LiteralPath $evidenceDir -Recurse -File) -Secrets $secrets -Scope 'final source evidence'
 
     if ($harnessExitCode -ne 0 -or $verification.status -ne 'PASS') {

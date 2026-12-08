@@ -2,8 +2,8 @@
   "schemaVersion": 1,
   "transport": "stdio",
   "status": "PASS",
-  "token": "m53-stdio-20261208034245-0945948e6337",
-  "sessionId": "7e9b02f51e03492e85d5f98d8b41d98d",
+  "token": "m53-stdio-20261208051714-6aa0b17111ad",
+  "sessionId": "bd9d632753ae4cfbbd5ac080d4dc2e52",
   "realModelInvocationCompleted": true,
   "expectedToolId": "mcp__acceptance__echo",
   "snapshotToolCount": 1,
@@ -17,19 +17,47 @@
   "auditArgumentsContainToken": true,
   "auditResultContainsToken": true,
   "managerDisposed": true,
-  "stdioRootProcessId": 37180,
+  "stdioRootProcessId": 55380,
   "stdioObservedProcessIds": [
-    14952,
-    37180
+    55380,
+    56720
   ],
   "stdioRootAndChildrenExited": true,
   "httpServerProcessId": null,
   "httpServerProcessExited": null,
   "evidenceSecretScanPassed": true,
   "harnessOwnedTemporaryLogSecretScanPassed": true,
+  "escapedVariantScanDepth": 5,
+  "escapedVariantScanCaseInsensitive": true,
+  "harnessCanarySelfTest": {
+    "status": "PASS",
+    "rawOnlyMissCount": 120,
+    "detectedVariantCount": 124,
+    "redactedVariantCount": 124,
+    "variantCountPerContext": 62,
+    "hexCaseVariantCount": 40,
+    "evidenceAndTempLogFilesRedacted": 2,
+    "escapeDepth": 5,
+    "caseInsensitive": true,
+    "realSecretsUsed": false
+  },
   "error": null,
   "sourceEvidenceSecretScanPassed": true,
   "temporaryLogSecretScanPassed": true,
   "scannedEvidenceFileCount": 6,
-  "scannedTemporaryLogFileCount": 2
+  "scannedTemporaryLogFileCount": 4,
+  "outerEscapedVariantScanDepth": 5,
+  "outerEscapedVariantScanCaseInsensitive": true,
+  "outerCanarySelfTest": {
+    "Status": "PASS",
+    "RawOnlyMissCount": 80,
+    "DetectedVariantCount": 82,
+    "RedactedVariantCount": 82,
+    "VariantCountPerContext": 41,
+    "HexCaseVariantCount": 30,
+    "EvidenceAndTempLogFilesRedacted": 2,
+    "EscapeDepth": 5,
+    "CaseInsensitive": true,
+    "RealSecretsUsed": false
+  }
 }

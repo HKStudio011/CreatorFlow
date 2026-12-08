@@ -7,7 +7,7 @@
   "arguments": null,
   "workingDirectory": null,
   "environment": null,
-  "url": "http://127.0.0.1:63345/mcp",
+  "url": "http://127.0.0.1:49357/mcp",
   "headers": {
     "Authorization": "[REDACTED]"
   },
