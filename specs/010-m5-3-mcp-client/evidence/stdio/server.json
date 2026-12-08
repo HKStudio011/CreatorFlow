@@ -1,0 +1,23 @@
+{
+  "id": "acceptance",
+  "name": "M5.3 real acceptance",
+  "enabled": true,
+  "transport": "stdio",
+  "command": "dotnet",
+  "arguments": [
+    "\u003Ctest-server-output\u003E/CreatorFlow.McpTestServer.dll",
+    "--transport",
+    "stdio"
+  ],
+  "workingDirectory": "\u003Ctest-server-output\u003E",
+  "environment": {
+    "CREATORFLOW_ACCEPTANCE_MCP_CREDENTIAL": "[REDACTED]"
+  },
+  "url": null,
+  "headers": null,
+  "enabledTools": [
+    "mcp__acceptance__echo"
+  ],
+  "connectTimeoutSeconds": 20,
+  "callTimeoutSeconds": 90
+}

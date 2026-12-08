@@ -1,0 +1,19 @@
+{
+  "id": "acceptance",
+  "name": "M5.3 real acceptance",
+  "enabled": true,
+  "transport": "streamableHttp",
+  "command": null,
+  "arguments": null,
+  "workingDirectory": null,
+  "environment": null,
+  "url": "http://127.0.0.1:63345/mcp",
+  "headers": {
+    "Authorization": "[REDACTED]"
+  },
+  "enabledTools": [
+    "mcp__acceptance__echo"
+  ],
+  "connectTimeoutSeconds": 20,
+  "callTimeoutSeconds": 90
+}

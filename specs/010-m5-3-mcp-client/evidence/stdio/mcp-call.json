@@ -1,0 +1,16 @@
+{
+  "id": "3ba0a5008dd64f9da12eb7901df587be",
+  "serverId": "acceptance",
+  "originalName": "echo",
+  "exposedId": "mcp__acceptance__echo",
+  "sessionId": "7e9b02f51e03492e85d5f98d8b41d98d",
+  "automationRunId": null,
+  "status": "done",
+  "startedUtc": "2026-12-08T03:43:16.6207585Z",
+  "completedUtc": "2026-12-08T03:43:16.7229352Z",
+  "durationMs": 102,
+  "argumentsPreview": "{\u0022text\u0022:\u0022real-mcp-echo:m53-stdio-20261208034245-0945948e6337\u0022}",
+  "resultPreview": "{\u0022Text\u0022:\u0022real-mcp-echo:m53-stdio-20261208034245-0945948e6337\u0022,\u0022Annotations\u0022:null,\u0022AdditionalProperties\u0022:null}",
+  "errorCategory": null,
+  "errorMessage": null
+}

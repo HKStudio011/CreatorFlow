@@ -1,0 +1,55 @@
+{
+  "serverId": "acceptance",
+  "tools": [
+    {
+      "serverId": "acceptance",
+      "originalName": "context_value",
+      "exposedId": "mcp__acceptance__context_value",
+      "description": "Returns one named environment variable value or an empty string.",
+      "enabled": false
+    },
+    {
+      "serverId": "acceptance",
+      "originalName": "disconnect",
+      "exposedId": "mcp__acceptance__disconnect",
+      "description": "Terminates the test server without a tool response.",
+      "enabled": false
+    },
+    {
+      "serverId": "acceptance",
+      "originalName": "echo",
+      "exposedId": "mcp__acceptance__echo",
+      "description": "Returns the supplied text without modification.",
+      "enabled": true
+    },
+    {
+      "serverId": "acceptance",
+      "originalName": "fail",
+      "exposedId": "mcp__acceptance__fail",
+      "description": "Throws a deterministic intentional failure.",
+      "enabled": false
+    },
+    {
+      "serverId": "acceptance",
+      "originalName": "large_text",
+      "exposedId": "mcp__acceptance__large_text",
+      "description": "Returns deterministic text with the requested length.",
+      "enabled": false
+    },
+    {
+      "serverId": "acceptance",
+      "originalName": "process_id",
+      "exposedId": "mcp__acceptance__process_id",
+      "description": "Returns the test server process id.",
+      "enabled": false
+    },
+    {
+      "serverId": "acceptance",
+      "originalName": "wait",
+      "exposedId": "mcp__acceptance__wait",
+      "description": "Waits for the requested duration or until cancelled.",
+      "enabled": false
+    }
+  ],
+  "error": null
+}

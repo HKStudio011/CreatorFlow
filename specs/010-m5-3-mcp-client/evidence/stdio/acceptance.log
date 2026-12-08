@@ -1,0 +1,7 @@
+2026-12-08T03:43:11.5846000Z Starting stdio real-model acceptance; token=m53-stdio-20261208034245-0945948e6337.
+2026-12-08T03:43:12.2093653Z Discovered 7 tools; snapshot exposes only mcp__acceptance__echo.
+2026-12-08T03:43:19.7468375Z Real model response completed.
+2026-12-08T03:43:19.7636367Z Real stdio root PID=37180; observed process count=2.
+2026-12-08T03:43:19.8465724Z MCP connection manager disposed.
+2026-12-08T03:43:19.8697790Z Stdio root/child cleanup verified for 2 observed process(es).
+2026-12-08T03:43:19.9111308Z PASS stdio: one real mcp__acceptance__echo call, one Done audit, original name echo, cleanup verified.

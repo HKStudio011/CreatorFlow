@@ -1,0 +1,7 @@
+2026-12-08T03:45:07.4087401Z Starting http real-model acceptance; token=m53-http-20261208034442-cc22522f1d16.
+2026-12-08T03:45:07.8134112Z Real Streamable HTTP server ready on loopback; PID=31040.
+2026-12-08T03:45:08.3819174Z Discovered 7 tools; snapshot exposes only mcp__acceptance__echo.
+2026-12-08T03:45:16.8429993Z Real model response completed.
+2026-12-08T03:45:16.8854024Z MCP connection manager disposed.
+2026-12-08T03:45:16.9369771Z HTTP test server PID=31040 cleanup verified.
+2026-12-08T03:45:16.9632396Z PASS http: one real mcp__acceptance__echo call, one Done audit, original name echo, cleanup verified.
