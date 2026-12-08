@@ -42,6 +42,7 @@ namespace CreatorFlow.App
             // AI agent (M2): OpenAI-compatible local LLM client (Unsloth/LM Studio/Ollama).
             builder.Services.AddSingleton(sp => LlmClientFactory.Create(sp.GetRequiredService<AppSettings>()));
             builder.Services.AddSingleton<AutomationManager>();
+            builder.Services.AddSingleton<McpShutdownCoordinator>();
 
 #if DEBUG
     		builder.Services.AddBlazorWebViewDeveloperTools();
@@ -50,6 +51,8 @@ namespace CreatorFlow.App
 
             var app = builder.Build();
             app.Services.GetRequiredService<AutomationManager>().Start();
+            var shutdown = app.Services.GetRequiredService<McpShutdownCoordinator>();
+            AppDomain.CurrentDomain.ProcessExit += (_, _) => shutdown.ShutdownAtProcessExit();
             return app;
         }
 

@@ -1,0 +1,954 @@
+@page "/mcp"
+@using System.Globalization
+@using CreatorFlow.Core.Mcp
+@using CreatorFlow.Core.Workspace
+@inject McpConfigurationStore ConfigurationStore
+@inject McpConnectionManager ConnectionManager
+@inject ProjectStore ProjectStore
+@implements IDisposable
+
+<div class="mcp-page" aria-busy="@_busy">
+    <header class="mcp-header">
+        <div>
+            <h1>MCP servers</h1>
+            <p>Kết nối và quyền tools dùng chung cho mọi project. Tool mới luôn bắt đầu ở trạng thái tắt.</p>
+        </div>
+        <button class="cf-btn-primary" type="button" @onclick="AddServer" disabled="@_busy">
+            Thêm server
+        </button>
+    </header>
+
+    @if (!string.IsNullOrWhiteSpace(_error))
+    {
+        <p class="mcp-message mcp-error" role="alert">@_error</p>
+    }
+    @if (!string.IsNullOrWhiteSpace(_notice))
+    {
+        <p class="mcp-message mcp-notice" role="status">@_notice</p>
+    }
+
+    <div class="mcp-workspace">
+        <aside class="mcp-server-panel" aria-labelledby="mcp-server-list-title">
+            <div class="mcp-panel-heading">
+                <h2 id="mcp-server-list-title">Servers</h2>
+                <span>@_servers.Count / 16</span>
+            </div>
+
+            @if (_servers.Count == 0)
+            {
+                <div class="mcp-empty">
+                    <strong>Chưa có MCP server</strong>
+                    <p>Thêm một server stdio hoặc Streamable HTTP để khám phá tools.</p>
+                </div>
+            }
+            else
+            {
+                <div class="mcp-server-list">
+                    @foreach (var server in _servers)
+                    {
+                        <button type="button"
+                                class="mcp-server-item @(!_isNew && server.Id == _selectedId ? "is-selected" : "")"
+                                aria-pressed="@(!_isNew && server.Id == _selectedId)"
+                                @onclick="() => SelectServer(server.Id)"
+                                disabled="@_busy"
+                                @key="server.Id">
+                            <span class="mcp-status-dot @(server.Enabled ? "is-enabled" : "")" aria-hidden="true"></span>
+                            <span class="mcp-server-copy">
+                                <strong>@server.Name</strong>
+                                <small>@TransportText(server.Transport) · @server.Id</small>
+                            </span>
+                            <span class="mcp-server-state">@(server.Enabled ? "Bật" : "Tắt")</span>
+                        </button>
+                    }
+                </div>
+            }
+
+            <div class="mcp-trust-note">
+                <strong>Chỉ thêm server bạn tin cậy.</strong>
+                <p>Server stdio chạy bằng quyền của bạn và không được sandbox. HTTP chỉ cho phép HTTPS hoặc loopback.</p>
+            </div>
+        </aside>
+
+        <div class="mcp-content">
+            <section class="mcp-section" aria-labelledby="mcp-connection-title">
+                <div class="mcp-section-heading mcp-section-heading-row">
+                    <div>
+                        <h2 id="mcp-connection-title">@(_isNew ? "Thêm MCP server" : _draft.Name)</h2>
+                        <p>@(_isNew ? "Cấu hình mới được giữ tắt cho đến khi bạn chủ động bật." : $"Cấu hình toàn app · {_selectedId}")</p>
+                    </div>
+                    <label class="mcp-switch">
+                        @if (_isNew)
+                        {
+                            <input type="checkbox"
+                                   @bind="_draft.Enabled"
+                                   @bind:after="MarkDirty"
+                                   disabled="@_busy" />
+                        }
+                        else
+                        {
+                            <input type="checkbox"
+                                   checked="@(SelectedServer?.Enabled == true)"
+                                   @onchange="ServerEnabledChanged"
+                                   disabled="@_busy" />
+                        }
+                        <span>Server @(IsSelectedServerEnabled ? "ON" : "OFF")</span>
+                    </label>
+                </div>
+
+                <ol class="mcp-permission-rail @(!IsSelectedServerEnabled ? "is-disabled" : "")"
+                    aria-label="Luồng quyền Server đến Tool đến Agent">
+                    <li>
+                        <span>Server</span>
+                        <strong>@(IsSelectedServerEnabled ? "Được bật" : "Đã tắt")</strong>
+                    </li>
+                    <li>
+                        <span>Tool</span>
+                        <strong>@EnabledToolCount được phép</strong>
+                    </li>
+                    <li>
+                        <span>Agent</span>
+                        <strong>@(IsSelectedServerEnabled && EnabledToolCount > 0 ? "Có thể nhận tools" : "Không nhận MCP tool")</strong>
+                    </li>
+                </ol>
+
+                <form class="mcp-editor" @onsubmit="SaveAsync" @onsubmit:preventDefault="true">
+                    <div class="mcp-field-grid">
+                        <div>
+                            <label for="mcp-server-id">Server ID</label>
+                            <input id="mcp-server-id"
+                                   class="cf-input"
+                                   maxlength="32"
+                                   placeholder="local-tools"
+                                   autocomplete="off"
+                                   spellcheck="false"
+                                   readonly="@(!_isNew)"
+                                   @bind="_draft.Id"
+                                   @bind:after="MarkDirty"
+                                   disabled="@_busy" />
+                            <small>Chỉ gồm a–z, 0–9 và dấu gạch ngang; không đổi sau khi tạo.</small>
+                        </div>
+                        <div>
+                            <label for="mcp-server-name">Tên hiển thị</label>
+                            <input id="mcp-server-name"
+                                   class="cf-input"
+                                   placeholder="Local tools"
+                                   @bind="_draft.Name"
+                                   @bind:after="MarkDirty"
+                                   disabled="@_busy" />
+                        </div>
+                    </div>
+
+                    <div>
+                        <label for="mcp-transport">Transport</label>
+                        <select id="mcp-transport"
+                                class="cf-select"
+                                value="@_draft.Transport"
+                                @onchange="TransportChanged"
+                                disabled="@_busy">
+                            <option value="@McpTransportType.Stdio">stdio</option>
+                            <option value="@McpTransportType.StreamableHttp">Streamable HTTP</option>
+                        </select>
+                    </div>
+
+                    @if (_draft.Transport == McpTransportType.Stdio)
+                    {
+                        <div class="mcp-transport-fields">
+                            <div>
+                                <label for="mcp-command">Command</label>
+                                <input id="mcp-command"
+                                       class="cf-input"
+                                       placeholder="dotnet hoặc đường dẫn executable"
+                                       autocomplete="off"
+                                       spellcheck="false"
+                                       @bind="_draft.Command"
+                                       @bind:after="MarkDirty"
+                                       disabled="@_busy" />
+                            </div>
+                            <div>
+                                <label for="mcp-arguments">Arguments</label>
+                                <textarea id="mcp-arguments"
+                                          rows="3"
+                                          placeholder="Mỗi dòng là một argument"
+                                          spellcheck="false"
+                                          @bind="_draft.ArgumentsText"
+                                          @bind:after="MarkDirty"
+                                          disabled="@_busy"></textarea>
+                                <small>Không chạy qua shell. Không đặt secret trong arguments; hãy dùng environment được che bên dưới.</small>
+                            </div>
+                            <div>
+                                <label for="mcp-working-directory">Working directory (tuỳ chọn)</label>
+                                <input id="mcp-working-directory"
+                                       class="cf-input"
+                                       autocomplete="off"
+                                       spellcheck="false"
+                                       @bind="_draft.WorkingDirectory"
+                                       @bind:after="MarkDirty"
+                                       disabled="@_busy" />
+                            </div>
+
+                            <fieldset class="mcp-secret-fields">
+                                <legend>Environment overrides</legend>
+                                <p>Giá trị được che và không xuất hiện trong trạng thái hay audit.</p>
+                                @for (var index = 0; index < _draft.EnvironmentRows.Count; index++)
+                                {
+                                    var row = _draft.EnvironmentRows[index];
+                                    <div class="mcp-secret-row" @key="row">
+                                        <label>
+                                            <span>Tên biến</span>
+                                            <input class="cf-input"
+                                                   autocomplete="off"
+                                                   spellcheck="false"
+                                                   @bind="row.Name"
+                                                   @bind:after="MarkDirty"
+                                                   disabled="@_busy" />
+                                        </label>
+                                        <label>
+                                            <span>Giá trị</span>
+                                            <input class="cf-input"
+                                                   type="password"
+                                                   autocomplete="new-password"
+                                                   spellcheck="false"
+                                                   @bind="row.Value"
+                                                   @bind:after="MarkDirty"
+                                                   disabled="@_busy" />
+                                        </label>
+                                        <button class="cf-btn" type="button" @onclick="() => RemoveEnvironmentRow(row)" disabled="@_busy">
+                                            Xóa
+                                        </button>
+                                    </div>
+                                }
+                                <button class="cf-btn" type="button" @onclick="AddEnvironmentRow" disabled="@_busy">
+                                    Thêm biến environment
+                                </button>
+                            </fieldset>
+                        </div>
+                    }
+                    else
+                    {
+                        <div class="mcp-transport-fields">
+                            <div>
+                                <label for="mcp-url">Streamable HTTP URL</label>
+                                <input id="mcp-url"
+                                       class="cf-input"
+                                       type="url"
+                                       placeholder="https://server.example/mcp"
+                                       autocomplete="off"
+                                       spellcheck="false"
+                                       @bind="_draft.Url"
+                                       @bind:after="MarkDirty"
+                                       disabled="@_busy" />
+                                <small>HTTP không mã hóa chỉ được chấp nhận cho localhost, 127.0.0.1 hoặc ::1.</small>
+                            </div>
+
+                            <fieldset class="mcp-secret-fields">
+                                <legend>HTTP headers</legend>
+                                <p>Giá trị được che và không xuất hiện trong trạng thái hay audit.</p>
+                                @for (var index = 0; index < _draft.HeaderRows.Count; index++)
+                                {
+                                    var row = _draft.HeaderRows[index];
+                                    <div class="mcp-secret-row" @key="row">
+                                        <label>
+                                            <span>Tên header</span>
+                                            <input class="cf-input"
+                                                   placeholder="Authorization"
+                                                   autocomplete="off"
+                                                   spellcheck="false"
+                                                   @bind="row.Name"
+                                                   @bind:after="MarkDirty"
+                                                   disabled="@_busy" />
+                                        </label>
+                                        <label>
+                                            <span>Giá trị</span>
+                                            <input class="cf-input"
+                                                   type="password"
+                                                   autocomplete="new-password"
+                                                   spellcheck="false"
+                                                   @bind="row.Value"
+                                                   @bind:after="MarkDirty"
+                                                   disabled="@_busy" />
+                                        </label>
+                                        <button class="cf-btn" type="button" @onclick="() => RemoveHeaderRow(row)" disabled="@_busy">
+                                            Xóa
+                                        </button>
+                                    </div>
+                                }
+                                <button class="cf-btn" type="button" @onclick="AddHeaderRow" disabled="@_busy">
+                                    Thêm HTTP header
+                                </button>
+                            </fieldset>
+                        </div>
+                    }
+
+                    <div class="mcp-field-grid mcp-timeout-fields">
+                        <div>
+                            <label for="mcp-connect-timeout">Timeout kết nối (giây)</label>
+                            <input id="mcp-connect-timeout"
+                                   class="cf-input"
+                                   type="number"
+                                   min="1"
+                                   max="300"
+                                   @bind="_draft.ConnectTimeoutSeconds"
+                                   @bind:after="MarkDirty"
+                                   disabled="@_busy" />
+                        </div>
+                        <div>
+                            <label for="mcp-call-timeout">Timeout gọi tool (giây)</label>
+                            <input id="mcp-call-timeout"
+                                   class="cf-input"
+                                   type="number"
+                                   min="1"
+                                   max="3600"
+                                   @bind="_draft.CallTimeoutSeconds"
+                                   @bind:after="MarkDirty"
+                                   disabled="@_busy" />
+                        </div>
+                    </div>
+
+                    <div class="mcp-editor-actions">
+                        <button class="cf-btn-primary" type="submit" disabled="@_busy">Lưu cấu hình</button>
+                        <button class="cf-btn" type="button" @onclick="TestConnectionAsync" disabled="@(_busy || _isNew)">
+                            Kiểm tra kết nối
+                        </button>
+                        <button class="cf-btn" type="button" @onclick="CancelEdit" disabled="@(_busy || !_dirty)">
+                            Hủy thay đổi
+                        </button>
+                    </div>
+                    <small>Kiểm tra kết nối dùng cấu hình đã lưu và không bật server hoặc tool nào.</small>
+
+                    @if (!_isNew)
+                    {
+                        <div class="mcp-delete-zone">
+                            @if (!_confirmDelete)
+                            {
+                                <button class="cf-btn mcp-danger" type="button" @onclick="RequestDelete" disabled="@_busy">
+                                    Xóa server
+                                </button>
+                            }
+                            else
+                            {
+                                <div class="mcp-delete-confirm" role="group" aria-label="Xác nhận xóa MCP server">
+                                    <span>Xóa cấu hình và ngắt kết nối server này? Audit lịch sử trong các project được giữ lại.</span>
+                                    <button class="cf-btn mcp-danger" type="button" @onclick="DeleteAsync" disabled="@_busy">Xác nhận xóa</button>
+                                    <button class="cf-btn" type="button" @onclick="CancelDelete" disabled="@_busy">Hủy</button>
+                                </div>
+                            }
+                        </div>
+                    }
+                </form>
+            </section>
+
+            @if (!_isNew)
+            {
+                <section class="mcp-section" aria-labelledby="mcp-tools-title">
+                    <div class="mcp-section-heading mcp-section-heading-row">
+                        <div>
+                            <h2 id="mcp-tools-title">Tools</h2>
+                            <p>Quyền từng tool được lưu toàn app; server OFF vẫn giữ nguyên lựa chọn.</p>
+                        </div>
+                        <button class="cf-btn" type="button" @onclick="DiscoverAsync" disabled="@_busy">
+                            Làm mới tools
+                        </button>
+                    </div>
+
+                    <div class="mcp-tool-list @(!IsSelectedServerEnabled ? "is-disabled" : "")">
+                        @if (VisibleTools.Count == 0)
+                        {
+                            <div class="mcp-empty">
+                                <strong>Chưa có tool được khám phá</strong>
+                                <p>Lưu cấu hình, bật server rồi chọn “Làm mới tools”. Tool mới mặc định OFF.</p>
+                            </div>
+                        }
+                        else
+                        {
+                            @foreach (var tool in VisibleTools)
+                            {
+                                <div class="mcp-tool-row" @key="tool.ExposedId">
+                                    <label class="mcp-tool-toggle">
+                                        <input type="checkbox"
+                                               checked="@tool.Enabled"
+                                               @onchange="args => SetToolEnabledAsync(tool.ExposedId, args)"
+                                               disabled="@_busy" />
+                                        <span class="mcp-tool-copy">
+                                            <code>@tool.ExposedId</code>
+                                            @if (!string.IsNullOrWhiteSpace(tool.Description))
+                                            {
+                                                <small>@SafeDisplay(tool.Description)</small>
+                                            }
+                                        </span>
+                                    </label>
+                                    <span class="mcp-tool-badge">@(!tool.IsDiscovered ? "Đã lưu" : tool.IsNew ? "Mới" : tool.Enabled ? "Được phép" : "Tắt")</span>
+                                </div>
+                            }
+                        }
+                    </div>
+                </section>
+            }
+
+            <section class="mcp-section" aria-labelledby="mcp-audit-title">
+                <div class="mcp-section-heading mcp-section-heading-row">
+                    <div>
+                        <h2 id="mcp-audit-title">Calls gần đây</h2>
+                        <p>20 audit mới nhất từ mọi project; chỉ hiển thị metadata và lỗi đã redact.</p>
+                    </div>
+                    <button class="cf-btn" type="button" @onclick="RefreshAuditsAsync" disabled="@_busy">
+                        Làm mới audit
+                    </button>
+                </div>
+
+                @if (!string.IsNullOrWhiteSpace(_auditError))
+                {
+                    <p class="mcp-message mcp-error" role="alert">@_auditError</p>
+                }
+                @if (_audits.Count == 0)
+                {
+                    <div class="mcp-empty">
+                        <strong>Chưa có MCP call audit</strong>
+                        <p>Audit xuất hiện sau khi agent hoặc automation gọi một MCP tool trong project.</p>
+                    </div>
+                }
+                else
+                {
+                    <div class="mcp-audit-list">
+                        @foreach (var entry in _audits)
+                        {
+                            <article class="mcp-audit-row" @key="entry.ProjectName + entry.Audit.Id">
+                                <div class="mcp-audit-main">
+                                    <div class="mcp-audit-title">
+                                        <span class="mcp-project-label">@entry.ProjectName</span>
+                                        <code>@entry.Audit.ExposedId</code>
+                                    </div>
+                                    <small>@FormatAuditTime(entry.Audit.StartedUtc) · @entry.Audit.DurationMs ms</small>
+                                    @if (!string.IsNullOrWhiteSpace(entry.Audit.ErrorMessage))
+                                    {
+                                        <p class="mcp-audit-error">@SafeDisplay(entry.Audit.ErrorMessage)</p>
+                                    }
+                                </div>
+                                <span class="mcp-audit-status @AuditStatusClass(entry.Audit.Status)">
+                                    @AuditStatusText(entry.Audit.Status)
+                                </span>
+                            </article>
+                        }
+                    </div>
+                }
+            </section>
+        </div>
+    </div>
+</div>
+
+@code {
+    private const int RecentAuditLimit = 20;
+    private readonly CancellationTokenSource _lifecycle = new();
+    private readonly HashSet<string> _secretValues = new(StringComparer.Ordinal);
+    private List<McpServerDefinition> _servers = [];
+    private Dictionary<string, IReadOnlyList<McpToolDescriptor>> _tools = new(StringComparer.Ordinal);
+    private List<ProjectAudit> _audits = [];
+    private ServerDraft _draft = ServerDraft.New();
+    private string? _selectedId;
+    private bool _isNew = true;
+    private bool _dirty;
+    private bool _confirmDelete;
+    private bool _busy;
+    private string? _error;
+    private string? _notice;
+    private string? _auditError;
+
+    private McpServerDefinition? SelectedServer => _servers.FirstOrDefault(
+        server => string.Equals(server.Id, _selectedId, StringComparison.Ordinal));
+
+    private bool IsSelectedServerEnabled => _isNew ? _draft.Enabled : SelectedServer?.Enabled == true;
+
+    private int EnabledToolCount => _isNew
+        ? _draft.EnabledTools.Count
+        : SelectedServer?.EnabledTools.Count ?? 0;
+
+    private IReadOnlyList<ToolRow> VisibleTools
+    {
+        get
+        {
+            if (_isNew || SelectedServer is not { } server) return [];
+            var saved = server.EnabledTools.ToHashSet(StringComparer.Ordinal);
+            var discovered = _tools.TryGetValue(server.Id, out var tools) ? tools : [];
+            var rows = discovered.Select(tool => new ToolRow(
+                    tool.ExposedId,
+                    tool.Description,
+                    IsDiscovered: true,
+                    IsNew: !saved.Contains(tool.ExposedId),
+                    saved.Contains(tool.ExposedId)))
+                .ToList();
+            var discoveredIds = discovered.Select(tool => tool.ExposedId).ToHashSet(StringComparer.Ordinal);
+            rows.AddRange(saved.Where(id => !discoveredIds.Contains(id)).Select(id =>
+                new ToolRow(id, "Tool đã lưu nhưng chưa xuất hiện trong lần khám phá gần nhất.", IsDiscovered: false, IsNew: false, Enabled: true)));
+            return rows.OrderBy(row => row.ExposedId, StringComparer.Ordinal).ToArray();
+        }
+    }
+
+    protected override async Task OnInitializedAsync()
+    {
+        RefreshServers();
+        await RunBusyAsync(LoadAuditsCoreAsync);
+    }
+
+    private void AddServer()
+    {
+        if (!DiscardOrSaveBeforeNavigation()) return;
+        _selectedId = null;
+        _isNew = true;
+        _draft = ServerDraft.New();
+        _dirty = false;
+        _confirmDelete = false;
+        ClearMessages();
+    }
+
+    private void SelectServer(string serverId)
+    {
+        if (serverId == _selectedId && !_isNew) return;
+        if (!DiscardOrSaveBeforeNavigation()) return;
+        SelectServerCore(serverId);
+        ClearMessages();
+    }
+
+    private void SelectServerCore(string serverId)
+    {
+        var server = _servers.Single(candidate => candidate.Id == serverId);
+        _selectedId = serverId;
+        _isNew = false;
+        _draft = new ServerDraft(server);
+        _dirty = false;
+        _confirmDelete = false;
+    }
+
+    private bool DiscardOrSaveBeforeNavigation()
+    {
+        if (!_dirty) return true;
+        _error = "Hãy lưu hoặc hủy thay đổi cấu hình trước khi chọn server khác.";
+        _notice = null;
+        return false;
+    }
+
+    private void CancelEdit()
+    {
+        if (!_dirty) return;
+        if (!_isNew && _selectedId is not null) SelectServerCore(_selectedId);
+        else _draft = ServerDraft.New();
+        _dirty = false;
+        ClearMessages();
+    }
+
+    private void MarkDirty()
+    {
+        _dirty = true;
+        _notice = null;
+        RememberSecrets();
+    }
+
+    private void TransportChanged(ChangeEventArgs args)
+    {
+        if (Enum.TryParse<McpTransportType>(args.Value?.ToString(), out var transport))
+            _draft.Transport = transport;
+        MarkDirty();
+    }
+
+    private void AddEnvironmentRow()
+    {
+        _draft.EnvironmentRows.Add(new SecretField());
+        MarkDirty();
+    }
+
+    private void RemoveEnvironmentRow(SecretField row)
+    {
+        _draft.EnvironmentRows.Remove(row);
+        MarkDirty();
+    }
+
+    private void AddHeaderRow()
+    {
+        _draft.HeaderRows.Add(new SecretField());
+        MarkDirty();
+    }
+
+    private void RemoveHeaderRow(SecretField row)
+    {
+        _draft.HeaderRows.Remove(row);
+        MarkDirty();
+    }
+
+    private async Task SaveAsync() => await RunBusyAsync(async () =>
+    {
+        var definition = _draft.ToDefinition();
+        RememberSecrets(definition);
+        ConfigurationStore.Save(definition);
+        _selectedId = definition.Id.Trim();
+        _tools.Remove(_selectedId);
+        _isNew = false;
+        _dirty = false;
+        _confirmDelete = false;
+        RefreshServers(preserveDraft: false);
+        await ReloadConnectionsAsync("Đã lưu cấu hình và làm mới kết nối MCP.");
+    });
+
+    private async Task DeleteAsync()
+    {
+        if (_isNew || _selectedId is null) return;
+        await RunBusyAsync(async () =>
+        {
+            var deletedId = _selectedId;
+            ConfigurationStore.Delete(deletedId);
+            _tools.Remove(deletedId);
+            _confirmDelete = false;
+            _dirty = false;
+            RefreshServers(preserveDraft: false);
+            await ReloadConnectionsAsync($"Đã xóa server '{deletedId}' và làm mới kết nối MCP.");
+        });
+    }
+
+    private async Task ServerEnabledChanged(ChangeEventArgs args)
+    {
+        if (args.Value is not bool enabled || _isNew || _selectedId is null) return;
+        if (!DiscardOrSaveBeforeNavigation()) return;
+        await RunBusyAsync(async () =>
+        {
+            ConfigurationStore.SetEnabled(_selectedId, enabled);
+            RefreshServers(preserveDraft: false);
+            await ReloadConnectionsAsync(enabled
+                ? "Đã bật server; các tool được phép sẽ khả dụng ở run mới."
+                : "Đã tắt server và ngắt kết nối; saved tool preferences được giữ nguyên.");
+        });
+    }
+
+    private async Task SetToolEnabledAsync(string exposedToolId, ChangeEventArgs args)
+    {
+        if (args.Value is not bool enabled || _selectedId is null || _isNew) return;
+        await RunBusyAsync(() =>
+        {
+            ConfigurationStore.SetToolEnabled(_selectedId, exposedToolId, enabled);
+            RefreshServers(preserveDraft: true);
+            var safeToolId = SafeDisplay(exposedToolId);
+            _notice = enabled
+                ? $"Đã bật '{safeToolId}' theo quyền toàn app."
+                : $"Đã tắt '{safeToolId}'; run đang mở cũng bị chặn ở lần gọi tiếp theo.";
+            return Task.CompletedTask;
+        });
+    }
+
+    private async Task TestConnectionAsync() => await RunBusyAsync(async () =>
+    {
+        if (!EnsureSavedConfiguration() || _selectedId is null) return;
+        var result = await ConnectionManager.TestConnectionAsync(_selectedId, _lifecycle.Token);
+        if (result.Error is not null)
+        {
+            _error = SafeDisplay(result.Error) + " Kiểm tra command/URL, chứng chỉ HTTPS và trạng thái server.";
+            return;
+        }
+
+        _notice = "Kết nối thành công. Thao tác kiểm tra không thay đổi quyền server hoặc tools.";
+    });
+
+    private async Task DiscoverAsync() => await RunBusyAsync(async () =>
+    {
+        if (!EnsureSavedConfiguration() || _selectedId is null) return;
+        if (SelectedServer?.Enabled != true)
+        {
+            _error = "Hãy bật server trước khi làm mới tools. Saved tool preferences vẫn được giữ khi server OFF.";
+            return;
+        }
+
+        var result = await ConnectionManager.DiscoverAsync(_selectedId, _lifecycle.Token);
+        _tools[_selectedId] = result.Tools;
+        if (result.Error is not null)
+        {
+            _error = SafeDisplay(result.Error) + " Kiểm tra kết nối và tên tools của server rồi thử lại.";
+            return;
+        }
+
+        _notice = $"Đã khám phá {result.Tools.Count} tools. Tool mới mặc định OFF cho đến khi bạn bật.";
+    });
+
+    private bool EnsureSavedConfiguration()
+    {
+        if (!_isNew && !_dirty && SelectedServer is not null) return true;
+        _error = "Hãy lưu cấu hình hiện tại trước khi kiểm tra kết nối hoặc khám phá tools.";
+        _notice = null;
+        return false;
+    }
+
+    private async Task ReloadConnectionsAsync(string successMessage)
+    {
+        try
+        {
+            await ConnectionManager.ReloadAsync(_lifecycle.Token);
+            _notice = SafeDisplay(successMessage);
+        }
+        catch (Exception error) when (!_lifecycle.IsCancellationRequested)
+        {
+            _error = $"Thay đổi đã được lưu nhưng không thể làm mới kết nối: {SafeDisplay(error.Message)}";
+        }
+    }
+
+    private void RefreshServers(bool preserveDraft)
+    {
+        _servers = ConfigurationStore.List().OrderBy(server => server.Id, StringComparer.Ordinal).ToList();
+        RememberSecrets();
+        if (preserveDraft && _selectedId is not null && SelectedServer is not null)
+        {
+            _draft.EnabledTools = [.. SelectedServer.EnabledTools];
+            return;
+        }
+
+        if (_selectedId is not null && _servers.Any(server => server.Id == _selectedId))
+        {
+            SelectServerCore(_selectedId);
+            return;
+        }
+
+        if (_servers.Count > 0)
+        {
+            SelectServerCore(_servers[0].Id);
+            return;
+        }
+
+        _selectedId = null;
+        _isNew = true;
+        _draft = ServerDraft.New();
+        _dirty = false;
+        _confirmDelete = false;
+    }
+
+    private void RefreshServers() => RefreshServers(preserveDraft: false);
+
+    private async Task RefreshAuditsAsync() => await RunBusyAsync(LoadAuditsCoreAsync);
+
+    private async Task LoadAuditsCoreAsync()
+    {
+        var audits = new List<ProjectAudit>();
+        var projectErrors = new List<string>();
+        try
+        {
+            foreach (var project in ProjectStore.ListProjects())
+            {
+                try
+                {
+                    var store = new McpCallAuditStore(ProjectStore.OpenProject(project.Name));
+                    foreach (var audit in await store.ListAsync(_lifecycle.Token))
+                        audits.Add(new ProjectAudit(project.Name, audit));
+                }
+                catch (Exception error) when (!_lifecycle.IsCancellationRequested)
+                {
+                    projectErrors.Add($"{project.Name}: {SafeDisplay(error.Message)}");
+                }
+            }
+        }
+        catch (Exception error) when (!_lifecycle.IsCancellationRequested)
+        {
+            projectErrors.Add(SafeDisplay(error.Message));
+        }
+
+        _audits = audits
+            .OrderByDescending(entry => entry.Audit.StartedUtc)
+            .ThenByDescending(entry => entry.Audit.Id, StringComparer.Ordinal)
+            .Take(RecentAuditLimit)
+            .ToList();
+        _auditError = projectErrors.Count == 0
+            ? null
+            : "Không đọc được audit của một số project: " + string.Join("; ", projectErrors);
+        if (_audits.Count > 0) _notice = $"Đã tải {_audits.Count} audit gần đây từ các project.";
+    }
+
+    private async Task RunBusyAsync(Func<Task> action)
+    {
+        if (_busy) return;
+        _busy = true;
+        ClearMessages();
+        try
+        {
+            await action();
+        }
+        catch (OperationCanceledException) when (_lifecycle.IsCancellationRequested)
+        {
+        }
+        catch (Exception error)
+        {
+            _error = SafeDisplay(error.Message);
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    private void RequestDelete()
+    {
+        _confirmDelete = true;
+        ClearMessages();
+    }
+
+    private void CancelDelete() => _confirmDelete = false;
+
+    private void ClearMessages()
+    {
+        _error = null;
+        _notice = null;
+    }
+
+    private string SafeDisplay(string? value)
+    {
+        RememberSecrets();
+        var redacted = new McpRedactor(_secretValues).Redact(value) ?? "Lỗi MCP không xác định.";
+        if (redacted.Length <= 1_000) return redacted;
+        var length = char.IsHighSurrogate(redacted[999]) ? 999 : 1_000;
+        return redacted[..length];
+    }
+
+    private void RememberSecrets(McpServerDefinition? definition = null)
+    {
+        IEnumerable<McpServerDefinition> servers = definition is null ? _servers : [definition];
+        foreach (var secret in servers.SelectMany(ConfiguredSecrets)
+            .Concat(_draft.EnvironmentRows.Select(row => row.Value))
+            .Concat(_draft.HeaderRows.Select(row => row.Value)))
+        {
+            if (!string.IsNullOrEmpty(secret)) _secretValues.Add(secret);
+        }
+    }
+
+    private static IEnumerable<string> ConfiguredSecrets(McpServerDefinition server)
+    {
+        IEnumerable<string> secrets = [];
+        if (server.Environment is not null) secrets = secrets.Concat(server.Environment.Values);
+        if (server.Headers is not null) secrets = secrets.Concat(server.Headers.Values);
+        return secrets.Where(value => !string.IsNullOrEmpty(value));
+    }
+
+    private static string TransportText(McpTransportType transport) => transport switch
+    {
+        McpTransportType.Stdio => "stdio",
+        McpTransportType.StreamableHttp => "Streamable HTTP",
+        _ => transport.ToString(),
+    };
+
+    private static string FormatAuditTime(DateTime value) =>
+        value.ToLocalTime().ToString("HH:mm:ss dd/MM/yyyy", CultureInfo.InvariantCulture);
+
+    private static string AuditStatusText(McpCallAuditStatus status) => status switch
+    {
+        McpCallAuditStatus.Done => "Hoàn tất",
+        McpCallAuditStatus.Error => "Lỗi",
+        McpCallAuditStatus.Denied => "Bị chặn",
+        _ => status.ToString(),
+    };
+
+    private static string AuditStatusClass(McpCallAuditStatus status) => status switch
+    {
+        McpCallAuditStatus.Done => "is-done",
+        McpCallAuditStatus.Error => "is-error",
+        McpCallAuditStatus.Denied => "is-denied",
+        _ => "",
+    };
+
+    public void Dispose()
+    {
+        _lifecycle.Cancel();
+        _lifecycle.Dispose();
+    }
+
+    private sealed record ProjectAudit(string ProjectName, McpCallAudit Audit);
+
+    private sealed record ToolRow(
+        string ExposedId,
+        string Description,
+        bool IsDiscovered,
+        bool IsNew,
+        bool Enabled);
+
+    private sealed class SecretField
+    {
+        public string Name { get; set; } = "";
+        public string Value { get; set; } = "";
+    }
+
+    private sealed class ServerDraft
+    {
+        public string Id { get; set; } = "";
+        public string Name { get; set; } = "";
+        public bool Enabled { get; set; }
+        public McpTransportType Transport { get; set; } = McpTransportType.Stdio;
+        public string Command { get; set; } = "";
+        public string ArgumentsText { get; set; } = "";
+        public string WorkingDirectory { get; set; } = "";
+        public string Url { get; set; } = "";
+        public int ConnectTimeoutSeconds { get; set; } = 15;
+        public int CallTimeoutSeconds { get; set; } = 60;
+        public List<string> EnabledTools { get; set; } = [];
+        public List<SecretField> EnvironmentRows { get; } = [];
+        public List<SecretField> HeaderRows { get; } = [];
+
+        public static ServerDraft New() => new();
+
+        public ServerDraft() { }
+
+        public ServerDraft(McpServerDefinition server)
+        {
+            Id = server.Id;
+            Name = server.Name;
+            Enabled = server.Enabled;
+            Transport = server.Transport;
+            Command = server.Command ?? "";
+            ArgumentsText = string.Join(System.Environment.NewLine, server.Arguments ?? []);
+            WorkingDirectory = server.WorkingDirectory ?? "";
+            Url = server.Url ?? "";
+            ConnectTimeoutSeconds = server.ConnectTimeoutSeconds;
+            CallTimeoutSeconds = server.CallTimeoutSeconds;
+            EnabledTools = [.. server.EnabledTools];
+            if (server.Environment is not null)
+                EnvironmentRows.AddRange(server.Environment.Select(pair => new SecretField { Name = pair.Key, Value = pair.Value }));
+            if (server.Headers is not null)
+                HeaderRows.AddRange(server.Headers.Select(pair => new SecretField { Name = pair.Key, Value = pair.Value }));
+        }
+
+        public McpServerDefinition ToDefinition() => new()
+        {
+            Id = Id,
+            Name = Name,
+            Enabled = Enabled,
+            Transport = Transport,
+            Command = Transport == McpTransportType.Stdio ? Command : null,
+            Arguments = Transport == McpTransportType.Stdio ? ParseArguments(ArgumentsText) : null,
+            WorkingDirectory = Transport == McpTransportType.Stdio ? EmptyAsNull(WorkingDirectory) : null,
+            Environment = Transport == McpTransportType.Stdio
+                ? ToDictionary(EnvironmentRows, StringComparer.Ordinal, "environment")
+                : null,
+            Url = Transport == McpTransportType.StreamableHttp ? Url : null,
+            Headers = Transport == McpTransportType.StreamableHttp
+                ? ToDictionary(HeaderRows, StringComparer.OrdinalIgnoreCase, "HTTP header")
+                : null,
+            EnabledTools = [.. EnabledTools],
+            ConnectTimeoutSeconds = ConnectTimeoutSeconds,
+            CallTimeoutSeconds = CallTimeoutSeconds,
+        };
+
+        private static List<string> ParseArguments(string value) => value
+            .Split('\n', StringSplitOptions.RemoveEmptyEntries)
+            .Select(line => line.TrimEnd('\r'))
+            .Where(line => line.Length > 0)
+            .ToList();
+
+        private static string? EmptyAsNull(string value) => string.IsNullOrWhiteSpace(value) ? null : value;
+
+        private static Dictionary<string, string> ToDictionary(
+            IEnumerable<SecretField> rows,
+            StringComparer comparer,
+            string fieldLabel)
+        {
+            var values = new Dictionary<string, string>(comparer);
+            foreach (var row in rows)
+            {
+                var name = row.Name.Trim();
+                if (name.Length == 0 && row.Value.Length == 0) continue;
+                if (name.Length == 0)
+                    throw new ArgumentException($"Tên {fieldLabel} không được để trống khi đã nhập giá trị.");
+                if (!values.TryAdd(name, row.Value))
+                    throw new ArgumentException($"Tên {fieldLabel} '{name}' bị trùng.");
+            }
+
+            return values;
+        }
+    }
+}

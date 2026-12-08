@@ -1,15 +1,34 @@
-﻿namespace CreatorFlow.App
+﻿using CreatorFlow.Core.Mcp;
+
+namespace CreatorFlow.App
 {
     public partial class App : Application
     {
-        public App()
+        private readonly McpShutdownCoordinator _shutdown;
+
+        public App(McpShutdownCoordinator shutdown)
         {
             InitializeComponent();
+            _shutdown = shutdown;
         }
 
         protected override Window CreateWindow(IActivationState? activationState)
         {
-            return new Window(new MainPage()) { Title = "CreatorFlow.App" };
+            var window = new Window(new MainPage()) { Title = "CreatorFlow.App" };
+            window.Destroying += OnWindowDestroying;
+            return window;
+        }
+
+        private async void OnWindowDestroying(object? sender, EventArgs e)
+        {
+            try
+            {
+                await _shutdown.ShutdownAsync();
+            }
+            catch
+            {
+                // The process-exit backstop observes the same bounded shutdown task.
+            }
         }
     }
 }

@@ -49,9 +49,12 @@ public static class MauiProgram
         // AI agent (M2): same OpenAI-compatible local LLM client as Windows.
         builder.Services.AddSingleton(sp => LlmClientFactory.Create(sp.GetRequiredService<AppSettings>()));
         builder.Services.AddSingleton<AutomationManager>();
+        builder.Services.AddSingleton<McpShutdownCoordinator>();
 
         var app = builder.Build();
         app.Services.GetRequiredService<AutomationManager>().Start();
+        var shutdown = app.Services.GetRequiredService<McpShutdownCoordinator>();
+        AppDomain.CurrentDomain.ProcessExit += (_, _) => shutdown.ShutdownAtProcessExit();
         return app;
     }
 }
