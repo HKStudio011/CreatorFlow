@@ -407,6 +407,87 @@ public class McpLifecycleTests
     }
 
     [Fact]
+    public async Task ProcessExit_AbortBetweenStartAndPublication_KillsOwnedRootAndChildBeforeBackstopReturns()
+    {
+        var fixture = new McpTransportFixture();
+        var pidFile = Path.Combine(Path.GetTempPath(), "cf-mcp-start-race-" + Guid.NewGuid().ToString("N") + ".json");
+        using var releasePublication = new ManualResetEventSlim();
+        var processStarted = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+        string[] processIds = [];
+        DirectStdioClientTransport? transport = null;
+        Task<ITransport>? connecting = null;
+        Thread? abort = null;
+        ITransport? connected = null;
+        try
+        {
+            var ct = TestContext.Current.CancellationToken;
+            var definition = await fixture.StartAsync(
+                "stdio",
+                enabled: true,
+                ct,
+                nonCooperativeStdioInitialization: true);
+            definition.Environment!["CREATORFLOW_TEST_PID_FILE"] = pidFile;
+            transport = new DirectStdioClientTransport(
+                SdkMcpClientSessionFactory.CreateStdioOptions(definition),
+                process =>
+                {
+                    processStarted.TrySetResult(process.Id);
+                    if (!releasePublication.Wait(TimeSpan.FromSeconds(20), ct))
+                        throw new TimeoutException("The start/publication gate was not released.");
+                });
+            connecting = Task.Run(() => transport.ConnectAsync(ct), ct);
+            var rootProcessId = (await processStarted.Task.WaitAsync(TimeSpan.FromSeconds(5), ct)).ToString();
+            processIds = await ReadProcessIdsAsync(pidFile, ct);
+            Assert.Equal(rootProcessId, processIds[0]);
+            Assert.NotEqual(processIds[0], processIds[1]);
+            AssertProcessRunning(processIds[0]);
+            AssertProcessRunning(processIds[1]);
+
+            abort = new Thread(transport.Abort) { IsBackground = true, Name = "MCP start-race abort" };
+            abort.Start();
+            var schedulingLimit = Stopwatch.StartNew();
+            while (abort.IsAlive && (abort.ThreadState & System.Threading.ThreadState.WaitSleepJoin) == 0)
+            {
+                Assert.True(
+                    schedulingLimit.Elapsed <= TimeSpan.FromSeconds(5),
+                    "Abort neither returned nor reached its lifecycle wait at the forced start/publication boundary.");
+                Thread.Yield();
+            }
+
+            // On the broken implementation Abort has returned after observing null. A correct
+            // implementation is instead waiting for this publication gate before it can clean up.
+            releasePublication.Set();
+            Assert.True(abort.Join(TimeSpan.FromSeconds(10)), "Process-exit abort exceeded its outer watchdog.");
+            try
+            {
+                connected = await connecting.WaitAsync(TimeSpan.FromSeconds(5), ct);
+            }
+            catch (ObjectDisposedException)
+            {
+                // Rejecting a connection whose abort won is valid; process cleanup is the contract.
+            }
+
+            AssertProcessNotRunning(processIds[0]);
+            AssertProcessNotRunning(processIds[1]);
+        }
+        finally
+        {
+            releasePublication.Set();
+            if (abort is not null) abort.Join(TimeSpan.FromSeconds(2));
+            if (connecting is not null)
+            {
+                try { await connecting.WaitAsync(TimeSpan.FromSeconds(2), TestContext.Current.CancellationToken); }
+                catch { }
+            }
+            if (connected is IAsyncDisposable disposable) await disposable.DisposeAsync();
+            transport?.Abort();
+            foreach (var processId in processIds) await CleanupProcessTreeAsync(processId);
+            await fixture.DisposeAsync();
+            if (File.Exists(pidFile)) File.Delete(pidFile);
+        }
+    }
+
+    [Fact]
     public async Task ProcessExit_BlockedAutomation_KillsOwnedRootAndChildBeforeBackstopReturns()
     {
         var fixture = new McpTransportFixture();
@@ -844,6 +925,13 @@ public class McpLifecycleTests
 
         var contents = Assert.IsType<AIContent[]>(result);
         return Assert.IsType<TextContent>(Assert.Single(contents)).Text;
+    }
+
+    private static void AssertProcessRunning(string processId)
+    {
+        var pid = int.Parse(processId, System.Globalization.CultureInfo.InvariantCulture);
+        using var process = Process.GetProcessById(pid);
+        Assert.False(process.HasExited, $"Owned fixture process {pid} exited before the forced abort boundary.");
     }
 
     private static void AssertProcessNotRunning(string processId)

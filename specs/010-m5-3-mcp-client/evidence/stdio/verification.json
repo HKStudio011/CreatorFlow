@@ -2,8 +2,8 @@
   "schemaVersion": 1,
   "transport": "stdio",
   "status": "PASS",
-  "token": "m53-stdio-20261208125344-3759c0fcead1",
-  "sessionId": "e72caffcb284406b8edf93eea1244197",
+  "token": "m53-stdio-20261208183405-fdfa3abb0d17",
+  "sessionId": "3785a23103f4450bb6ebd3f0762e9d59",
   "realModelInvocationCompleted": true,
   "expectedToolId": "mcp__acceptance__echo",
   "snapshotToolCount": 1,
@@ -17,10 +17,10 @@
   "auditArgumentsContainToken": true,
   "auditResultContainsToken": true,
   "managerDisposed": true,
-  "stdioRootProcessId": 8996,
+  "stdioRootProcessId": 54116,
   "stdioObservedProcessIds": [
-    8996,
-    23256
+    52172,
+    54116
   ],
   "stdioRootAndChildrenExited": true,
   "httpServerProcessId": null,

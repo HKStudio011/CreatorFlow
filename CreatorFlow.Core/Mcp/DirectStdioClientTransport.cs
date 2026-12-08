@@ -10,14 +10,19 @@ internal sealed class DirectStdioClientTransport : IClientTransport, IAsyncDispo
 {
     private readonly StdioClientTransportOptions _options;
     private readonly SemaphoreSlim _lifecycle = new(1, 1);
+    private readonly Action<Process>? _processStarted;
     private Process? _process;
     private Task _stderrPump = Task.CompletedTask;
     private int _disposed;
 
     public DirectStdioClientTransport(StdioClientTransportOptions options)
+        : this(options, null) { }
+
+    internal DirectStdioClientTransport(StdioClientTransportOptions options, Action<Process>? processStarted)
     {
         ArgumentNullException.ThrowIfNull(options);
         _options = options;
+        _processStarted = processStarted;
     }
 
     public string Name => _options.Name ?? "stdio-direct";
@@ -40,6 +45,7 @@ internal sealed class DirectStdioClientTransport : IClientTransport, IAsyncDispo
             cancellationToken.ThrowIfCancellationRequested();
             process = new Process { StartInfo = CreateStartInfo(_options) };
             if (!process.Start()) throw new IOException("Failed to start the MCP server process.");
+            _processStarted?.Invoke(process);
             _process = process;
             _stderrPump = PumpStandardErrorAsync(process);
 
@@ -109,9 +115,11 @@ internal sealed class DirectStdioClientTransport : IClientTransport, IAsyncDispo
     internal void Abort()
     {
         if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
-        var process = Interlocked.Exchange(ref _process, null);
+        _lifecycle.Wait();
+        Process? process = null;
         try
         {
+            process = Interlocked.Exchange(ref _process, null);
             if (process is not null)
             {
                 Kill(process);
@@ -132,6 +140,7 @@ internal sealed class DirectStdioClientTransport : IClientTransport, IAsyncDispo
         finally
         {
             process?.Dispose();
+            _lifecycle.Release();
             Disposed?.Invoke(this);
         }
     }
