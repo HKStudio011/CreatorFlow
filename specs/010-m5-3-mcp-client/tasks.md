@@ -6,35 +6,36 @@
 
 ## Phase 1: Foundation — configuration và dual-transport connections
 
-- [ ] T001 Implement global MCP config/validation/tool identity in `CreatorFlow.Core/Mcp/`, `CreatorFlow.Core/Workspace/AppSettings.cs` and `CreatorFlow.Test/McpConfigurationTests.cs`.
-- [ ] T002 [US1] Add SDK 2.4.1 sessions, `CreatorFlow.McpTestServer/`, discovery manager and both transport contract tests in `CreatorFlow.Core/Mcp/` and `CreatorFlow.Test/Mcp/`.
+- [x] T001 Implement global MCP config/validation/tool identity in `CreatorFlow.Core/Mcp/`, `CreatorFlow.Core/Workspace/AppSettings.cs` and `CreatorFlow.Test/McpConfigurationTests.cs`.
+- [x] T002 [US1] Add SDK 2.4.1 sessions, `CreatorFlow.McpTestServer/`, discovery manager and both transport contract tests in `CreatorFlow.Core/Mcp/` and `CreatorFlow.Test/Mcp/`.
 
 **Checkpoint**: cả stdio và HTTP initialize/discover/call `echo` thành công; HTTP không SSE fallback và production không reference test server/ASP.NET.
 
 ## Phase 2: Permissions, audit và lifecycle
 
-- [ ] T003 [US2] Implement policy-wrapped tools, interactive/Automation snapshots, bounded results and redacted audit in `CreatorFlow.Core/Mcp/` with `CreatorFlow.Test/McpPolicyToolTests.cs`, `McpToolGatewayTests.cs` and `McpCallAuditStoreTests.cs`.
-- [ ] T004 [US5] Harden reload, timeout/disconnect isolation, curated stdio environment and owned-process disposal in `CreatorFlow.Core/Mcp/` and `CreatorFlow.Test/Mcp/McpLifecycleTests.cs`.
+- [x] T003 [US2] Implement policy-wrapped tools, interactive/Automation snapshots, bounded results and redacted audit in `CreatorFlow.Core/Mcp/` with `CreatorFlow.Test/McpPolicyToolTests.cs`, `McpToolGatewayTests.cs` and `McpCallAuditStoreTests.cs`.
+- [x] T004 [US5] Harden reload, timeout/disconnect isolation, curated stdio environment and owned-process disposal in `CreatorFlow.Core/Mcp/` and `CreatorFlow.Test/Mcp/McpLifecycleTests.cs`.
 
 **Checkpoint**: server/tool OFF và mid-run disable đều chặn invocation; secrets không lộ; timeout/disconnect/dispose không treo run hoặc sót process.
 
 ## Phase 3: Agent và Automation integration
 
-- [ ] T005 [US3] Merge MCP tools into interactive parent in `CreatorFlow.Core/Agents/AgentTooling.cs` and `CreatorFlow.UI/Components/Canvas/AgentChat.razor`; register services in both `CreatorFlow.App/MauiProgram.cs` and `CreatorFlow.App.Linux/MauiProgram.cs`; preserve child exclusion.
-- [ ] T006 [US4] Add namespaced MCP ids to skill manifests and skill-scoped Automation in `CreatorFlow.Core/Skills/`, `CreatorFlow.Core/Automations/AutomationManager.cs` and existing focused tests.
+- [x] T005 [US3] Merge MCP tools into interactive parent in `CreatorFlow.Core/Agents/AgentTooling.cs` and `CreatorFlow.UI/Components/Canvas/AgentChat.razor`; register services in both `CreatorFlow.App/MauiProgram.cs` and `CreatorFlow.App.Linux/MauiProgram.cs`; preserve child exclusion.
+- [x] T006 [US4] Add namespaced MCP ids to skill manifests and skill-scoped Automation in `CreatorFlow.Core/Skills/`, `CreatorFlow.Core/Automations/AutomationManager.cs` and existing focused tests.
 
 **Checkpoint**: parent dùng globally enabled tools, child có 0 MCP tools, Automation chỉ dùng skill intersection và fail trước model khi required tool unavailable.
 
 ## Phase 4: UI, host lifecycle và real acceptance
 
-- [ ] T007 [US1] Add `/mcp` management UI in `CreatorFlow.UI/Components/Pages/Mcp.razor(.css)`, navigation and bounded shutdown hooks in `CreatorFlow.App/` and `CreatorFlow.App.Linux/`.
-- [ ] T008 [US3] Create and run `specs/010-m5-3-mcp-client/run-real-acceptance.ps1` for both stdio and HTTP; save sanitized session/discovery/audit/log/verification artifacts under `specs/010-m5-3-mcp-client/evidence/`.
+- [x] T007 [US1] Add `/mcp` management UI in `CreatorFlow.UI/Components/Pages/Mcp.razor(.css)`, navigation and bounded shutdown hooks in `CreatorFlow.App/` and `CreatorFlow.App.Linux/`.
+- [x] T008 [US3] Create and run `specs/010-m5-3-mcp-client/run-real-acceptance.ps1` for both stdio and HTTP; save sanitized session/discovery/audit/log/verification artifacts under `specs/010-m5-3-mcp-client/evidence/`.
 
 **Checkpoint**: user quản lý global servers/tools qua UI; real local model gọi `echo` thành công một lần trên từng transport và stdio process được dọn.
 
 ## Phase 5: Polish & convergence
 
 - [ ] T009 Run full verification, whole-branch OCR Delegate + focused security review, fix/re-review findings and update `specs/010-m5-3-mcp-client/tasks.md`, `checklists/requirements.md` and `docs/reviews/2026-12-07-m5-3-ocr-delegate-review.md`.
+  - **OPEN 2026-12-08:** 477/477 tests và builds PASS; F02/F03/null-entry/M01 đã đóng. F01 còn race start→publish→abort có thể để stdio root/child sống sau host exit. Cần synchronized publication/abort hoặc post-publication recheck + forced-interleaving regression. User đã chọn merge với residual này.
 
 ## Dependencies & Execution Order
 
