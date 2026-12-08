@@ -110,6 +110,37 @@ public class McpToolGatewayTests
         Assert.Contains(requiredId, snapshot.ExcludedTools);
     }
 
+    [Theory]
+    [InlineData("interactive-stale")]
+    [InlineData("interactive-error")]
+    [InlineData("automation-stale")]
+    public async Task Snapshots_ExternalIdentitiesAndErrors_RedactEveryDisplayedAndPersistedRepresentation(
+        string scenario)
+    {
+        const string dummySecret = "dummySecret123";
+        const string originalName = "echo_dummySecret123_suffix";
+        var exposedId = McpToolNaming.Create("alpha", originalName);
+        await using var harness = new GatewayHarness();
+        harness.AddServerWithSecret("alpha", dummySecret, originalName);
+        if (scenario == "interactive-error") harness.SetTools("alpha", originalName, originalName);
+        else harness.SetTools("alpha");
+        var ct = TestContext.Current.CancellationToken;
+
+        var snapshot = scenario.StartsWith("interactive", StringComparison.Ordinal)
+            ? await harness.Gateway.CreateInteractiveSnapshotAsync(harness.Files, "session-1", ct)
+            : await harness.Gateway.CreateAutomationSnapshotAsync(
+                harness.Files, "session-1", "run-1", [exposedId], ct);
+
+        var displayed = snapshot.Warnings.Concat(snapshot.ExcludedTools).Concat(snapshot.Failures).ToArray();
+        Assert.NotEmpty(displayed);
+        Assert.All(displayed, text =>
+        {
+            Assert.DoesNotContain(dummySecret, text, StringComparison.Ordinal);
+            Assert.Contains("[REDACTED]", text, StringComparison.Ordinal);
+        });
+        Assert.Equal(exposedId, Assert.Single(harness.Store.GetRequired("alpha").EnabledTools));
+    }
+
     [Fact]
     public async Task Snapshots_NewRemovedAndReappearingTools_PreserveExplicitPreferences()
     {
@@ -191,7 +222,13 @@ public class McpToolGatewayTests
         public McpConnectionManager Manager { get; }
         public McpToolGateway Gateway { get; }
 
-        public void AddServer(string id, params string[] enabledOriginalNames)
+        public void AddServer(string id, params string[] enabledOriginalNames) =>
+            AddServerCore(id, configuredSecret: null, enabledOriginalNames);
+
+        public void AddServerWithSecret(string id, string configuredSecret, params string[] enabledOriginalNames) =>
+            AddServerCore(id, configuredSecret, enabledOriginalNames);
+
+        private void AddServerCore(string id, string? configuredSecret, params string[] enabledOriginalNames)
         {
             var definition = new McpServerDefinition
             {
@@ -200,6 +237,9 @@ public class McpToolGatewayTests
                 Enabled = true,
                 Transport = McpTransportType.Stdio,
                 Command = "unused",
+                Environment = configuredSecret is null
+                    ? null
+                    : new Dictionary<string, string> { ["DUMMY_SECRET"] = configuredSecret },
                 EnabledTools = enabledOriginalNames
                     .Select(name => McpToolNaming.Create(id, name))
                     .ToList(),

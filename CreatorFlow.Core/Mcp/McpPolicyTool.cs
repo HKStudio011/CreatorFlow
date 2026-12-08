@@ -102,8 +102,9 @@ public sealed class McpPolicyTool : DelegatingAIFunction
                 OperationCanceledException => "Cancelled",
                 _ => error.GetType().Name,
             };
-            audit.ErrorMessage = error.Message;
-            throw;
+            var safeMessage = _audits.RedactMessage(error.Message) ?? "MCP tool invocation failed.";
+            audit.ErrorMessage = safeMessage;
+            throw CreateRedactedException(error, safeMessage, cancellationToken);
         }
         finally
         {
@@ -115,6 +116,21 @@ public sealed class McpPolicyTool : DelegatingAIFunction
             await _audits.SaveAsync(audit, CancellationToken.None).ConfigureAwait(false);
         }
     }
+
+    private static Exception CreateRedactedException(
+        Exception error,
+        string message,
+        CancellationToken callerCancellation) => error switch
+    {
+        OperationCanceledException when callerCancellation.IsCancellationRequested =>
+            new OperationCanceledException(message, callerCancellation),
+        TimeoutException => new TimeoutException(message),
+        NotSupportedException => new NotSupportedException(message),
+        InvalidDataException => new InvalidDataException(message),
+        InvalidOperationException => new InvalidOperationException(message),
+        OperationCanceledException => new OperationCanceledException(message),
+        _ => new InvalidOperationException(message),
+    };
 
     private static McpClientTool Rename(McpClientTool inner, string exposedId)
     {

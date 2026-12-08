@@ -4,14 +4,23 @@ param(
     [string]$Transport,
     [Parameter(Position = 1)]
     [string]$TransportValue,
-    [switch]$SelfTest
+    [switch]$SelfTest,
+    [switch]$FailureCanary,
+    [string]$FailureCanaryRoot
 )
 
 # PowerShell treats the spec's literal `--transport stdio` as two positional values.
 if ($Transport -eq '--transport') { $Transport = $TransportValue }
 elseif ($Transport -like '--transport=*') { $Transport = $Transport.Substring('--transport='.Length) }
 elseif (-not [string]::IsNullOrEmpty($TransportValue)) { throw 'Unexpected positional argument.' }
-if ($SelfTest) {
+if ($FailureCanary) {
+    if ($SelfTest -or -not [string]::IsNullOrEmpty($Transport) -or [string]::IsNullOrEmpty($FailureCanaryRoot)) {
+        throw 'Failure canary requires only -FailureCanary and -FailureCanaryRoot.'
+    }
+    $Transport = 'failure-canary'
+}
+elseif (-not [string]::IsNullOrEmpty($FailureCanaryRoot)) { throw 'FailureCanaryRoot requires -FailureCanary.' }
+elseif ($SelfTest) {
     if (-not [string]::IsNullOrEmpty($Transport)) { throw 'Do not combine -SelfTest with --transport.' }
     $Transport = 'selftest'
 }
@@ -28,14 +37,16 @@ $coreProject = Join-Path $repoRoot 'CreatorFlow.Core/CreatorFlow.Core.csproj'
 $tempRoot = [IO.Path]::GetFullPath((Join-Path $env:LOCALAPPDATA 'Temp/opencode'))
 $tokenPrefix = $SelfTest ? 'canary' : 'm53'
 $token = '{0}-{1}-{2}-{3}' -f $tokenPrefix, $Transport, [DateTime]::UtcNow.ToString('yyyyMMddHHmmss'), [Guid]::NewGuid().ToString('N').Substring(0, 12)
-$runRoot = [IO.Path]::GetFullPath((Join-Path $tempRoot "m53-real-$token"))
-$evidenceDir = $SelfTest ? (Join-Path $runRoot 'outer-canary/evidence') : (Join-Path $PSScriptRoot "evidence/$Transport")
+$runRoot = $FailureCanary ? [IO.Path]::GetFullPath($FailureCanaryRoot) : [IO.Path]::GetFullPath((Join-Path $tempRoot "m53-real-$token"))
+$evidenceDir = ($SelfTest -or $FailureCanary) ? (Join-Path $runRoot 'outer-canary/evidence') : (Join-Path $PSScriptRoot "evidence/$Transport")
 $serverOutput = Join-Path $runRoot 'server'
 $harnessDir = Join-Path $runRoot 'harness'
 $workspaceDir = Join-Path $runRoot 'workspace'
 $buildLog = Join-Path $runRoot 'build.log'
 $harnessLog = Join-Path $runRoot 'harness.log'
 $succeeded = $false
+$secrets = @()
+$secretVariants = @()
 
 # These are deliberately non-production sentinels. Their values must never reach evidence/logs.
 $dummySecrets = @(
@@ -43,6 +54,7 @@ $dummySecrets = @(
     'CF-M53-HTTP-DUMMY-6f2815a2b4c94d7e',
     'CF-M53-PARENT-DUMMY-1a2b3c4d5e6f7089'
 )
+$failureCanarySecret = 'CF-M53-FAILURE-CANARY-"-nested-\-9ab4c6d8e0f2'
 
 function Write-Utf8File {
     param([string]$Path, [string]$Content)
@@ -224,10 +236,10 @@ function Assert-NoSecrets {
 }
 
 try {
-    if (-not $SelfTest -and -not (Test-Path -LiteralPath $settingsPath -PathType Leaf)) {
+    if (-not $SelfTest -and -not $FailureCanary -and -not (Test-Path -LiteralPath $settingsPath -PathType Leaf)) {
         throw "LLM settings were not found at $settingsPath"
     }
-    if (-not $SelfTest -and -not (Test-Path -LiteralPath $serverProject -PathType Leaf)) {
+    if (-not $SelfTest -and -not $FailureCanary -and -not (Test-Path -LiteralPath $serverProject -PathType Leaf)) {
         throw "MCP test server project was not found."
     }
     if (-not (Test-Path -LiteralPath $coreProject -PathType Leaf)) {
@@ -244,17 +256,33 @@ try {
     [IO.Directory]::CreateDirectory($evidenceDir) | Out-Null
     $outerCanary = Invoke-OuterCanarySelfTest -Root (Join-Path $runRoot 'outer-canary')
 
+    $secrets = @($dummySecrets)
+    if ($FailureCanary) { $secrets += $failureCanarySecret }
+    elseif (-not $SelfTest) { $secrets += @(Get-ConfiguredSecrets -Path $settingsPath) }
+    $secrets = @($secrets | Where-Object { -not [string]::IsNullOrEmpty($_) } | Sort-Object -Unique)
+    $secretVariants = @(Get-SecretVariants -Secrets $secrets)
+
+    if ($FailureCanary) {
+        $nestedFailureSecret = ConvertTo-Json -InputObject (ConvertTo-Json -InputObject $failureCanarySecret -Compress) -Compress
+        $rawFailurePayload = "raw=$failureCanarySecret`nnested=$nestedFailureSecret"
+        Write-Utf8File -Path $buildLog -Content $rawFailurePayload
+        Write-Utf8File -Path $harnessLog -Content $rawFailurePayload
+        Write-Utf8File -Path (Join-Path $runRoot 'http-server.stdout.log') -Content $rawFailurePayload
+        Write-Utf8File -Path (Join-Path $evidenceDir 'failure.json') -Content $rawFailurePayload
+        throw 'Intentional failure-path retention canary.'
+    }
+
     if (-not $SelfTest) {
         $buildLines = & dotnet build $serverProject --configuration Debug --output $serverOutput --nologo --verbosity minimal 2>&1
         $buildExitCode = $LASTEXITCODE
-        $buildLines | ForEach-Object { $_.ToString() } | Set-Content -LiteralPath $buildLog -Encoding utf8
+        $buildLines | ForEach-Object { Protect-Text -Text $_.ToString() -Variants $secretVariants } | Set-Content -LiteralPath $buildLog -Encoding utf8
         if ($buildExitCode -ne 0) {
             throw "MCP test server build failed with exit code $buildExitCode. See temporary build log."
         }
     }
 
     $serverDll = Join-Path $serverOutput 'CreatorFlow.McpTestServer.dll'
-    if (-not $SelfTest -and -not (Test-Path -LiteralPath $serverDll -PathType Leaf)) {
+    if (-not $SelfTest -and -not $FailureCanary -and -not (Test-Path -LiteralPath $serverDll -PathType Leaf)) {
         throw 'MCP test server DLL was not produced.'
     }
 
@@ -365,19 +393,6 @@ async Task WriteJsonAsync<T>(string path, T value)
     await File.WriteAllTextAsync(path, json, utf8).ConfigureAwait(false);
 }
 
-void AssertNoSecrets(string root, IEnumerable<string> files, string scope)
-{
-    var matches = new List<string>();
-    foreach (var file in files.Where(File.Exists).Distinct(StringComparer.OrdinalIgnoreCase))
-    {
-        var content = File.ReadAllText(file);
-        if (SecretProtection.ContainsSecret(content, secretVariants))
-            matches.Add(Path.GetRelativePath(root, file));
-    }
-    if (matches.Count > 0)
-        throw new InvalidDataException($"Secret scan failed for {scope}: {string.Join(", ", matches.Order(StringComparer.Ordinal))}");
-}
-
 var harnessCanary = HarnessCanarySelfTest.Run(Path.Combine(runRoot, "harness-canary"));
 var message = $"real-mcp-echo:{token}";
 var harnessPid = Environment.ProcessId;
@@ -483,8 +498,8 @@ try
         startInfo.ArgumentList.Add("http://127.0.0.1:0");
         httpProcess = Process.Start(startInfo) ?? throw new InvalidOperationException("Could not start the real HTTP MCP server.");
         httpServerPid = httpProcess.Id;
-        httpStdout = PumpServerOutputAsync(httpProcess.StandardOutput, Path.Combine(runRoot, "http-server.stdout.log"), ready, expectReady: true);
-        httpStderr = PumpServerOutputAsync(httpProcess.StandardError, Path.Combine(runRoot, "http-server.stderr.log"), ready, expectReady: false);
+        httpStdout = PumpServerOutputAsync(httpProcess.StandardOutput, Path.Combine(runRoot, "http-server.stdout.log"), ready, Safe, expectReady: true);
+        httpStderr = PumpServerOutputAsync(httpProcess.StandardError, Path.Combine(runRoot, "http-server.stderr.log"), ready, Safe, expectReady: false);
         server.Url = await ready.Task.WaitAsync(TimeSpan.FromSeconds(15)).ConfigureAwait(false);
         server.Headers = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
         {
@@ -650,6 +665,16 @@ if (discovery is not null) await WriteJsonAsync(Path.Combine(evidence, "discover
 if (session is not null) await WriteJsonAsync(Path.Combine(evidence, "agent-session.json"), session).ConfigureAwait(false);
 if (audit is not null) await WriteJsonAsync(Path.Combine(evidence, "mcp-call.json"), audit).ConfigureAwait(false);
 
+var scanFlags = SecretScanGate.Run(
+    failure is not null,
+    evidence,
+    Directory.EnumerateFiles(evidence, "*", SearchOption.AllDirectories),
+    runRoot,
+    Directory.EnumerateFiles(runRoot, "*.log", SearchOption.AllDirectories),
+    secretVariants);
+var evidenceSecretScanPassed = scanFlags.EvidenceSecretScanPassed;
+var harnessOwnedTemporaryLogSecretScanPassed = scanFlags.TemporaryLogSecretScanPassed;
+
 var verification = new
 {
     SchemaVersion = 1,
@@ -675,23 +700,20 @@ var verification = new
     StdioRootAndChildrenExited = transport == "stdio" ? (bool?)stdioProcessesExited : null,
     HttpServerProcessId = transport == "http" ? (int?)httpServerPid : null,
     HttpServerProcessExited = transport == "http" ? (bool?)httpServerExited : null,
-    EvidenceSecretScanPassed = failure is null,
-    HarnessOwnedTemporaryLogSecretScanPassed = failure is null,
+    EvidenceSecretScanPassed = evidenceSecretScanPassed,
+    HarnessOwnedTemporaryLogSecretScanPassed = harnessOwnedTemporaryLogSecretScanPassed,
     EscapedVariantScanDepth = SecretProtection.EscapeDepth,
     EscapedVariantScanCaseInsensitive = true,
     HarnessCanarySelfTest = harnessCanary,
     Error = failure is null ? null : Safe($"{failure.GetType().Name}: {failure.Message}"),
 };
 
-if (failure is null)
-{
-    var evidenceFiles = Directory.EnumerateFiles(evidence, "*", SearchOption.AllDirectories);
-    AssertNoSecrets(evidence, evidenceFiles, "source evidence before verification");
-    var harnessOwnedLogs = Directory.EnumerateFiles(runRoot, "*.log", SearchOption.AllDirectories);
-    AssertNoSecrets(runRoot, harnessOwnedLogs, "harness-owned temporary logs");
-}
 await WriteJsonAsync(Path.Combine(evidence, "verification.json"), verification).ConfigureAwait(false);
-AssertNoSecrets(evidence, Directory.EnumerateFiles(evidence, "*", SearchOption.AllDirectories), "final source evidence");
+SecretScanGate.AssertNoSecrets(
+    evidence,
+    Directory.EnumerateFiles(evidence, "*", SearchOption.AllDirectories),
+    secretVariants,
+    "final source evidence");
 
 if (failure is not null)
 {
@@ -707,6 +729,7 @@ static async Task PumpServerOutputAsync(
     StreamReader reader,
     string path,
     TaskCompletionSource<string> ready,
+    Func<string?, string> safe,
     bool expectReady)
 {
     try
@@ -719,7 +742,7 @@ static async Task PumpServerOutputAsync(
                 ready.TrySetResult(line["READY ".Length..]);
                 continue;
             }
-            await writer.WriteLineAsync(line).ConfigureAwait(false);
+            await writer.WriteLineAsync(safe(line)).ConfigureAwait(false);
             await writer.FlushAsync().ConfigureAwait(false);
         }
         if (expectReady && !ready.Task.IsCompleted)
@@ -732,6 +755,45 @@ static async Task PumpServerOutputAsync(
     finally
     {
         reader.Dispose();
+    }
+}
+
+internal sealed record SecretScanFlags(
+    bool EvidenceSecretScanPassed,
+    bool TemporaryLogSecretScanPassed);
+
+internal static class SecretScanGate
+{
+    public static SecretScanFlags Run(
+        bool operationFailed,
+        string evidenceRoot,
+        IEnumerable<string> evidenceFiles,
+        string temporaryLogRoot,
+        IEnumerable<string> temporaryLogFiles,
+        IEnumerable<string> variants)
+    {
+        if (operationFailed) return new SecretScanFlags(false, false);
+        AssertNoSecrets(evidenceRoot, evidenceFiles, variants, "source evidence before verification");
+        var evidenceSecretScanPassed = true;
+        AssertNoSecrets(temporaryLogRoot, temporaryLogFiles, variants, "harness-owned temporary logs");
+        return new SecretScanFlags(evidenceSecretScanPassed, TemporaryLogSecretScanPassed: true);
+    }
+
+    public static void AssertNoSecrets(
+        string root,
+        IEnumerable<string> files,
+        IEnumerable<string> variants,
+        string scope)
+    {
+        var matches = new List<string>();
+        foreach (var file in files.Where(File.Exists).Distinct(StringComparer.OrdinalIgnoreCase))
+        {
+            var content = File.ReadAllText(file);
+            if (SecretProtection.ContainsSecret(content, variants))
+                matches.Add(Path.GetRelativePath(root, file));
+        }
+        if (matches.Count > 0)
+            throw new InvalidDataException($"Secret scan failed for {scope}: {string.Join(", ", matches.Order(StringComparer.Ordinal))}");
     }
 }
 
@@ -882,6 +944,38 @@ internal static class HarnessCanarySelfTest
         var hexCaseVariantCount = variants.Count(variant => Regex.IsMatch(variant, "\\\\u[0-9a-fA-F]{4}"));
         if (hexCaseVariantCount < 2)
             throw new InvalidDataException("Harness canary did not exercise upper/lowercase JSON hex variants.");
+
+        var gateDirectory = Directory.CreateDirectory(Path.Combine(root, "scan-gate")).FullName;
+        var gateEvidence = Path.Combine(gateDirectory, "evidence.json");
+        var gateLog = Path.Combine(gateDirectory, "harness.log");
+        var gatePayload = $"raw={canarySecrets[0]}; nested={variants[0]}";
+        File.WriteAllText(gateEvidence, gatePayload, utf8);
+        File.WriteAllText(gateLog, gatePayload, utf8);
+        var skippedFlags = SecretScanGate.Run(
+            operationFailed: true,
+            gateDirectory,
+            [gateEvidence],
+            gateDirectory,
+            [gateLog],
+            variants);
+        if (skippedFlags.EvidenceSecretScanPassed || skippedFlags.TemporaryLogSecretScanPassed)
+            throw new InvalidDataException("Failure-path scan flags were set without scans.");
+        var rawScanRejected = false;
+        try
+        {
+            _ = SecretScanGate.Run(false, gateDirectory, [gateEvidence], gateDirectory, [gateLog], variants);
+        }
+        catch (InvalidDataException)
+        {
+            rawScanRejected = true;
+        }
+        if (!rawScanRejected) throw new InvalidDataException("Raw canary data did not fail the scan gate.");
+        File.WriteAllText(gateEvidence, SecretProtection.Redact(gatePayload, variants), utf8);
+        File.WriteAllText(gateLog, SecretProtection.Redact(gatePayload, variants), utf8);
+        var completedFlags = SecretScanGate.Run(false, gateDirectory, [gateEvidence], gateDirectory, [gateLog], variants);
+        if (!completedFlags.EvidenceSecretScanPassed || !completedFlags.TemporaryLogSecretScanPassed)
+            throw new InvalidDataException("Completed scans did not set both pass flags.");
+
         return new CanarySummary(
             "PASS",
             rawOnlyMissCount,
@@ -1012,27 +1106,45 @@ internal static class ProcessTree
     }
     $harnessLines = & dotnet @harnessArguments 2>&1
     $harnessExitCode = $LASTEXITCODE
-    $harnessLines | ForEach-Object { $_.ToString() } | Set-Content -LiteralPath $harnessLog -Encoding utf8
+    $harnessLines | ForEach-Object { Protect-Text -Text $_.ToString() -Variants $secretVariants } | Set-Content -LiteralPath $harnessLog -Encoding utf8
 
     if ($SelfTest) {
         if ($harnessExitCode -ne 0) { throw "Harness canary self-test failed with exit code $harnessExitCode." }
         $lastOutputLine = ($harnessLines | Where-Object { -not [string]::IsNullOrWhiteSpace($_.ToString()) } | Select-Object -Last 1).ToString()
         $harnessCanary = $lastOutputLine | ConvertFrom-Json
         if ($outerCanary.Status -ne 'PASS' -or $harnessCanary.Status -ne 'PASS') { throw 'Canary self-test did not pass both layers.' }
+
+        $failureRoot = Join-Path $runRoot 'retained-failure'
+        $failureOutput = & pwsh -NoProfile -File $PSCommandPath -FailureCanary -FailureCanaryRoot $failureRoot 2>&1
+        $failureExitCode = $LASTEXITCODE
+        if ($failureExitCode -eq 0) { throw 'Failure-path canary unexpectedly succeeded.' }
+        $retainedFailureFiles = @(Get-ChildItem -LiteralPath $failureRoot -Recurse -File)
+        if ($retainedFailureFiles.Count -lt 4) { throw 'Failure-path canary did not retain its expected artifacts.' }
+        Assert-NoSecrets -Root $failureRoot -Files $retainedFailureFiles -Secrets @($failureCanarySecret) -Scope 'failure-retention canary'
+        foreach ($verificationFile in @($retainedFailureFiles | Where-Object { $_.Name -eq 'verification.json' })) {
+            $failedVerification = [IO.File]::ReadAllText($verificationFile.FullName) | ConvertFrom-Json
+            if ($failedVerification.evidenceSecretScanPassed -or $failedVerification.harnessOwnedTemporaryLogSecretScanPassed -or
+                $failedVerification.sourceEvidenceSecretScanPassed -or $failedVerification.temporaryLogSecretScanPassed) {
+                throw 'A failure artifact marked a secret scan as passed without a completed scan.'
+            }
+        }
+
         $succeeded = $true
         [pscustomobject]@{
             status = 'PASS'
             rawOnlyMissCount = $outerCanary.RawOnlyMissCount + $harnessCanary.RawOnlyMissCount
             powerShell = $outerCanary
             harness = $harnessCanary
+            failureRetention = [pscustomobject]@{
+                status = 'PASS'
+                retainedFileCount = $retainedFailureFiles.Count
+                rawSecretRetained = $false
+                scanPassFlagsPrecededScans = $false
+            }
         } | ConvertTo-Json -Depth 10 -Compress
         return
     }
 
-    $secrets = @((Get-ConfiguredSecrets -Path $settingsPath) + $dummySecrets) |
-        Where-Object { -not [string]::IsNullOrEmpty($_) } |
-        Sort-Object -Unique
-    $secretVariants = @(Get-SecretVariants -Secrets $secrets)
     $evidenceFiles = @(Get-ChildItem -LiteralPath $evidenceDir -Recurse -File)
     $temporaryLogs = @(Get-ChildItem -LiteralPath $runRoot -Recurse -File | Where-Object { $_.Extension -eq '.log' })
     Assert-NoSecrets -Root $evidenceDir -Files $evidenceFiles -Secrets $secrets -Scope 'source evidence'
@@ -1071,6 +1183,25 @@ internal static class ProcessTree
 }
 finally
 {
+    if (-not $succeeded -and $secretVariants.Count -gt 0) {
+        $retentionRoots = [Collections.Generic.List[string]]::new()
+        $retentionRoots.Add($runRoot)
+        if (-not $evidenceDir.StartsWith($runRoot + [IO.Path]::DirectorySeparatorChar, [StringComparison]::OrdinalIgnoreCase)) {
+            $retentionRoots.Add($evidenceDir)
+        }
+        foreach ($retentionRoot in $retentionRoots) {
+            if (-not (Test-Path -LiteralPath $retentionRoot -PathType Container)) { continue }
+            $retainedTextFiles = @(Get-ChildItem -LiteralPath $retentionRoot -Recurse -File |
+                Where-Object { $_.Extension -in @('.log', '.json', '.txt') })
+            foreach ($file in $retainedTextFiles) {
+                $content = [IO.File]::ReadAllText($file.FullName)
+                $protectedContent = Protect-Text -Text $content -Variants $secretVariants
+                if (-not [string]::Equals($content, $protectedContent, [StringComparison]::Ordinal)) {
+                    Write-Utf8File -Path $file.FullName -Content $protectedContent
+                }
+            }
+        }
+    }
     if ($succeeded -and (Test-Path -LiteralPath $runRoot)) {
         Remove-Item -LiteralPath $runRoot -Recurse -Force
     }

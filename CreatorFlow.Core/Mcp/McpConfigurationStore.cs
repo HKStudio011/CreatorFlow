@@ -21,7 +21,7 @@ public sealed class McpConfigurationStore
     public IReadOnlyList<McpServerDefinition> List()
     {
         lock (_sync)
-            return (_settings.McpServers ?? []).Select(Clone).ToList();
+            return Snapshot();
     }
 
     /// <summary>Returns a deep clone of one server.</summary>
@@ -46,7 +46,7 @@ public sealed class McpConfigurationStore
         ArgumentNullException.ThrowIfNull(definition);
         lock (_sync)
         {
-            var candidate = (_settings.McpServers ?? []).Select(Clone).ToList();
+            var candidate = Snapshot();
             var normalized = Clone(definition);
             McpServerValidator.ValidateAndNormalize(normalized);
             var index = FindIndex(candidate, normalized.Id);
@@ -62,7 +62,7 @@ public sealed class McpConfigurationStore
         ArgumentException.ThrowIfNullOrWhiteSpace(id);
         lock (_sync)
         {
-            var candidate = (_settings.McpServers ?? []).Select(Clone).ToList();
+            var candidate = Snapshot();
             var index = FindIndex(candidate, id);
             if (index < 0) return;
             candidate.RemoveAt(index);
@@ -76,7 +76,7 @@ public sealed class McpConfigurationStore
         ArgumentException.ThrowIfNullOrWhiteSpace(id);
         lock (_sync)
         {
-            var candidate = (_settings.McpServers ?? []).Select(Clone).ToList();
+            var candidate = Snapshot();
             var index = FindRequiredIndex(candidate, id);
             if (candidate[index].Enabled == enabled) return;
             candidate[index].Enabled = enabled;
@@ -94,7 +94,7 @@ public sealed class McpConfigurationStore
 
         lock (_sync)
         {
-            var candidate = (_settings.McpServers ?? []).Select(Clone).ToList();
+            var candidate = Snapshot();
             var index = FindRequiredIndex(candidate, id);
             var tools = candidate[index].EnabledTools ??= [];
             var contains = tools.Contains(exposedToolId, StringComparer.Ordinal);
@@ -138,6 +138,18 @@ public sealed class McpConfigurationStore
             _settings.McpServers = original;
             throw;
         }
+    }
+
+    private List<McpServerDefinition> Snapshot()
+    {
+        var servers = _settings.McpServers ?? [];
+        for (var index = 0; index < servers.Count; index++)
+        {
+            if (servers[index] is null)
+                throw new ArgumentException($"MCP server entry at mcpServers[{index}] cannot be null.", "mcpServers");
+        }
+
+        return servers.Select(Clone).ToList();
     }
 
     private static int FindRequiredIndex(List<McpServerDefinition> servers, string id)

@@ -1,5 +1,7 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
+using CreatorFlow.Core.Agents;
+using CreatorFlow.Core.Automations;
 using CreatorFlow.Core.Mcp;
 using CreatorFlow.Core.Workspace;
 using Microsoft.Extensions.AI;
@@ -405,6 +407,109 @@ public class McpLifecycleTests
     }
 
     [Fact]
+    public async Task ProcessExit_BlockedAutomation_KillsOwnedRootAndChildBeforeBackstopReturns()
+    {
+        var fixture = new McpTransportFixture();
+        var harness = new LifecycleHarness(new SdkMcpClientSessionFactory());
+        var automationRoot = Path.Combine(Path.GetTempPath(), "cf-mcp-exit-automation-" + Guid.NewGuid().ToString("N"));
+        var projects = new ProjectStore(automationRoot);
+        var chat = new BlockingChatClient();
+        var automation = new AutomationManager(projects, chat);
+        string? rootProcessId = null;
+        string? childProcessId = null;
+        Task? run = null;
+        McpShutdownCoordinator? coordinator = null;
+        try
+        {
+            var ct = TestContext.Current.CancellationToken;
+            var definition = await fixture.StartAsync("stdio", enabled: true, ct, unresponsiveStdio: true);
+            harness.AddServer(definition, "process_id", "context_value");
+            var snapshot = await harness.CreateSnapshotAsync(ct);
+            rootProcessId = ReadText(await InvokeAsync(snapshot, "contract", "process_id", cancellationToken: ct));
+            childProcessId = ReadText(await InvokeAsync(
+                snapshot,
+                "contract",
+                "context_value",
+                new AIFunctionArguments { ["name"] = "CREATORFLOW_TEST_CHILD_PID" },
+                ct));
+            Assert.NotEqual(rootProcessId, childProcessId);
+            var automationDefinition = await SeedAutomationAsync(projects, "demo");
+            run = automation.RunNowAsync(automationDefinition);
+            await chat.FirstCallStarted.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
+            coordinator = new McpShutdownCoordinator(automation, harness.Manager);
+
+            coordinator.ShutdownAtProcessExit(TimeSpan.FromMilliseconds(50));
+
+            AssertProcessNotRunning(rootProcessId);
+            AssertProcessNotRunning(childProcessId);
+        }
+        finally
+        {
+            chat.ReleaseFirstCall();
+            if (coordinator is not null)
+                await coordinator.ShutdownAsync().WaitAsync(TimeSpan.FromSeconds(15), TestContext.Current.CancellationToken);
+            if (run is not null)
+                await run.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+            await automation.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+            await CleanupProcessTreeAsync(rootProcessId);
+            await CleanupProcessTreeAsync(childProcessId);
+            await harness.DisposeAsync();
+            await fixture.DisposeAsync();
+            if (Directory.Exists(automationRoot)) Directory.Delete(automationRoot, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task ProcessExit_NonCooperativeInteractiveConnect_KillsOwnedRootAndChildBeforeBackstopReturns()
+    {
+        var fixture = new McpTransportFixture();
+        LifecycleHarness? harness = null;
+        var automationRoot = Path.Combine(Path.GetTempPath(), "cf-mcp-exit-connect-" + Guid.NewGuid().ToString("N"));
+        var automation = new AutomationManager(new ProjectStore(automationRoot), new BlockingChatClient());
+        var pidFile = Path.Combine(Path.GetTempPath(), "cf-mcp-exit-" + Guid.NewGuid().ToString("N") + ".json");
+        string[] processIds = [];
+        McpShutdownCoordinator? coordinator = null;
+        try
+        {
+            var ct = TestContext.Current.CancellationToken;
+            var definition = await fixture.StartAsync(
+                "stdio",
+                enabled: true,
+                ct,
+                nonCooperativeStdioInitialization: true);
+            definition.ConnectTimeoutSeconds = 1;
+            definition.Environment!["CREATORFLOW_TEST_PID_FILE"] = pidFile;
+            var factory = new SdkMcpClientSessionFactory(NonCooperativeClientAsync);
+            harness = new LifecycleHarness(factory);
+            harness.AddServer(definition, "echo");
+            var interactive = harness.Gateway.CreateInteractiveSnapshotAsync(
+                harness.Files,
+                "session-1",
+                CancellationToken.None);
+            processIds = await ReadProcessIdsAsync(pidFile, ct);
+            Assert.Equal(2, processIds.Length);
+            coordinator = new McpShutdownCoordinator(automation, harness.Manager);
+
+            coordinator.ShutdownAtProcessExit(TimeSpan.FromMilliseconds(50));
+
+            AssertProcessNotRunning(processIds[0]);
+            AssertProcessNotRunning(processIds[1]);
+            await interactive.WaitAsync(TimeSpan.FromSeconds(5), ct);
+        }
+        finally
+        {
+            if (coordinator is not null)
+                await coordinator.ShutdownAsync().WaitAsync(TimeSpan.FromSeconds(15), TestContext.Current.CancellationToken);
+            foreach (var processId in processIds) await CleanupProcessTreeAsync(processId);
+            if (harness is not null) await harness.DisposeAsync();
+            await automation.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+            await fixture.DisposeAsync();
+            if (File.Exists(pidFile)) File.Delete(pidFile);
+            if (Directory.Exists(automationRoot)) Directory.Delete(automationRoot, recursive: true);
+        }
+    }
+
+    [Fact]
     public async Task DiscoveryFailure_EvictsOnlyFailedSessionAndRecovers()
     {
         await using var harness = new LifecycleHarness();
@@ -651,6 +756,42 @@ public class McpLifecycleTests
         }
     }
 
+    private static async Task<AutomationDefinition> SeedAutomationAsync(ProjectStore projects, string projectName)
+    {
+        _ = await projects.CreateProjectAsync(projectName);
+        var files = projects.OpenProject(projectName);
+        var owner = new AgentSession { Id = "owner-1", Title = "Owner" };
+        await new AgentSessionStore(files).SaveAsync(owner);
+        await files.MkdirAsync("skills", TestContext.Current.CancellationToken);
+        await files.MkdirAsync("skills/skill-1", TestContext.Current.CancellationToken);
+        await files.WriteJsonAsync("skills/skill-1/skill.json", new
+        {
+            id = "skill-1",
+            name = "Shutdown skill",
+            description = "Keeps automation active during process-exit cleanup",
+            version = "1.0.0",
+            tools = new[] { "get_canvas_summary" },
+            defaultTask = "Wait",
+        }, ct: TestContext.Current.CancellationToken);
+        await files.WriteAsync(
+            "skills/skill-1/instructions.md",
+            "Wait for the test release.",
+            ct: TestContext.Current.CancellationToken);
+        var definition = new AutomationDefinition
+        {
+            Id = "automation-1",
+            Name = "Blocked automation",
+            OwnerSessionId = owner.Id,
+            SkillId = "skill-1",
+            Task = "Wait",
+            ScheduleType = AutomationScheduleType.Once,
+            AtUtc = DateTime.UtcNow.AddMinutes(5),
+            NextRunUtc = DateTime.UtcNow.AddMinutes(5),
+        };
+        await new AutomationStore(files).SaveAsync(definition);
+        return definition;
+    }
+
     private static async Task<McpClient> NonCooperativeClientAsync(
         IClientTransport transport,
         CancellationToken cancellationToken)
@@ -815,6 +956,31 @@ public class McpLifecycleTests
             await Manager.DisposeAsync();
             if (Directory.Exists(_root)) Directory.Delete(_root, recursive: true);
         }
+    }
+
+    private sealed class BlockingChatClient : IChatClient
+    {
+        public TaskCompletionSource FirstCallStarted { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private TaskCompletionSource FirstCallRelease { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public Task<ChatResponse> GetResponseAsync(
+            IEnumerable<ChatMessage> messages,
+            ChatOptions? options = null,
+            CancellationToken cancellationToken = default) => throw new NotSupportedException();
+
+        public async IAsyncEnumerable<ChatResponseUpdate> GetStreamingResponseAsync(
+            IEnumerable<ChatMessage> messages,
+            ChatOptions? options = null,
+            [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken cancellationToken = default)
+        {
+            FirstCallStarted.TrySetResult();
+            await FirstCallRelease.Task;
+            yield break;
+        }
+
+        public void ReleaseFirstCall() => FirstCallRelease.TrySetResult();
+        public object? GetService(Type serviceType, object? serviceKey = null) => null;
+        public void Dispose() => ReleaseFirstCall();
     }
 
     private sealed class DelayedSessionFactory : IMcpClientSessionFactory

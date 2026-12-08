@@ -540,6 +540,49 @@ public class McpConfigurationTests
         finally { Cleanup(root); }
     }
 
+    [Theory]
+    [InlineData("list")]
+    [InlineData("save")]
+    [InlineData("delete")]
+    [InlineData("set-enabled")]
+    [InlineData("set-tool-enabled")]
+    public void NullPersistedServerEntry_ThrowsIndexedArgumentExceptionBeforeCloning(string operation)
+    {
+        var settings = new AppSettings
+        {
+            McpServers = [Stdio("first"), null!, Stdio("third")],
+        };
+        var store = new McpConfigurationStore(settings);
+
+        var error = Assert.Throws<ArgumentException>(() =>
+        {
+            switch (operation)
+            {
+                case "list":
+                    store.List();
+                    break;
+                case "save":
+                    store.Save(Stdio("new"));
+                    break;
+                case "delete":
+                    store.Delete("first");
+                    break;
+                case "set-enabled":
+                    store.SetEnabled("first", true);
+                    break;
+                case "set-tool-enabled":
+                    store.SetToolEnabled("first", "mcp__first__echo", true);
+                    break;
+                default:
+                    throw new ArgumentOutOfRangeException(nameof(operation));
+            }
+        });
+
+        Assert.Contains("mcpServers[1]", error.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(3, settings.McpServers.Count);
+        Assert.Null(settings.McpServers[1]);
+    }
+
     [Fact]
     public void Delete_RemovesDefinitionAndPersistsRemainingSettings()
     {

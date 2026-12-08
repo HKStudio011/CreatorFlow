@@ -1,7 +1,7 @@
-2026-12-08T05:19:22.9888386Z Starting http real-model acceptance; token=m53-http-20261208051902-e923143cd56d.
-2026-12-08T05:19:23.4008522Z Real Streamable HTTP server ready on loopback; PID=36084.
-2026-12-08T05:19:23.9815317Z Discovered 7 tools; snapshot exposes only mcp__acceptance__echo.
-2026-12-08T05:19:32.2155036Z Real model response completed.
-2026-12-08T05:19:32.2557968Z MCP connection manager disposed.
-2026-12-08T05:19:32.3057977Z HTTP test server PID=36084 cleanup verified.
-2026-12-08T05:19:32.3353607Z PASS http: one real mcp__acceptance__echo call, one Done audit, original name echo, cleanup verified.
+2026-12-08T12:57:38.0673220Z Starting http real-model acceptance; token=m53-http-20261208125732-c694f050c6e3.
+2026-12-08T12:57:38.5197155Z Real Streamable HTTP server ready on loopback; PID=46524.
+2026-12-08T12:57:38.9693527Z Discovered 7 tools; snapshot exposes only mcp__acceptance__echo.
+2026-12-08T12:57:52.4772257Z Real model response completed.
+2026-12-08T12:57:52.5179185Z MCP connection manager disposed.
+2026-12-08T12:57:52.5665668Z HTTP test server PID=46524 cleanup verified.
+2026-12-08T12:57:52.6253135Z PASS http: one real mcp__acceptance__echo call, one Done audit, original name echo, cleanup verified.

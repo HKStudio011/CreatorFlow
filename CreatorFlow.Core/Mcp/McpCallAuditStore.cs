@@ -22,6 +22,8 @@ public sealed class McpCallAuditStore
     {
         ArgumentNullException.ThrowIfNull(audit);
         ArgumentException.ThrowIfNullOrWhiteSpace(audit.Id);
+        audit.OriginalName = _redactor.RedactAndCap(audit.OriginalName) ?? "";
+        audit.ExposedId = _redactor.RedactAndCap(audit.ExposedId) ?? "";
         audit.ArgumentsPreview = _redactor.RedactAndCap(audit.ArgumentsPreview) ?? "";
         audit.ResultPreview = _redactor.RedactAndCap(audit.ResultPreview) ?? "";
         audit.ErrorMessage = _redactor.RedactAndCap(audit.ErrorMessage);

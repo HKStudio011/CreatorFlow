@@ -30,7 +30,9 @@ public sealed class McpToolGateway
         var tools = new List<AITool>();
         var warnings = new List<string>();
         var excluded = new List<string>();
-        foreach (var server in _store.List().OrderBy(server => server.Id, StringComparer.Ordinal))
+        var servers = _store.List();
+        var displayRedactor = CreateDisplayRedactor(servers);
+        foreach (var server in servers.OrderBy(server => server.Id, StringComparer.Ordinal))
         {
             var enabledIds = server.EnabledTools ?? [];
             if (!server.Enabled)
@@ -84,7 +86,7 @@ public sealed class McpToolGateway
             }
         }
 
-        return CreateSnapshot(tools, warnings, excluded, failures: []);
+        return CreateSnapshot(tools, warnings, excluded, failures: [], displayRedactor);
     }
 
     /// <summary>Creates a fail-closed snapshot for the MCP identities requested by an automation skill.</summary>
@@ -111,6 +113,7 @@ public sealed class McpToolGateway
 
         var validRequests = requested.Where(McpToolNaming.IsValidExposedId).ToArray();
         var servers = _store.List();
+        var displayRedactor = CreateDisplayRedactor(servers);
         foreach (var group in validRequests.GroupBy(McpToolNaming.TryGetServerId))
         {
             var server = servers.FirstOrDefault(candidate =>
@@ -170,7 +173,8 @@ public sealed class McpToolGateway
             failures.Count == 0 ? tools : [],
             warnings: [],
             excluded,
-            failures);
+            failures,
+            displayRedactor);
     }
 
     private async Task<ServerDiscovery> DiscoverAsync(McpServerDefinition server, CancellationToken ct)
@@ -202,12 +206,19 @@ public sealed class McpToolGateway
         IEnumerable<AITool> tools,
         IEnumerable<string> warnings,
         IEnumerable<string> excluded,
-        IEnumerable<string> failures) =>
-        new(
+        IEnumerable<string> failures,
+        McpRedactor displayRedactor)
+    {
+        string Safe(string value) => displayRedactor.RedactAndCap(value) ?? "";
+        return new(
             tools.OrderBy(tool => tool.Name, StringComparer.Ordinal).ToArray(),
-            Sorted(warnings),
-            Sorted(excluded),
-            Sorted(failures));
+            Sorted(warnings.Select(Safe)),
+            Sorted(excluded.Select(Safe)),
+            Sorted(failures.Select(Safe)));
+    }
+
+    private static McpRedactor CreateDisplayRedactor(IEnumerable<McpServerDefinition> servers) =>
+        new(servers.SelectMany(ConfiguredSecrets));
 
     private static string[] Sorted(IEnumerable<string> values) => values
         .Distinct(StringComparer.Ordinal)

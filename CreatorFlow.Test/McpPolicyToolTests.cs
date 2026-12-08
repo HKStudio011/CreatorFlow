@@ -332,9 +332,12 @@ public class McpPolicyToolTests
             var store = new McpCallAuditStore(files, [DummySecret]);
             var tool = CreatePolicy(client, store, () => true, TimeSpan.FromSeconds(1));
 
-            await Assert.ThrowsAsync<InvalidOperationException>(async () =>
+            var error = await Assert.ThrowsAsync<InvalidOperationException>(async () =>
                 await tool.InvokeAsync(new AIFunctionArguments(), TestContext.Current.CancellationToken));
 
+            Assert.DoesNotContain(DummySecret, error.Message, StringComparison.Ordinal);
+            Assert.Contains("[REDACTED]", error.Message, StringComparison.Ordinal);
+            Assert.Null(error.InnerException);
             var audit = Assert.Single(await store.ListAsync(TestContext.Current.CancellationToken));
             Assert.Equal(McpCallAuditStatus.Error, audit.Status);
             Assert.Equal("InvalidOperationException", audit.ErrorCategory);
@@ -342,6 +345,119 @@ public class McpPolicyToolTests
             Assert.Contains("[REDACTED]", audit.ErrorMessage, StringComparison.Ordinal);
             var raw = await ReadSingleAuditRawAsync(root);
             Assert.DoesNotContain(DummySecret, raw, StringComparison.Ordinal);
+        }
+        finally
+        {
+            Cleanup(root);
+        }
+    }
+
+    [Fact]
+    public async Task InvokeAsync_Timeout_DropsRawInnerException()
+    {
+        var (files, root) = CreateWorkspace();
+        try
+        {
+            var client = new FakeMcpClient
+            {
+                Handler = async (_, cancellationToken) =>
+                {
+                    try
+                    {
+                        await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
+                    }
+                    catch (OperationCanceledException)
+                    {
+                        throw new OperationCanceledException($"remote cancellation exposed {DummySecret}");
+                    }
+                    throw new InvalidOperationException("Unreachable");
+                },
+            };
+            var store = new McpCallAuditStore(files, [DummySecret]);
+            var tool = CreatePolicy(client, store, () => true, TimeSpan.FromMilliseconds(30));
+
+            var error = await Assert.ThrowsAsync<TimeoutException>(async () =>
+                await tool.InvokeAsync(new AIFunctionArguments(), TestContext.Current.CancellationToken));
+
+            Assert.Null(error.InnerException);
+            Assert.DoesNotContain(DummySecret, error.Message, StringComparison.Ordinal);
+            Assert.True(error.Message.Length <= 4_000);
+        }
+        finally
+        {
+            Cleanup(root);
+        }
+    }
+
+    [Fact]
+    public async Task InvokeAsync_CallerCancellation_RemainsCancellationAndDropsRawSecret()
+    {
+        var (files, root) = CreateWorkspace();
+        try
+        {
+            var client = new FakeMcpClient
+            {
+                Handler = async (_, cancellationToken) =>
+                {
+                    try
+                    {
+                        await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
+                    }
+                    catch (OperationCanceledException)
+                    {
+                        throw new OperationCanceledException($"caller cancellation exposed {DummySecret}");
+                    }
+                    throw new InvalidOperationException("Unreachable");
+                },
+            };
+            var store = new McpCallAuditStore(files, [DummySecret]);
+            var tool = CreatePolicy(client, store, () => true, TimeSpan.FromSeconds(10));
+            using var caller = new CancellationTokenSource(TimeSpan.FromMilliseconds(30));
+
+            var error = await Assert.ThrowsAsync<OperationCanceledException>(async () =>
+                await tool.InvokeAsync(new AIFunctionArguments(), caller.Token));
+
+            Assert.IsNotType<TimeoutException>(error);
+            Assert.Equal(caller.Token, error.CancellationToken);
+            Assert.Null(error.InnerException);
+            Assert.DoesNotContain(DummySecret, error.Message, StringComparison.Ordinal);
+            var audit = Assert.Single(await store.ListAsync(TestContext.Current.CancellationToken));
+            Assert.Equal("Cancelled", audit.ErrorCategory);
+        }
+        finally
+        {
+            Cleanup(root);
+        }
+    }
+
+    [Fact]
+    public async Task InvokeAsync_ExternalIdentity_IsRedactedInRawAuditButRawProtocolNameIsInvoked()
+    {
+        const string originalName = "echo_DUMMY-MCP-SECRET-7f3c9a_suffix";
+        var exposedId = McpToolNaming.Create("policy", originalName);
+        var (files, root) = CreateWorkspace();
+        try
+        {
+            var client = new FakeMcpClient();
+            var store = new McpCallAuditStore(files, [DummySecret]);
+            var tool = new McpPolicyTool(
+                McpPolicyToolTests.CreateTool(client, originalName),
+                exposedId,
+                () => true,
+                TimeSpan.FromSeconds(1),
+                store,
+                new McpCallAuditContext("session-1", "run-1"));
+
+            _ = await tool.InvokeAsync(new AIFunctionArguments(), TestContext.Current.CancellationToken);
+
+            Assert.Equal(originalName, Assert.Single(client.RequestedNames));
+            var raw = await ReadSingleAuditRawAsync(root);
+            Assert.DoesNotContain(DummySecret, raw, StringComparison.Ordinal);
+            var audit = Assert.Single(await store.ListAsync(TestContext.Current.CancellationToken));
+            Assert.DoesNotContain(DummySecret, audit.OriginalName, StringComparison.Ordinal);
+            Assert.DoesNotContain(DummySecret, audit.ExposedId, StringComparison.Ordinal);
+            Assert.Contains("[REDACTED]", audit.OriginalName, StringComparison.Ordinal);
+            Assert.Contains("[REDACTED]", audit.ExposedId, StringComparison.Ordinal);
         }
         finally
         {
@@ -488,7 +604,7 @@ internal sealed class FakeMcpClient : McpClient
 {
     private int _callCount;
 
-    public Func<JsonRpcRequest, CancellationToken, Task<CallToolResult>> Handler { get; init; } =
+    public Func<JsonRpcRequest, CancellationToken, Task<CallToolResult>> Handler { get; set; } =
         (_, _) => Task.FromResult(McpPolicyToolTests.TextResult("ok"));
 
     public ConcurrentQueue<string> RequestedNames { get; } = new();

@@ -8,6 +8,7 @@ public sealed class McpShutdownCoordinator
     private static readonly TimeSpan ProcessExitTimeout = TimeSpan.FromSeconds(5);
     private readonly Func<ValueTask> _stopAutomation;
     private readonly Func<ValueTask> _disposeConnections;
+    private readonly Action _abortConnections;
     private readonly object _sync = new();
     private Task? _shutdown;
 
@@ -18,16 +19,19 @@ public sealed class McpShutdownCoordinator
         ArgumentNullException.ThrowIfNull(connectionManager);
         _stopAutomation = automationManager.DisposeAsync;
         _disposeConnections = connectionManager.DisposeAsync;
+        _abortConnections = connectionManager.AbortAtProcessExit;
     }
 
     internal McpShutdownCoordinator(
         Func<ValueTask> stopAutomation,
-        Func<ValueTask> disposeConnections)
+        Func<ValueTask> disposeConnections,
+        Action? abortConnections = null)
     {
         ArgumentNullException.ThrowIfNull(stopAutomation);
         ArgumentNullException.ThrowIfNull(disposeConnections);
         _stopAutomation = stopAutomation;
         _disposeConnections = disposeConnections;
+        _abortConnections = abortConnections ?? (static () => { });
     }
 
     /// <summary>Starts the single shutdown sequence, returning the same task to every caller.</summary>
@@ -42,6 +46,15 @@ public sealed class McpShutdownCoordinator
 
     internal void ShutdownAtProcessExit(TimeSpan timeout)
     {
+        try
+        {
+            _abortConnections();
+        }
+        catch
+        {
+            // One failed hard-cleanup action must not suppress the bounded graceful backstop.
+        }
+
         try
         {
             _ = ShutdownAsync().Wait(timeout);

@@ -13,6 +13,8 @@ public sealed class McpConnectionManager : IAsyncDisposable
     private readonly ConcurrentDictionary<string, McpConnectionHealth> _health = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, SemaphoreSlim> _gates = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<Task, byte> _lateConnectCleanups = new();
+    private readonly CancellationTokenSource _shutdown = new();
+    private readonly CancellationTokenSource _processExit = new();
     private readonly object _disposeSync = new();
     private Task? _disposeTask;
     private int _disposed;
@@ -152,14 +154,42 @@ public sealed class McpConnectionManager : IAsyncDisposable
     /// <inheritdoc />
     public ValueTask DisposeAsync()
     {
+        Interlocked.Exchange(ref _disposed, 1);
+        Cancel(_shutdown);
         lock (_disposeSync)
         {
-            Interlocked.Exchange(ref _disposed, 1);
-            foreach (var serverId in _health.Keys.Concat(_store.List().Select(server => server.Id)).Distinct(StringComparer.Ordinal))
-                SetHealth(serverId, McpConnectionHealthStatus.Disabled);
+            MarkDisposed();
             _disposeTask ??= DisposeAllAsync();
             return new ValueTask(_disposeTask);
         }
+    }
+
+    /// <summary>Invalidates invocations and synchronously kills owned stdio trees before process-exit waiting.</summary>
+    internal void AbortAtProcessExit()
+    {
+        Interlocked.Exchange(ref _disposed, 1);
+        Cancel(_processExit);
+        Cancel(_shutdown);
+        lock (_disposeSync) MarkDisposed();
+        if (_factory is IMcpProcessExitCleanup cleanup) cleanup.AbortOwnedProcesses();
+    }
+
+    private static void Cancel(CancellationTokenSource source)
+    {
+        try
+        {
+            source.Cancel();
+        }
+        catch (ObjectDisposedException)
+        {
+            // Repeated host shutdown is idempotent.
+        }
+    }
+
+    private void MarkDisposed()
+    {
+        foreach (var serverId in _health.Keys.Concat(_states.Keys).Distinct(StringComparer.Ordinal))
+            SetHealth(serverId, McpConnectionHealthStatus.Disabled);
     }
 
     internal async Task<(ConnectionState State, IReadOnlyList<McpClientTool> Tools)> ListToolsForPolicyAsync(
@@ -244,8 +274,9 @@ public sealed class McpConnectionManager : IAsyncDisposable
     {
         SetHealth(server.Id, McpConnectionHealthStatus.Connecting);
         ObjectDisposedException.ThrowIf(_disposed != 0, this);
+        using var operation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _shutdown.Token);
         var gate = _gates.GetOrAdd(server.Id, static _ => new SemaphoreSlim(1, 1));
-        await gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        await gate.WaitAsync(operation.Token).ConfigureAwait(false);
         ConnectionState? state = null;
         try
         {
@@ -270,7 +301,7 @@ public sealed class McpConnectionManager : IAsyncDisposable
             }
 
             ObjectDisposedException.ThrowIf(_disposed != 0, this);
-            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(operation.Token);
             timeout.CancelAfter(TimeSpan.FromSeconds(server.ConnectTimeoutSeconds));
             try
             {
@@ -280,7 +311,7 @@ public sealed class McpConnectionManager : IAsyncDisposable
                 return (state, tools);
             }
             catch (OperationCanceledException error) when (
-                !cancellationToken.IsCancellationRequested && timeout.IsCancellationRequested)
+                !operation.IsCancellationRequested && timeout.IsCancellationRequested)
             {
                 throw new TimeoutException(
                     $"MCP server '{server.Id}' did not connect and list tools within {server.ConnectTimeoutSeconds} seconds.",
@@ -323,15 +354,19 @@ public sealed class McpConnectionManager : IAsyncDisposable
     private async Task DisposeAllAsync()
     {
         var serverIds = _gates.Keys.Order(StringComparer.Ordinal).ToArray();
-        await Task.WhenAll(serverIds.Select(serverId => DisconnectCoreAsync(serverId, CancellationToken.None)))
+        await Task.WhenAll(serverIds.Select(serverId => DisconnectCoreAsync(
+                serverId,
+                CancellationToken.None,
+                shutdownCleanup: true)))
             .ConfigureAwait(false);
         await WaitForLateConnectCleanupsAsync().ConfigureAwait(false);
     }
 
     private async Task ReloadServerAsync(string serverId, CancellationToken cancellationToken)
     {
+        using var operation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _shutdown.Token);
         var gate = _gates.GetOrAdd(serverId, static _ => new SemaphoreSlim(1, 1));
-        await gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        await gate.WaitAsync(operation.Token).ConfigureAwait(false);
         try
         {
             if (_disposed != 0)
@@ -390,10 +425,22 @@ public sealed class McpConnectionManager : IAsyncDisposable
         }
     }
 
-    private async Task DisconnectCoreAsync(string serverId, CancellationToken cancellationToken)
+    private async Task DisconnectCoreAsync(
+        string serverId,
+        CancellationToken cancellationToken,
+        bool shutdownCleanup = false)
     {
+        if (shutdownCleanup && _processExit.IsCancellationRequested)
+        {
+            MarkDisconnected(serverId);
+            return;
+        }
+
+        using var operation = CancellationTokenSource.CreateLinkedTokenSource(
+            cancellationToken,
+            shutdownCleanup ? _processExit.Token : _shutdown.Token);
         var gate = _gates.GetOrAdd(serverId, static _ => new SemaphoreSlim(1, 1));
-        await gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        await gate.WaitAsync(operation.Token).ConfigureAwait(false);
         try
         {
             if (_states.TryRemove(serverId, out var state))
@@ -447,7 +494,7 @@ public sealed class McpConnectionManager : IAsyncDisposable
 
     private async Task WaitForLateConnectCleanupsAsync()
     {
-        while (true)
+        while (!_processExit.IsCancellationRequested)
         {
             var cleanups = _lateConnectCleanups.Keys.ToArray();
             if (cleanups.Length == 0) return;

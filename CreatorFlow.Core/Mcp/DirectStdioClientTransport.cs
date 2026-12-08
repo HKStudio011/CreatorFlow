@@ -24,6 +24,8 @@ internal sealed class DirectStdioClientTransport : IClientTransport, IAsyncDispo
 
     internal TimeSpan ShutdownTimeout => _options.ShutdownTimeout;
 
+    internal event Action<DirectStdioClientTransport>? Disposed;
+
     public async Task<ITransport> ConnectAsync(CancellationToken cancellationToken = default)
     {
         ObjectDisposedException.ThrowIf(_disposed != 0, this);
@@ -35,6 +37,7 @@ internal sealed class DirectStdioClientTransport : IClientTransport, IAsyncDispo
             if (_process is not null)
                 throw new InvalidOperationException("A direct stdio transport can only connect once.");
 
+            cancellationToken.ThrowIfCancellationRequested();
             process = new Process { StartInfo = CreateStartInfo(_options) };
             if (!process.Start()) throw new IOException("Failed to start the MCP server process.");
             _process = process;
@@ -103,6 +106,36 @@ internal sealed class DirectStdioClientTransport : IClientTransport, IAsyncDispo
         await DisposeCoreAsync(cancellationToken).ConfigureAwait(false);
     }
 
+    internal void Abort()
+    {
+        if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
+        var process = Interlocked.Exchange(ref _process, null);
+        try
+        {
+            if (process is not null)
+            {
+                Kill(process);
+                try
+                {
+                    if (!process.WaitForExit(1_000))
+                    {
+                        Kill(process);
+                        process.WaitForExit(1_000);
+                    }
+                }
+                catch (InvalidOperationException)
+                {
+                    // The process exited or was disposed by the graceful cleanup race.
+                }
+            }
+        }
+        finally
+        {
+            process?.Dispose();
+            Disposed?.Invoke(this);
+        }
+    }
+
     private async Task DisposeCoreAsync(CancellationToken cancellationToken)
     {
         var lockTaken = false;
@@ -129,6 +162,7 @@ internal sealed class DirectStdioClientTransport : IClientTransport, IAsyncDispo
                 _lifecycle.Release();
                 _lifecycle.Dispose();
             }
+            Disposed?.Invoke(this);
         }
     }
 

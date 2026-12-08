@@ -1,12 +1,15 @@
+using System.Collections.Concurrent;
 using ModelContextProtocol.Client;
 
 namespace CreatorFlow.Core.Mcp;
 
 /// <summary>Creates MCP sessions using official SDK transports.</summary>
-public sealed class SdkMcpClientSessionFactory : IMcpClientSessionFactory
+public sealed class SdkMcpClientSessionFactory : IMcpClientSessionFactory, IMcpProcessExitCleanup
 {
     internal const int ShutdownTimeoutSeconds = 10;
     private readonly Func<IClientTransport, CancellationToken, Task<McpClient>> _createClient;
+    private readonly ConcurrentDictionary<DirectStdioClientTransport, byte> _stdioTransports = new();
+    private int _processExit;
 
     /// <summary>Creates a factory using the official SDK client initialization.</summary>
     public SdkMcpClientSessionFactory()
@@ -28,6 +31,7 @@ public sealed class SdkMcpClientSessionFactory : IMcpClientSessionFactory
             McpTransportType.StreamableHttp => new HttpClientTransport(CreateHttpOptions(server)),
             _ => throw new ArgumentException("MCP transport is not supported.", nameof(server)),
         };
+        if (transport is DirectStdioClientTransport directStdio) Track(directStdio);
 
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         timeout.CancelAfter(TimeSpan.FromSeconds(server.ConnectTimeoutSeconds));
@@ -56,6 +60,33 @@ public sealed class SdkMcpClientSessionFactory : IMcpClientSessionFactory
                 throw new TimeoutException($"MCP server '{server.Id}' did not connect within {server.ConnectTimeoutSeconds} seconds.", error);
             throw;
         }
+    }
+
+    private void Track(DirectStdioClientTransport transport)
+    {
+        transport.Disposed += OnTransportDisposed;
+        _stdioTransports.TryAdd(transport, 0);
+        if (_processExit != 0) transport.Abort();
+    }
+
+    private void OnTransportDisposed(DirectStdioClientTransport transport) =>
+        _stdioTransports.TryRemove(transport, out _);
+
+    void IMcpProcessExitCleanup.AbortOwnedProcesses()
+    {
+        Interlocked.Exchange(ref _processExit, 1);
+        var transports = _stdioTransports.Keys.ToArray();
+        Parallel.ForEach(transports, transport =>
+        {
+            try
+            {
+                transport.Abort();
+            }
+            catch
+            {
+                // Process-exit cleanup is best-effort and must continue for unrelated servers.
+            }
+        });
     }
 
     private static async Task DisposeTransportAsync(IClientTransport transport, CancellationToken cancellationToken)

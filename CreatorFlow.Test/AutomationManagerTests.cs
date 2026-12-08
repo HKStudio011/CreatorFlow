@@ -610,6 +610,88 @@ public class AutomationManagerTests
     }
 
     [Fact]
+    public async Task RunNow_RequiredMcpIdentity_RedactsFailuresExcludedToolsAndRawRunArtifact()
+    {
+        const string dummySecret = "dummySecret123";
+        const string originalName = "echo_dummySecret123_suffix";
+        var requiredId = McpToolNaming.Create("alpha", originalName);
+        var (projects, root) = CreateWorkspace();
+        await using var harness = new AutomationMcpHarness();
+        harness.AddServerWithSecret("alpha", dummySecret, originalName);
+        harness.SetTools("alpha");
+        var client = new FakeChatClient("must not be called");
+        var manager = new AutomationManager(projects, client, () => Now, harness.Gateway);
+        try
+        {
+            var (files, definition) = await SeedAsync(projects, tools: ["get_canvas_summary", requiredId]);
+
+            await manager.RunNowAsync(definition);
+
+            var run = Assert.Single(await new AutomationRunStore(files).ListAsync());
+            AssertTerminal(run, AutomationRunStatus.Error);
+            Assert.DoesNotContain(dummySecret, run.Error, StringComparison.Ordinal);
+            Assert.Contains("[REDACTED]", run.Error, StringComparison.Ordinal);
+            var excluded = Assert.Single(run.ExcludedTools);
+            Assert.DoesNotContain(dummySecret, excluded, StringComparison.Ordinal);
+            Assert.Contains("[REDACTED]", excluded, StringComparison.Ordinal);
+            var rawPath = Assert.Single(Directory.GetFiles(Path.Combine(files.RootDirectory, "automationRuns"), "*.json"));
+            var raw = await File.ReadAllTextAsync(rawPath, TestContext.Current.CancellationToken);
+            Assert.DoesNotContain(dummySecret, raw, StringComparison.Ordinal);
+            Assert.Equal(requiredId, Assert.Single(harness.Store.GetRequired("alpha").EnabledTools));
+            Assert.Equal(0, client.CallCount);
+        }
+        finally
+        {
+            await manager.DisposeAsync();
+            Cleanup(root);
+        }
+    }
+
+    [Fact]
+    public async Task RunNow_TerminalMcpException_RedactsFunctionClientAuditAndRawRunArtifact()
+    {
+        const string dummySecret = "dummySecret123";
+        const string originalName = "echo_dummySecret123_suffix";
+        var requiredId = McpToolNaming.Create("alpha", originalName);
+        var (projects, root) = CreateWorkspace();
+        await using var harness = new AutomationMcpHarness();
+        harness.AddServerWithSecret("alpha", dummySecret, originalName);
+        harness.Client("alpha").Handler = (_, _) => throw new InvalidOperationException(
+            $"remote reflected {dummySecret} {new string('x', 5_000)}");
+        var model = new RepeatedFunctionCallChatClient(requiredId);
+        using var functionClient = new FunctionInvokingChatClient(model);
+        var manager = new AutomationManager(projects, functionClient, () => Now, harness.Gateway);
+        try
+        {
+            var (files, definition) = await SeedAsync(projects, tools: ["get_canvas_summary", requiredId]);
+
+            await manager.RunNowAsync(definition);
+
+            var run = Assert.Single(await new AutomationRunStore(files).ListAsync());
+            AssertTerminal(run, AutomationRunStatus.Error);
+            Assert.True(model.CallCount > 1, "The function-invoking client did not exercise its terminal retry path.");
+            Assert.DoesNotContain(dummySecret, run.Error, StringComparison.Ordinal);
+            Assert.True(run.Error.Length <= 4_000);
+            var rawRunPath = Assert.Single(Directory.GetFiles(Path.Combine(files.RootDirectory, "automationRuns"), "*.json"));
+            var rawRun = await File.ReadAllTextAsync(rawRunPath, TestContext.Current.CancellationToken);
+            Assert.DoesNotContain(dummySecret, rawRun, StringComparison.Ordinal);
+            var rawAuditPaths = Directory.GetFiles(Path.Combine(files.RootDirectory, "mcpCalls"), "*.json");
+            Assert.NotEmpty(rawAuditPaths);
+            foreach (var rawAuditPath in rawAuditPaths)
+            {
+                var rawAudit = await File.ReadAllTextAsync(rawAuditPath, TestContext.Current.CancellationToken);
+                Assert.DoesNotContain(dummySecret, rawAudit, StringComparison.Ordinal);
+            }
+            Assert.Equal(originalName, Assert.Single(harness.Client("alpha").RequestedNames.Distinct(StringComparer.Ordinal)));
+        }
+        finally
+        {
+            await manager.DisposeAsync();
+            Cleanup(root);
+        }
+    }
+
+    [Fact]
     public async Task RunNow_ProjectScoped_UsesSelectedProjectWhenIdsMatch()
     {
         var (projects, root) = CreateWorkspace();
@@ -776,7 +858,13 @@ public class AutomationManagerTests
         private AutomationSessionFactory Factory { get; }
         private McpConnectionManager Connections { get; }
 
-        public void AddServer(string id, params string[] enabledOriginalNames)
+        public void AddServer(string id, params string[] enabledOriginalNames) =>
+            AddServerCore(id, configuredSecret: null, enabledOriginalNames);
+
+        public void AddServerWithSecret(string id, string configuredSecret, params string[] enabledOriginalNames) =>
+            AddServerCore(id, configuredSecret, enabledOriginalNames);
+
+        private void AddServerCore(string id, string? configuredSecret, params string[] enabledOriginalNames)
         {
             Store.Save(new McpServerDefinition
             {
@@ -785,6 +873,9 @@ public class AutomationManagerTests
                 Enabled = true,
                 Transport = McpTransportType.Stdio,
                 Command = "unused",
+                Environment = configuredSecret is null
+                    ? null
+                    : new Dictionary<string, string> { ["DUMMY_SECRET"] = configuredSecret },
                 EnabledTools = enabledOriginalNames
                     .Select(name => McpToolNaming.Create(id, name))
                     .ToList(),
@@ -794,6 +885,8 @@ public class AutomationManagerTests
         }
 
         public void SetTools(string id, params string[] originalNames) => _toolNames[id] = originalNames;
+
+        public FakeMcpClient Client(string id) => _clients[id];
 
         public int ConnectCount(string id) => Factory.ConnectCount(id);
 
@@ -825,6 +918,33 @@ public class AutomationManagerTests
             Task.FromResult(tools());
 
         public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+    }
+
+    private sealed class RepeatedFunctionCallChatClient(string functionName) : IChatClient
+    {
+        private int _callCount;
+
+        public int CallCount => Volatile.Read(ref _callCount);
+
+        public Task<ChatResponse> GetResponseAsync(
+            IEnumerable<ChatMessage> messages,
+            ChatOptions? options = null,
+            CancellationToken cancellationToken = default) => throw new NotSupportedException();
+
+        public async IAsyncEnumerable<ChatResponseUpdate> GetStreamingResponseAsync(
+            IEnumerable<ChatMessage> messages,
+            ChatOptions? options = null,
+            [EnumeratorCancellation] CancellationToken cancellationToken = default)
+        {
+            var call = Interlocked.Increment(ref _callCount);
+            await Task.Yield();
+            cancellationToken.ThrowIfCancellationRequested();
+            yield return new ChatResponseUpdate(ChatRole.Assistant,
+                [new FunctionCallContent($"call-{call}", functionName, new Dictionary<string, object?>())]);
+        }
+
+        public object? GetService(Type serviceType, object? serviceKey = null) => null;
+        public void Dispose() { }
     }
 
     private sealed class FakeChatClient : IChatClient
