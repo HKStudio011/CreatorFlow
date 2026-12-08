@@ -11,6 +11,81 @@ namespace CreatorFlow.Test.Mcp;
 [Collection("Mcp process lifecycle")]
 public class McpLifecycleTests
 {
+    [Fact]
+    public async Task Health_TestReloadAndDispose_TrackRuntimeInsteadOfEnabled()
+    {
+        await using var harness = new LifecycleHarness();
+        harness.AddServer("alpha", "stdio", "echo");
+        var ct = TestContext.Current.CancellationToken;
+        var initial = harness.Manager.GetHealth("alpha");
+        Assert.Equal(McpConnectionHealthStatus.Unknown, initial.Status);
+        Assert.Null(initial.LastError);
+        Assert.True(initial.LastTransitionUtc > DateTimeOffset.MinValue);
+        var listStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseList = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        harness.Factory.SetListBehavior("alpha", async (session, cancellationToken) =>
+        {
+            listStarted.TrySetResult();
+            await releaseList.Task.WaitAsync(cancellationToken);
+            return session.Tools;
+        });
+
+        var pending = harness.Manager.TestConnectionAsync("alpha", ct);
+        await listStarted.Task.WaitAsync(TimeSpan.FromSeconds(1), ct);
+        var connecting = harness.Manager.GetHealth("alpha");
+        Assert.Equal(McpConnectionHealthStatus.Connecting, connecting.Status);
+        Assert.True(connecting.LastTransitionUtc >= initial.LastTransitionUtc);
+        releaseList.SetResult();
+        var result = await pending;
+
+        Assert.Null(result.Error);
+        var connected = harness.Manager.GetHealth("alpha");
+        Assert.Equal(McpConnectionHealthStatus.Connected, connected.Status);
+        Assert.Null(connected.LastError);
+        var changed = harness.Store.GetRequired("alpha");
+        changed.Command = "replacement-command";
+        harness.Store.Save(changed);
+        await harness.Manager.ReloadAsync(ct);
+        Assert.Equal(McpConnectionHealthStatus.Unknown, harness.Manager.GetHealth("alpha").Status);
+        harness.Store.SetEnabled("alpha", false);
+        await harness.Manager.ReloadAsync(ct);
+        Assert.Equal(McpConnectionHealthStatus.Disabled, harness.Manager.GetHealth("alpha").Status);
+
+        await harness.Manager.DisposeAsync();
+        Assert.Equal(McpConnectionHealthStatus.Disabled, harness.Manager.GetHealth("alpha").Status);
+    }
+
+    [Fact]
+    public async Task Health_FailureThenSuccessAndDisabledDiscovery_AreObservable()
+    {
+        await using var harness = new LifecycleHarness();
+        harness.AddServer("alpha", "http", "echo");
+        var ct = TestContext.Current.CancellationToken;
+        var initial = harness.Manager.GetHealth("alpha");
+        harness.Factory.FailNextList("alpha", new InvalidOperationException("expected-health-failure"));
+
+        var failure = await harness.Manager.TestConnectionAsync("alpha", ct);
+
+        Assert.NotNull(failure.Error);
+        var failed = harness.Manager.GetHealth("alpha");
+        Assert.Equal(McpConnectionHealthStatus.Error, failed.Status);
+        Assert.Contains("expected-health-failure", failed.LastError, StringComparison.Ordinal);
+        Assert.True(failed.LastTransitionUtc >= initial.LastTransitionUtc);
+        var success = await harness.Manager.TestConnectionAsync("alpha", ct);
+        Assert.Null(success.Error);
+        var connected = harness.Manager.GetHealth("alpha");
+        Assert.Equal(McpConnectionHealthStatus.Connected, connected.Status);
+        Assert.Null(connected.LastError);
+        Assert.True(connected.LastTransitionUtc >= failed.LastTransitionUtc);
+        harness.Store.SetEnabled("alpha", false);
+        await harness.Manager.ReloadAsync(ct);
+
+        var disabled = await harness.Manager.DiscoverAsync("alpha", ct);
+
+        Assert.NotNull(disabled.Error);
+        Assert.Equal(McpConnectionHealthStatus.Disabled, harness.Manager.GetHealth("alpha").Status);
+    }
+
     [Theory]
     [InlineData("stdio")]
     [InlineData("http")]

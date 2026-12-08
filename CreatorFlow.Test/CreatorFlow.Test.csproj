@@ -15,6 +15,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\CreatorFlow.Core\CreatorFlow.Core.csproj" />
+    <ProjectReference Include="..\CreatorFlow.UI\CreatorFlow.UI.csproj" />
     <ProjectReference Include="..\CreatorFlow.McpTestServer\CreatorFlow.McpTestServer.csproj" ReferenceOutputAssembly="false" />
   </ItemGroup>
 

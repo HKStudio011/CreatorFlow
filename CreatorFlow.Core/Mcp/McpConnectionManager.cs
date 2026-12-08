@@ -10,6 +10,7 @@ public sealed class McpConnectionManager : IAsyncDisposable
     private readonly McpConfigurationStore _store;
     private readonly IMcpClientSessionFactory _factory;
     private readonly ConcurrentDictionary<string, ConnectionState> _states = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, McpConnectionHealth> _health = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, SemaphoreSlim> _gates = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<Task, byte> _lateConnectCleanups = new();
     private readonly object _disposeSync = new();
@@ -26,6 +27,38 @@ public sealed class McpConnectionManager : IAsyncDisposable
         ArgumentNullException.ThrowIfNull(factory);
         _store = store;
         _factory = factory;
+        foreach (var server in _store.List())
+            SetHealth(server.Id, server.Enabled ? McpConnectionHealthStatus.Unknown : McpConnectionHealthStatus.Disabled);
+    }
+
+    /// <summary>Returns the last observed runtime health without inferring it from configured permissions.</summary>
+    public McpConnectionHealth GetHealth(string serverId)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(serverId);
+        if (_health.TryGetValue(serverId, out var health)) return health;
+        var status = McpConnectionHealthStatus.Unknown;
+        if (_disposed != 0)
+        {
+            status = McpConnectionHealthStatus.Disabled;
+        }
+        else
+        {
+            try
+            {
+                status = _store.GetRequired(serverId).Enabled
+                    ? McpConnectionHealthStatus.Unknown
+                    : McpConnectionHealthStatus.Disabled;
+            }
+            catch (KeyNotFoundException)
+            {
+            }
+        }
+
+        return _health.GetOrAdd(serverId, new McpConnectionHealth(
+            serverId,
+            status,
+            LastError: null,
+            DateTimeOffset.UtcNow));
     }
 
     /// <summary>Checks connectivity and tool listing without exposing discovered tools.</summary>
@@ -40,10 +73,12 @@ public sealed class McpConnectionManager : IAsyncDisposable
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
+            SetHealth(serverId, McpConnectionHealthStatus.Unknown);
             throw;
         }
         catch (Exception error)
         {
+            SetHealthError(serverId, error);
             return Failure(serverId, error);
         }
     }
@@ -56,11 +91,14 @@ public sealed class McpConnectionManager : IAsyncDisposable
         {
             var server = _store.GetRequired(serverId);
             if (!server.Enabled)
+            {
+                SetHealth(serverId, McpConnectionHealthStatus.Disabled);
                 return new McpDiscoveryResult
                 {
                     ServerId = serverId,
                     Error = $"MCP server '{serverId}' is disabled.",
                 };
+            }
 
             var connection = await ConnectAndListAsync(server, cancellationToken).ConfigureAwait(false);
             return new McpDiscoveryResult
@@ -71,10 +109,12 @@ public sealed class McpConnectionManager : IAsyncDisposable
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
+            SetHealth(serverId, McpConnectionHealthStatus.Unknown);
             throw;
         }
         catch (Exception error)
         {
+            SetHealthError(serverId, error);
             return Failure(serverId, error);
         }
     }
@@ -88,7 +128,10 @@ public sealed class McpConnectionManager : IAsyncDisposable
             return;
         }
 
-        var serverIds = _states.Keys.Order(StringComparer.Ordinal).ToArray();
+        var serverIds = _states.Keys.Concat(_health.Keys)
+            .Distinct(StringComparer.Ordinal)
+            .Order(StringComparer.Ordinal)
+            .ToArray();
         foreach (var serverId in serverIds)
             await ReloadServerAsync(serverId, cancellationToken).ConfigureAwait(false);
     }
@@ -112,6 +155,8 @@ public sealed class McpConnectionManager : IAsyncDisposable
         lock (_disposeSync)
         {
             Interlocked.Exchange(ref _disposed, 1);
+            foreach (var serverId in _health.Keys.Concat(_store.List().Select(server => server.Id)).Distinct(StringComparer.Ordinal))
+                SetHealth(serverId, McpConnectionHealthStatus.Disabled);
             _disposeTask ??= DisposeAllAsync();
             return new ValueTask(_disposeTask);
         }
@@ -122,7 +167,20 @@ public sealed class McpConnectionManager : IAsyncDisposable
         CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(server);
-        return await ConnectAndListAsync(server, cancellationToken).ConfigureAwait(false);
+        try
+        {
+            return await ConnectAndListAsync(server, cancellationToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            SetHealth(server.Id, McpConnectionHealthStatus.Unknown);
+            throw;
+        }
+        catch (Exception error)
+        {
+            SetHealthError(server.Id, error);
+            throw;
+        }
     }
 
     internal bool IsInvocationAllowed(ConnectionState state, string exposedToolId)
@@ -184,6 +242,7 @@ public sealed class McpConnectionManager : IAsyncDisposable
         McpServerDefinition server,
         CancellationToken cancellationToken)
     {
+        SetHealth(server.Id, McpConnectionHealthStatus.Connecting);
         ObjectDisposedException.ThrowIf(_disposed != 0, this);
         var gate = _gates.GetOrAdd(server.Id, static _ => new SemaphoreSlim(1, 1));
         await gate.WaitAsync(cancellationToken).ConfigureAwait(false);
@@ -217,6 +276,7 @@ public sealed class McpConnectionManager : IAsyncDisposable
             {
                 state.Session ??= await ConnectAsync(state.Server, timeout.Token).ConfigureAwait(false);
                 var tools = await state.Session.ListToolsAsync(timeout.Token).WaitAsync(timeout.Token).ConfigureAwait(false);
+                SetHealth(server.Id, McpConnectionHealthStatus.Connected);
                 return (state, tools);
             }
             catch (OperationCanceledException error) when (
@@ -270,12 +330,17 @@ public sealed class McpConnectionManager : IAsyncDisposable
 
     private async Task ReloadServerAsync(string serverId, CancellationToken cancellationToken)
     {
-        if (!_states.TryGetValue(serverId, out _)) return;
         var gate = _gates.GetOrAdd(serverId, static _ => new SemaphoreSlim(1, 1));
         await gate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            if (_disposed != 0 || !_states.TryGetValue(serverId, out var state)) return;
+            if (_disposed != 0)
+            {
+                SetHealth(serverId, McpConnectionHealthStatus.Disabled);
+                return;
+            }
+
+            _states.TryGetValue(serverId, out var state);
             McpServerDefinition? current;
             try
             {
@@ -286,9 +351,38 @@ public sealed class McpConnectionManager : IAsyncDisposable
                 current = null;
             }
 
-            if (current is not null && current.Enabled && SameConnectionIdentity(state.Server, current)) return;
+            if (current is null)
+            {
+                if (state is not null)
+                {
+                    _states.TryRemove(serverId, out _);
+                    await DisposeStateQuietlyAsync(state).ConfigureAwait(false);
+                }
+                _health.TryRemove(serverId, out _);
+                return;
+            }
+
+            if (!current.Enabled)
+            {
+                if (state is not null)
+                {
+                    _states.TryRemove(serverId, out _);
+                    await DisposeStateQuietlyAsync(state).ConfigureAwait(false);
+                }
+                SetHealth(serverId, McpConnectionHealthStatus.Disabled);
+                return;
+            }
+
+            if (state is null)
+            {
+                SetHealth(serverId, McpConnectionHealthStatus.Unknown);
+                return;
+            }
+
+            if (SameConnectionIdentity(state.Server, current)) return;
             _states.TryRemove(serverId, out _);
             await DisposeStateQuietlyAsync(state).ConfigureAwait(false);
+            SetHealth(serverId, McpConnectionHealthStatus.Unknown);
         }
         finally
         {
@@ -302,12 +396,35 @@ public sealed class McpConnectionManager : IAsyncDisposable
         await gate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            if (!_states.TryRemove(serverId, out var state)) return;
-            await DisposeStateQuietlyAsync(state).ConfigureAwait(false);
+            if (_states.TryRemove(serverId, out var state))
+                await DisposeStateQuietlyAsync(state).ConfigureAwait(false);
+            MarkDisconnected(serverId);
         }
         finally
         {
             gate.Release();
+        }
+    }
+
+    private void MarkDisconnected(string serverId)
+    {
+        if (_disposed != 0)
+        {
+            SetHealth(serverId, McpConnectionHealthStatus.Disabled);
+            return;
+        }
+
+        try
+        {
+            SetHealth(
+                serverId,
+                _store.GetRequired(serverId).Enabled
+                    ? McpConnectionHealthStatus.Unknown
+                    : McpConnectionHealthStatus.Disabled);
+        }
+        catch (KeyNotFoundException)
+        {
+            _health.TryRemove(serverId, out _);
         }
     }
 
@@ -414,6 +531,16 @@ public sealed class McpConnectionManager : IAsyncDisposable
 
         return true;
     }
+
+    private void SetHealth(string serverId, McpConnectionHealthStatus status, string? error = null) =>
+        _health[serverId] = new McpConnectionHealth(
+            serverId,
+            status,
+            error,
+            DateTimeOffset.UtcNow);
+
+    private void SetHealthError(string serverId, Exception error) =>
+        SetHealth(serverId, McpConnectionHealthStatus.Error, Failure(serverId, error).Error);
 
     private static McpDiscoveryResult Failure(string serverId, Exception error) => new()
     {

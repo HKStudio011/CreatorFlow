@@ -46,18 +46,22 @@
                 <div class="mcp-server-list">
                     @foreach (var server in _servers)
                     {
+                        var health = ConnectionManager.GetHealth(server.Id);
                         <button type="button"
                                 class="mcp-server-item @(!_isNew && server.Id == _selectedId ? "is-selected" : "")"
                                 aria-pressed="@(!_isNew && server.Id == _selectedId)"
                                 @onclick="() => SelectServer(server.Id)"
                                 disabled="@_busy"
                                 @key="server.Id">
-                            <span class="mcp-status-dot @(server.Enabled ? "is-enabled" : "")" aria-hidden="true"></span>
+                            <span class="mcp-status-dot @HealthStatusClass(health.Status)" aria-hidden="true"></span>
                             <span class="mcp-server-copy">
-                                <strong>@server.Name</strong>
-                                <small>@TransportText(server.Transport) · @server.Id</small>
+                                <strong>@SafeDisplay(server.Name)</strong>
+                                <small>@TransportText(server.Transport) · @SafeDisplay(server.Id)</small>
                             </span>
-                            <span class="mcp-server-state">@(server.Enabled ? "Bật" : "Tắt")</span>
+                            <span class="mcp-server-state">
+                                <span>Cấu hình @(server.Enabled ? "ON" : "OFF")</span>
+                                <span class="mcp-health-state @HealthStatusClass(health.Status)">@HealthText(health.Status)</span>
+                            </span>
                         </button>
                     }
                 </div>
@@ -73,8 +77,8 @@
             <section class="mcp-section" aria-labelledby="mcp-connection-title">
                 <div class="mcp-section-heading mcp-section-heading-row">
                     <div>
-                        <h2 id="mcp-connection-title">@(_isNew ? "Thêm MCP server" : _draft.Name)</h2>
-                        <p>@(_isNew ? "Cấu hình mới được giữ tắt cho đến khi bạn chủ động bật." : $"Cấu hình toàn app · {_selectedId}")</p>
+                        <h2 id="mcp-connection-title">@(_isNew ? "Thêm MCP server" : SafeDisplay(_draft.Name))</h2>
+                        <p>@(_isNew ? "Cấu hình mới được giữ tắt cho đến khi bạn chủ động bật." : $"Cấu hình toàn app · {SafeDisplay(_selectedId)}")</p>
                     </div>
                     <label class="mcp-switch">
                         @if (_isNew)
@@ -94,6 +98,20 @@
                         <span>Server @(IsSelectedServerEnabled ? "ON" : "OFF")</span>
                     </label>
                 </div>
+
+                @if (SelectedHealth is { } selectedHealth)
+                {
+                    <div class="mcp-runtime-health">
+                        <span>Cấu hình @(IsSelectedServerEnabled ? "ON" : "OFF")</span>
+                        <span class="mcp-health-state @HealthStatusClass(selectedHealth.Status)">@HealthText(selectedHealth.Status)</span>
+                        <small>Cập nhật @FormatHealthTransition(selectedHealth.LastTransitionUtc)</small>
+                    </div>
+                    @if (selectedHealth.Status == McpConnectionHealthStatus.Error &&
+                        !string.IsNullOrWhiteSpace(selectedHealth.LastError))
+                    {
+                        <p class="mcp-health-error" role="alert">@SafeDisplay(selectedHealth.LastError)</p>
+                    }
+                }
 
                 <ol class="mcp-permission-rail @(!IsSelectedServerEnabled ? "is-disabled" : "")"
                     aria-label="Luồng quyền Server đến Tool đến Agent">
@@ -369,7 +387,7 @@
                                                @onchange="args => SetToolEnabledAsync(tool.ExposedId, args)"
                                                disabled="@_busy" />
                                         <span class="mcp-tool-copy">
-                                            <code>@tool.ExposedId</code>
+                                            <code>@SafeDisplay(tool.ExposedId)</code>
                                             @if (!string.IsNullOrWhiteSpace(tool.Description))
                                             {
                                                 <small>@SafeDisplay(tool.Description)</small>
@@ -414,8 +432,8 @@
                             <article class="mcp-audit-row" @key="entry.ProjectName + entry.Audit.Id">
                                 <div class="mcp-audit-main">
                                     <div class="mcp-audit-title">
-                                        <span class="mcp-project-label">@entry.ProjectName</span>
-                                        <code>@entry.Audit.ExposedId</code>
+                                        <span class="mcp-project-label">@SafeDisplay(entry.ProjectName)</span>
+                                        <code>@SafeDisplay(entry.Audit.ExposedId)</code>
                                     </div>
                                     <small>@FormatAuditTime(entry.Audit.StartedUtc) · @entry.Audit.DurationMs ms</small>
                                     @if (!string.IsNullOrWhiteSpace(entry.Audit.ErrorMessage))
@@ -454,6 +472,10 @@
 
     private McpServerDefinition? SelectedServer => _servers.FirstOrDefault(
         server => string.Equals(server.Id, _selectedId, StringComparison.Ordinal));
+
+    private McpConnectionHealth? SelectedHealth => _isNew || _selectedId is null
+        ? null
+        : ConnectionManager.GetHealth(_selectedId);
 
     private bool IsSelectedServerEnabled => _isNew ? _draft.Enabled : SelectedServer?.Enabled == true;
 
@@ -826,6 +848,27 @@
 
     private static string FormatAuditTime(DateTime value) =>
         value.ToLocalTime().ToString("HH:mm:ss dd/MM/yyyy", CultureInfo.InvariantCulture);
+
+    private static string FormatHealthTransition(DateTimeOffset value) =>
+        value.ToLocalTime().ToString("HH:mm:ss dd/MM/yyyy", CultureInfo.InvariantCulture);
+
+    private static string HealthText(McpConnectionHealthStatus status) => status switch
+    {
+        McpConnectionHealthStatus.Disabled => "Đã tắt",
+        McpConnectionHealthStatus.Unknown => "Chưa kiểm tra",
+        McpConnectionHealthStatus.Connecting => "Đang kết nối",
+        McpConnectionHealthStatus.Connected => "Đã kết nối",
+        McpConnectionHealthStatus.Error => "Lỗi kết nối",
+        _ => status.ToString(),
+    };
+
+    private static string HealthStatusClass(McpConnectionHealthStatus status) => status switch
+    {
+        McpConnectionHealthStatus.Connecting => "is-connecting",
+        McpConnectionHealthStatus.Connected => "is-connected",
+        McpConnectionHealthStatus.Error => "is-error",
+        _ => "is-unknown",
+    };
 
     private static string AuditStatusText(McpCallAuditStatus status) => status switch
     {

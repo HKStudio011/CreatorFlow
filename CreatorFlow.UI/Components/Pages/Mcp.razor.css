@@ -129,8 +129,16 @@
   border-radius: 50%;
 }
 
-.mcp-status-dot.is-enabled {
+.mcp-status-dot.is-connected {
   background: var(--cf-accent);
+}
+
+.mcp-status-dot.is-connecting {
+  background: var(--cf-amber);
+}
+
+.mcp-status-dot.is-error {
+  background: #F08A7E;
 }
 
 .mcp-server-copy {
@@ -151,6 +159,47 @@
   color: var(--cf-muted);
   font-size: 11px;
   overflow-wrap: anywhere;
+}
+
+.mcp-server-state {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  align-items: flex-end;
+  text-align: right;
+}
+
+.mcp-runtime-health {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 7px 14px;
+  margin: 0 0 12px;
+  color: var(--cf-muted);
+  font-size: 11px;
+}
+
+.mcp-runtime-health small {
+  color: var(--cf-muted);
+}
+
+.mcp-health-state.is-connected {
+  color: var(--cf-accent);
+}
+
+.mcp-health-state.is-connecting {
+  color: var(--cf-amber);
+}
+
+.mcp-health-state.is-error,
+.mcp-health-error {
+  color: #F08A7E;
+}
+
+.mcp-health-error {
+  margin: -4px 0 12px;
+  overflow-wrap: anywhere;
+  line-height: 1.5;
 }
 
 .mcp-trust-note {
