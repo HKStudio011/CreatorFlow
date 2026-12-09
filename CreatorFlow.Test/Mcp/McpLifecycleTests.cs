@@ -661,6 +661,105 @@ public class McpLifecycleTests
     }
 
     [Fact]
+    public async Task Abort_BlockedFinalWait_ReturnsWithinTimeoutWithoutSuccess()
+    {
+        using var releaseWait = new ManualResetEventSlim();
+        var process = new FailingOwnedProcess("wait-false", releaseWait);
+        var transport = new DirectStdioClientTransport(
+            new StdioClientTransportOptions
+            {
+                Command = "unused",
+                ShutdownTimeout = TimeSpan.FromSeconds(1),
+            },
+            createProcess: _ => process);
+        var disposedCount = 0;
+        transport.Disposed += _ => disposedCount++;
+        _ = await transport.ConnectAsync(TestContext.Current.CancellationToken);
+        var abortTimeout = TimeSpan.FromMilliseconds(150);
+        Task<TimeSpan>? abort = null;
+        Task? cleanup = null;
+        try
+        {
+            abort = Task.Run(() =>
+            {
+                var stopwatch = Stopwatch.StartNew();
+                transport.Abort(abortTimeout);
+                return stopwatch.Elapsed;
+            });
+            var watchdog = Task.Delay(TimeSpan.FromSeconds(2), TestContext.Current.CancellationToken);
+            var completed = await Task.WhenAny(abort, watchdog);
+
+            Assert.True(completed == abort, "Abort remained blocked inside the final process wait outside its watchdog.");
+            var elapsed = await abort;
+            Assert.True(
+                elapsed >= TimeSpan.FromMilliseconds(75),
+                $"Abort returned before applying its remaining-time wait: {elapsed.TotalMilliseconds:F0}ms.");
+            Assert.True(
+                elapsed < TimeSpan.FromSeconds(2),
+                $"Abort exceeded its outer bound: {elapsed.TotalMilliseconds:F0}ms.");
+            await process.FinalWaitStarted.Task.WaitAsync(TimeSpan.FromSeconds(1), TestContext.Current.CancellationToken);
+            cleanup = transport.DisposeAsync(new CancellationToken(canceled: true)).AsTask();
+            Assert.False(cleanup.IsCompleted, "Abort reported bounded cleanup as complete while the process wait remained blocked.");
+            Assert.Equal(0, process.DisposeCallCount);
+            Assert.Equal(0, disposedCount);
+
+            releaseWait.Set();
+            var error = await Assert.ThrowsAsync<IOException>(
+                () => cleanup.WaitAsync(TimeSpan.FromSeconds(2), TestContext.Current.CancellationToken));
+            Assert.Equal("The owned process did not exit after KillTree.", error.Message);
+            Assert.True(cleanup.IsFaulted);
+            Assert.Equal(0, process.DisposeCallCount);
+            Assert.Equal(0, disposedCount);
+        }
+        finally
+        {
+            releaseWait.Set();
+            if (cleanup is not null)
+            {
+                try { await cleanup.WaitAsync(TimeSpan.FromSeconds(2), CancellationToken.None); }
+                catch { }
+            }
+            if (abort is not null)
+            {
+                try { await abort.WaitAsync(TimeSpan.FromSeconds(2), CancellationToken.None); }
+                catch { }
+            }
+        }
+    }
+
+    [Fact]
+    public async Task ConnectFailure_CleanupFailure_PreservesOriginalAndSharedCleanupFault()
+    {
+        var process = new FailingOwnedProcess("wait-false");
+        var transport = new DirectStdioClientTransport(
+            new StdioClientTransportOptions
+            {
+                Command = "unused",
+                ShutdownTimeout = TimeSpan.FromSeconds(1),
+            },
+            processStarted: _ => throw new InvalidOperationException("Injected start failure."),
+            createProcess: _ => process);
+        var disposedCount = 0;
+        transport.Disposed += _ => disposedCount++;
+
+        var connecting = transport.ConnectAsync(TestContext.Current.CancellationToken);
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(
+            () => connecting.WaitAsync(TimeSpan.FromSeconds(2), TestContext.Current.CancellationToken));
+
+        Assert.Equal("Injected start failure.", error.Message);
+        Assert.True(connecting.IsFaulted);
+        var cleanup = transport.DisposeAsync(new CancellationToken(canceled: true)).AsTask();
+        var cleanupError = await Assert.ThrowsAsync<IOException>(
+            () => cleanup.WaitAsync(TimeSpan.FromSeconds(2), TestContext.Current.CancellationToken));
+        Assert.Equal("The owned process did not exit after KillTree.", cleanupError.Message);
+        Assert.True(cleanup.IsFaulted);
+        Assert.Equal(1, process.KillCallCount);
+        Assert.Equal(1, process.WaitCallCount);
+        Assert.Equal(0, process.DisposeCallCount);
+        Assert.Equal(0, disposedCount);
+    }
+
+    [Fact]
     public async Task ProcessExit_CancelledFactoryDisposeDuringStart_DoesNotUntrackLiveProcess()
     {
         var fixture = new McpTransportFixture();
@@ -1395,8 +1494,15 @@ public class McpLifecycleTests
     private sealed class FailingOwnedProcess : IOwnedProcess
     {
         private readonly string _failureMode;
+        private readonly ManualResetEventSlim? _finalWaitGate;
 
-        public FailingOwnedProcess(string failureMode) => _failureMode = failureMode;
+        public FailingOwnedProcess(string failureMode, ManualResetEventSlim? finalWaitGate = null)
+        {
+            _failureMode = failureMode;
+            _finalWaitGate = finalWaitGate;
+        }
+
+        public TaskCompletionSource FinalWaitStarted { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
         public int Id => 1234;
 
@@ -1417,6 +1523,12 @@ public class McpLifecycleTests
         public bool WaitForExit(TimeSpan timeout)
         {
             WaitCallCount++;
+            if (_finalWaitGate is not null && timeout == Timeout.InfiniteTimeSpan)
+            {
+                FinalWaitStarted.TrySetResult();
+                if (!_finalWaitGate.Wait(TimeSpan.FromSeconds(20)))
+                    throw new TimeoutException("The final process-wait gate was not released.");
+            }
             if (_failureMode == "wait-exception") throw new IOException("Injected WaitForExit failure.");
             return _failureMode != "wait-false";
         }

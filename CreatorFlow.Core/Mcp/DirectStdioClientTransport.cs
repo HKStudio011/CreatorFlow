@@ -74,10 +74,20 @@ internal sealed class DirectStdioClientTransport : IClientTransport, IAsyncDispo
             var streams = new StreamClientTransport(process.StandardInput, process.StandardOutput);
             return await streams.ConnectAsync(cancellationToken).ConfigureAwait(false);
         }
-        catch
+        catch (Exception error)
         {
             if (process is not null)
-                await DisposeAsync(new CancellationToken(canceled: true)).ConfigureAwait(false);
+            {
+                try
+                {
+                    await DisposeAsync(new CancellationToken(canceled: true)).ConfigureAwait(false);
+                }
+                catch
+                {
+                    // Observe cleanup without replacing the connection failure; shared cleanup remains faulted.
+                }
+            }
+            ExceptionDispatchInfo.Capture(error).Throw();
             throw;
         }
     }
@@ -146,7 +156,8 @@ internal sealed class DirectStdioClientTransport : IClientTransport, IAsyncDispo
             Monitor.Exit(_sync);
         }
 
-        if (startCleanup) _ = CleanupOwnedProcessAsync(process, cancellationToken);
+        // Do not run hard process waits inline before Abort applies its remaining-time watchdog.
+        if (startCleanup) _ = Task.Run(() => CleanupOwnedProcessAsync(process, cancellationToken));
         cleanup = _cleanupCompletion.Task;
         return true;
     }
