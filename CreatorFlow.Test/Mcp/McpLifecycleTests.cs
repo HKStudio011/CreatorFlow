@@ -3,6 +3,7 @@ using System.Diagnostics;
 using CreatorFlow.Core.Agents;
 using CreatorFlow.Core.Automations;
 using CreatorFlow.Core.Mcp;
+using CreatorFlow.Core.Mcp.Processes;
 using CreatorFlow.Core.Workspace;
 using Microsoft.Extensions.AI;
 using ModelContextProtocol.Client;
@@ -614,6 +615,49 @@ public class McpLifecycleTests
             await fixture.DisposeAsync();
             if (File.Exists(pidFile)) File.Delete(pidFile);
         }
+    }
+
+    [Theory]
+    [InlineData("kill", "Injected KillTree failure.", 0)]
+    [InlineData("wait-false", "The owned process did not exit after KillTree.", 1)]
+    [InlineData("wait-exception", "Injected WaitForExit failure.", 1)]
+    public async Task OwnedProcessCleanupFailure_FaultsCompletionWithoutDisposeOrUntrack(
+        string failureMode,
+        string expectedError,
+        int expectedWaitCount)
+    {
+        var process = new FailingOwnedProcess(failureMode);
+        var transport = new DirectStdioClientTransport(
+            new StdioClientTransportOptions
+            {
+                Command = "unused",
+                ShutdownTimeout = TimeSpan.FromSeconds(1),
+            },
+            createProcess: _ => process);
+        var disposedCount = 0;
+        transport.Disposed += _ => disposedCount++;
+        _ = await transport.ConnectAsync(TestContext.Current.CancellationToken);
+        var cancelled = new CancellationToken(canceled: true);
+
+        var cleanup = transport.DisposeAsync(cancelled).AsTask();
+        var error = await Assert.ThrowsAsync<IOException>(
+            () => cleanup.WaitAsync(TimeSpan.FromSeconds(2), TestContext.Current.CancellationToken));
+
+        Assert.Equal(expectedError, error.Message);
+        Assert.True(cleanup.IsFaulted);
+        Assert.Equal(1, process.KillCallCount);
+        Assert.Equal(expectedWaitCount, process.WaitCallCount);
+        Assert.Equal(0, process.DisposeCallCount);
+        Assert.Equal(0, disposedCount);
+
+        var repeated = transport.DisposeAsync(cancelled).AsTask();
+        var repeatedError = await Assert.ThrowsAsync<IOException>(
+            () => repeated.WaitAsync(TimeSpan.FromSeconds(2), TestContext.Current.CancellationToken));
+        Assert.Equal(expectedError, repeatedError.Message);
+        Assert.Equal(1, process.KillCallCount);
+        Assert.Equal(expectedWaitCount, process.WaitCallCount);
+        Assert.Equal(0, process.DisposeCallCount);
+        Assert.Equal(0, disposedCount);
     }
 
     [Fact]
@@ -1346,6 +1390,44 @@ public class McpLifecycleTests
         {
             // Best-effort backstop after the assertion path; never leave a fixture running.
         }
+    }
+
+    private sealed class FailingOwnedProcess : IOwnedProcess
+    {
+        private readonly string _failureMode;
+
+        public FailingOwnedProcess(string failureMode) => _failureMode = failureMode;
+
+        public int Id => 1234;
+
+        public Stream StandardInput { get; } = new MemoryStream();
+
+        public Stream StandardOutput { get; } = new MemoryStream();
+
+        public Stream StandardError { get; } = new MemoryStream();
+
+        public bool HasExited => false;
+
+        public int KillCallCount { get; private set; }
+
+        public int WaitCallCount { get; private set; }
+
+        public int DisposeCallCount { get; private set; }
+
+        public bool WaitForExit(TimeSpan timeout)
+        {
+            WaitCallCount++;
+            if (_failureMode == "wait-exception") throw new IOException("Injected WaitForExit failure.");
+            return _failureMode != "wait-false";
+        }
+
+        public void KillTree()
+        {
+            KillCallCount++;
+            if (_failureMode == "kill") throw new IOException("Injected KillTree failure.");
+        }
+
+        public void Dispose() => DisposeCallCount++;
     }
 
     private sealed class RealGatedStdioFactory : IMcpClientSessionFactory, IMcpProcessExitCleanup

@@ -1,5 +1,7 @@
 using System.Diagnostics;
+using System.Runtime.ExceptionServices;
 using System.Text;
+using CreatorFlow.Core.Mcp.Processes;
 using ModelContextProtocol.Client;
 using ModelContextProtocol.Protocol;
 
@@ -12,20 +14,25 @@ internal sealed class DirectStdioClientTransport : IClientTransport, IAsyncDispo
     private readonly object _sync = new();
     private readonly CancellationTokenSource _hardAbort = new();
     private readonly TaskCompletionSource _cleanupCompletion = new(TaskCreationOptions.RunContinuationsAsynchronously);
-    private readonly Action<Process>? _processStarted;
-    private Process? _process;
+    private readonly Func<StdioClientTransportOptions, IOwnedProcess> _createProcess;
+    private readonly Action<IOwnedProcess>? _processStarted;
+    private IOwnedProcess? _process;
     private Task _stderrPump = Task.CompletedTask;
     private bool _cleanupStarted;
     private int _disposed;
 
     public DirectStdioClientTransport(StdioClientTransportOptions options)
-        : this(options, null) { }
+        : this(options, null, null) { }
 
-    internal DirectStdioClientTransport(StdioClientTransportOptions options, Action<Process>? processStarted)
+    internal DirectStdioClientTransport(
+        StdioClientTransportOptions options,
+        Action<IOwnedProcess>? processStarted = null,
+        Func<StdioClientTransportOptions, IOwnedProcess>? createProcess = null)
     {
         ArgumentNullException.ThrowIfNull(options);
         _options = options;
         _processStarted = processStarted;
+        _createProcess = createProcess ?? OwnedProcessFactory.Create;
     }
 
     public string Name => _options.Name ?? "stdio-direct";
@@ -37,8 +44,7 @@ internal sealed class DirectStdioClientTransport : IClientTransport, IAsyncDispo
     public async Task<ITransport> ConnectAsync(CancellationToken cancellationToken = default)
     {
         ObjectDisposedException.ThrowIf(_disposed != 0, this);
-        Process? process = null;
-        var published = false;
+        IOwnedProcess? process = null;
         try
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -49,59 +55,31 @@ internal sealed class DirectStdioClientTransport : IClientTransport, IAsyncDispo
                 if (_process is not null)
                     throw new InvalidOperationException("A direct stdio transport can only connect once.");
 
-                process = new Process { StartInfo = CreateStartInfo(_options) };
-                if (!process.Start()) throw new IOException("Failed to start the MCP server process.");
-                _processStarted?.Invoke(process);
+                process = _createProcess(_options);
+                try
+                {
+                    _processStarted?.Invoke(process);
+                }
+                catch
+                {
+                    // Publish ownership before releasing the start lock even when the callback fails.
+                    _process = process;
+                    throw;
+                }
                 _process = process;
                 _stderrPump = PumpStandardErrorAsync(process);
-                published = true;
             }
 
             ObjectDisposedException.ThrowIf(_disposed != 0, this);
-            var streams = new StreamClientTransport(
-                process.StandardInput.BaseStream,
-                process.StandardOutput.BaseStream);
+            var streams = new StreamClientTransport(process.StandardInput, process.StandardOutput);
             return await streams.ConnectAsync(cancellationToken).ConfigureAwait(false);
         }
         catch
         {
             if (process is not null)
-            {
-                if (!published)
-                    await ShutdownProcessAsync(process, new CancellationToken(canceled: true)).ConfigureAwait(false);
                 await DisposeAsync(new CancellationToken(canceled: true)).ConfigureAwait(false);
-            }
             throw;
         }
-    }
-
-    internal static ProcessStartInfo CreateStartInfo(StdioClientTransportOptions options)
-    {
-        ArgumentNullException.ThrowIfNull(options);
-        var utf8 = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false);
-        var startInfo = new ProcessStartInfo
-        {
-            FileName = options.Command,
-            UseShellExecute = false,
-            CreateNoWindow = true,
-            WorkingDirectory = options.WorkingDirectory ?? Environment.CurrentDirectory,
-            RedirectStandardInput = true,
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
-            StandardInputEncoding = utf8,
-            StandardOutputEncoding = utf8,
-            StandardErrorEncoding = utf8,
-        };
-        foreach (var argument in options.Arguments ?? []) startInfo.ArgumentList.Add(argument);
-
-        startInfo.Environment.Clear();
-        if (options.EnvironmentVariables is not null)
-        {
-            foreach (var pair in options.EnvironmentVariables)
-                startInfo.Environment[pair.Key] = pair.Value;
-        }
-
-        return startInfo;
     }
 
     public async ValueTask DisposeAsync()
@@ -146,7 +124,7 @@ internal sealed class DirectStdioClientTransport : IClientTransport, IAsyncDispo
         TimeSpan timeout,
         out Task? cleanup)
     {
-        Process? process = null;
+        IOwnedProcess? process = null;
         var startCleanup = false;
         if (!Monitor.TryEnter(_sync, timeout))
         {
@@ -160,7 +138,6 @@ internal sealed class DirectStdioClientTransport : IClientTransport, IAsyncDispo
             {
                 _cleanupStarted = true;
                 process = _process;
-                _process = null;
                 startCleanup = true;
             }
         }
@@ -174,7 +151,7 @@ internal sealed class DirectStdioClientTransport : IClientTransport, IAsyncDispo
         return true;
     }
 
-    private async Task CleanupOwnedProcessAsync(Process? process, CancellationToken cancellationToken)
+    private async Task CleanupOwnedProcessAsync(IOwnedProcess? process, CancellationToken cancellationToken)
     {
         Exception? failure = null;
         try
@@ -191,24 +168,27 @@ internal sealed class DirectStdioClientTransport : IClientTransport, IAsyncDispo
         }
         finally
         {
-            try
+            if (failure is null)
             {
-                Disposed?.Invoke(this);
+                lock (_sync) _process = null;
+                try
+                {
+                    Disposed?.Invoke(this);
+                }
+                catch (Exception error)
+                {
+                    failure = error;
+                }
             }
-            catch (Exception error)
-            {
-                failure ??= error;
-            }
-            finally
-            {
-                if (failure is null) _cleanupCompletion.TrySetResult();
-                else _cleanupCompletion.TrySetException(failure);
-            }
+
+            if (failure is null) _cleanupCompletion.TrySetResult();
+            else _cleanupCompletion.TrySetException(failure);
         }
     }
 
-    private async Task ShutdownProcessAsync(Process process, CancellationToken cancellationToken)
+    private async Task ShutdownProcessAsync(IOwnedProcess process, CancellationToken cancellationToken)
     {
+        Exception? failure = null;
         try
         {
             CloseStandardInput(process);
@@ -216,52 +196,75 @@ internal sealed class DirectStdioClientTransport : IClientTransport, IAsyncDispo
             {
                 try
                 {
-                    await process.WaitForExitAsync(cancellationToken).ConfigureAwait(false);
+                    await WaitForExitAsync(process, cancellationToken).ConfigureAwait(false);
                 }
                 catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
                 {
-                    Kill(process);
+                    // Hard escalation below owns the same cleanup completion.
                 }
             }
         }
-        finally
+        catch (Exception error)
+        {
+            failure = error;
+        }
+
+        try
+        {
+            if (IsRunning(process)) process.KillTree();
+            if (!process.WaitForExit(Timeout.InfiniteTimeSpan))
+                throw new IOException("The owned process did not exit after KillTree.");
+        }
+        catch (Exception error)
+        {
+            failure ??= error;
+        }
+
+        try
+        {
+            await _stderrPump.WaitAsync(TimeSpan.FromSeconds(1)).ConfigureAwait(false);
+        }
+        catch
+        {
+            // Process exit closes stderr; diagnostics cannot extend ownership indefinitely.
+        }
+
+        if (failure is null)
         {
             try
             {
-                if (IsRunning(process)) Kill(process);
-                try
-                {
-                    // Hard escalation is not complete until the owned root has actually exited.
-                    await process.WaitForExitAsync().ConfigureAwait(false);
-                }
-                catch (InvalidOperationException)
-                {
-                    // The process was never started or its handle was already released.
-                }
+                process.Dispose();
             }
-            finally
+            catch (Exception error)
             {
-                try
-                {
-                    await _stderrPump.WaitAsync(TimeSpan.FromSeconds(1)).ConfigureAwait(false);
-                }
-                catch
-                {
-                    // Process exit closes stderr; diagnostics cannot extend ownership indefinitely.
-                }
-                finally
-                {
-                    process.Dispose();
-                }
+                failure = error;
             }
+        }
+
+        if (failure is not null) ExceptionDispatchInfo.Capture(failure).Throw();
+    }
+
+    private static async Task WaitForExitAsync(IOwnedProcess process, CancellationToken cancellationToken)
+    {
+        while (true)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (process.WaitForExit(TimeSpan.Zero)) return;
+            await Task.Delay(TimeSpan.FromMilliseconds(20), cancellationToken).ConfigureAwait(false);
         }
     }
 
-    private async Task PumpStandardErrorAsync(Process process)
+    private async Task PumpStandardErrorAsync(IOwnedProcess process)
     {
         try
         {
-            while (await process.StandardError.ReadLineAsync().ConfigureAwait(false) is { } line)
+            using var reader = new StreamReader(
+                process.StandardError,
+                new UTF8Encoding(encoderShouldEmitUTF8Identifier: false),
+                detectEncodingFromByteOrderMarks: false,
+                bufferSize: 4096,
+                leaveOpen: true);
+            while (await reader.ReadLineAsync().ConfigureAwait(false) is { } line)
             {
                 try
                 {
@@ -279,7 +282,7 @@ internal sealed class DirectStdioClientTransport : IClientTransport, IAsyncDispo
         }
     }
 
-    private static void CloseStandardInput(Process process)
+    private static void CloseStandardInput(IOwnedProcess process)
     {
         try
         {
@@ -291,27 +294,5 @@ internal sealed class DirectStdioClientTransport : IClientTransport, IAsyncDispo
         }
     }
 
-    private static bool IsRunning(Process process)
-    {
-        try
-        {
-            return !process.HasExited;
-        }
-        catch (InvalidOperationException)
-        {
-            return false;
-        }
-    }
-
-    private static void Kill(Process process)
-    {
-        try
-        {
-            if (!process.HasExited) process.Kill(entireProcessTree: true);
-        }
-        catch (InvalidOperationException)
-        {
-            // The process exited between HasExited and Kill.
-        }
-    }
+    private static bool IsRunning(IOwnedProcess process) => !process.HasExited;
 }
