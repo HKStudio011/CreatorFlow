@@ -1,3 +1,4 @@
+using System.Text.Json;
 using CreatorFlow.McpTestServer;
 using Microsoft.AspNetCore.HostFiltering;
 using Microsoft.AspNetCore.Hosting.Server;
@@ -8,6 +9,12 @@ using ModelContextProtocol.Server;
 if (args.Length == 1 && args[0] == "--child")
 {
     await Task.Delay(Timeout.InfiniteTimeSpan);
+    return;
+}
+
+if (args.Length >= 1 && args[0] == "--report-args")
+{
+    Console.WriteLine(JsonSerializer.Serialize(args.Skip(1)));
     return;
 }
 

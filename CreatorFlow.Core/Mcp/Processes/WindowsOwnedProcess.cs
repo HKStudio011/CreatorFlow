@@ -10,6 +10,7 @@ namespace CreatorFlow.Core.Mcp.Processes;
 internal sealed class WindowsOwnedProcess : IOwnedProcess
 {
     private readonly object _sync = new();
+    private readonly WindowsProcessNative.Api _native;
     private readonly SafeKernelHandle _processHandle;
     private readonly WindowsJobObject _job;
     private readonly SafeFileHandle _standardInputHandle;
@@ -22,6 +23,7 @@ internal sealed class WindowsOwnedProcess : IOwnedProcess
 
     private WindowsOwnedProcess(
         int id,
+        WindowsProcessNative.Api native,
         SafeKernelHandle processHandle,
         WindowsJobObject job,
         SafeFileHandle standardInputHandle,
@@ -32,6 +34,7 @@ internal sealed class WindowsOwnedProcess : IOwnedProcess
         FileStream standardError)
     {
         Id = id;
+        _native = native;
         _processHandle = processHandle;
         _job = job;
         _standardInputHandle = standardInputHandle;
@@ -59,9 +62,12 @@ internal sealed class WindowsOwnedProcess : IOwnedProcess
         }
     }
 
-    internal static WindowsOwnedProcess Start(StdioClientTransportOptions options)
+    internal static WindowsOwnedProcess Start(
+        StdioClientTransportOptions options,
+        WindowsProcessNative.Api? native = null)
     {
         ArgumentNullException.ThrowIfNull(options);
+        native ??= WindowsProcessNative.Api.Default;
         var command = WindowsCommandLine.BuildApplicationCommand(options);
         WindowsJobObject? job = null;
         SafeKernelHandle? processHandle = null;
@@ -84,7 +90,7 @@ internal sealed class WindowsOwnedProcess : IOwnedProcess
 
         try
         {
-            job = WindowsJobObject.Create();
+            job = WindowsJobObject.Create(native);
             CreatePipe(out stdinRead, out stdinWrite);
             CreatePipe(out stdoutRead, out stdoutWrite);
             CreatePipe(out stderrRead, out stderrWrite);
@@ -162,6 +168,7 @@ internal sealed class WindowsOwnedProcess : IOwnedProcess
             standardError = new FileStream(stderrRead, FileAccess.Read, bufferSize: 4096, isAsync: false);
             owned = new WindowsOwnedProcess(
                 unchecked((int)processInformation.dwProcessId),
+                native,
                 processHandle,
                 job,
                 stdinWrite,
@@ -180,7 +187,7 @@ internal sealed class WindowsOwnedProcess : IOwnedProcess
             standardError = null;
 
             // Ownership and all stdio state are published before user code can run.
-            if (WindowsProcessNative.ResumeThread(threadHandle) == uint.MaxValue)
+            if (native.ResumeThread(threadHandle) == uint.MaxValue)
                 throw new Win32Exception(Marshal.GetLastWin32Error(), "Could not resume the owned process initial thread.");
 
             return owned;
@@ -188,7 +195,7 @@ internal sealed class WindowsOwnedProcess : IOwnedProcess
         catch
         {
             if (owned is not null) owned.CleanupAfterFailedStart();
-            else CleanupFailedLaunch(job, processHandle);
+            else CleanupFailedLaunch(job, processHandle, native);
             throw;
         }
         finally
@@ -233,10 +240,24 @@ internal sealed class WindowsOwnedProcess : IOwnedProcess
         lock (_sync)
         {
             if (_disposed) return;
-            _job.Terminate();
-            if (!WaitForExitCore(Timeout.InfiniteTimeSpan))
-                throw new IOException("The owned process did not exit after its Job object was terminated.");
-            DisposeResources();
+            Exception? failure = null;
+            try
+            {
+                _job.Terminate();
+                if (!WaitForExitCore(Timeout.InfiniteTimeSpan))
+                    throw new IOException("The owned process did not exit after its Job object was terminated.");
+            }
+            catch (Exception error)
+            {
+                failure = error;
+                throw;
+            }
+            finally
+            {
+                // Closing the last Job handle activates kill-on-close if terminate or wait failed.
+                try { DisposeResources(); }
+                catch when (failure is not null) { }
+            }
         }
     }
 
@@ -247,7 +268,7 @@ internal sealed class WindowsOwnedProcess : IOwnedProcess
         var milliseconds = timeout == Timeout.InfiniteTimeSpan
             ? WindowsProcessNative.INFINITE
             : (uint)Math.Min(Math.Ceiling(timeout.TotalMilliseconds), WindowsProcessNative.INFINITE - 1d);
-        var result = WindowsProcessNative.WaitForSingleObject(_processHandle, milliseconds);
+        var result = _native.WaitForSingleObject(_processHandle, milliseconds);
         return result switch
         {
             WindowsProcessNative.WAIT_OBJECT_0 => true,
@@ -266,9 +287,11 @@ internal sealed class WindowsOwnedProcess : IOwnedProcess
             if (_disposed) return;
             try
             {
-                try { _job.Terminate(); }
-                catch { }
-                try { WaitForExitCore(Timeout.InfiniteTimeSpan); }
+                try
+                {
+                    _job.Terminate();
+                    WaitForExitCore(Timeout.InfiniteTimeSpan);
+                }
                 catch { }
             }
             finally
@@ -300,12 +323,17 @@ internal sealed class WindowsOwnedProcess : IOwnedProcess
         catch (Exception exception) { error ??= exception; }
     }
 
-    private static void CleanupFailedLaunch(WindowsJobObject? job, SafeKernelHandle? processHandle)
+    private static void CleanupFailedLaunch(
+        WindowsJobObject? job,
+        SafeKernelHandle? processHandle,
+        WindowsProcessNative.Api native)
     {
         if (job is null || processHandle is null) return;
-        try { job.Terminate(); }
-        catch { }
-        try { WindowsProcessNative.WaitForSingleObject(processHandle, WindowsProcessNative.INFINITE); }
+        try
+        {
+            job.Terminate();
+            native.WaitForSingleObject(processHandle, WindowsProcessNative.INFINITE);
+        }
         catch { }
     }
 

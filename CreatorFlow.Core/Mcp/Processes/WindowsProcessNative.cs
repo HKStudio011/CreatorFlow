@@ -23,6 +23,20 @@ internal static class WindowsProcessNative
     internal const uint INFINITE = 0xFFFFFFFF;
     internal const int JobObjectExtendedLimitInformation = 9;
 
+    /// <summary>Instance boundary for native calls that need deterministic failure coverage.</summary>
+    internal class Api
+    {
+        internal static readonly Api Default = new();
+
+        internal virtual uint ResumeThread(SafeKernelHandle hThread) => WindowsProcessNative.ResumeThread(hThread);
+
+        internal virtual bool TerminateJobObject(SafeKernelHandle hJob, uint uExitCode) =>
+            WindowsProcessNative.TerminateJobObject(hJob, uExitCode);
+
+        internal virtual uint WaitForSingleObject(SafeKernelHandle hHandle, uint dwMilliseconds) =>
+            WindowsProcessNative.WaitForSingleObject(hHandle, dwMilliseconds);
+    }
+
     [DllImport("kernel32.dll", EntryPoint = "CreateJobObjectW", CharSet = CharSet.Unicode, SetLastError = true)]
     internal static extern IntPtr CreateJobObjectW(IntPtr lpJobAttributes, string? lpName);
 
