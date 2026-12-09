@@ -9,10 +9,13 @@ namespace CreatorFlow.Core.Mcp;
 internal sealed class DirectStdioClientTransport : IClientTransport, IAsyncDisposable
 {
     private readonly StdioClientTransportOptions _options;
-    private readonly SemaphoreSlim _lifecycle = new(1, 1);
+    private readonly object _sync = new();
+    private readonly CancellationTokenSource _hardAbort = new();
+    private readonly TaskCompletionSource _cleanupCompletion = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly Action<Process>? _processStarted;
     private Process? _process;
     private Task _stderrPump = Task.CompletedTask;
+    private bool _cleanupStarted;
     private int _disposed;
 
     public DirectStdioClientTransport(StdioClientTransportOptions options)
@@ -34,21 +37,27 @@ internal sealed class DirectStdioClientTransport : IClientTransport, IAsyncDispo
     public async Task<ITransport> ConnectAsync(CancellationToken cancellationToken = default)
     {
         ObjectDisposedException.ThrowIf(_disposed != 0, this);
-        await _lifecycle.WaitAsync(cancellationToken).ConfigureAwait(false);
         Process? process = null;
+        var published = false;
         try
         {
-            ObjectDisposedException.ThrowIf(_disposed != 0, this);
-            if (_process is not null)
-                throw new InvalidOperationException("A direct stdio transport can only connect once.");
-
             cancellationToken.ThrowIfCancellationRequested();
-            process = new Process { StartInfo = CreateStartInfo(_options) };
-            if (!process.Start()) throw new IOException("Failed to start the MCP server process.");
-            _processStarted?.Invoke(process);
-            _process = process;
-            _stderrPump = PumpStandardErrorAsync(process);
+            lock (_sync)
+            {
+                ObjectDisposedException.ThrowIf(_disposed != 0, this);
+                cancellationToken.ThrowIfCancellationRequested();
+                if (_process is not null)
+                    throw new InvalidOperationException("A direct stdio transport can only connect once.");
 
+                process = new Process { StartInfo = CreateStartInfo(_options) };
+                if (!process.Start()) throw new IOException("Failed to start the MCP server process.");
+                _processStarted?.Invoke(process);
+                _process = process;
+                _stderrPump = PumpStandardErrorAsync(process);
+                published = true;
+            }
+
+            ObjectDisposedException.ThrowIf(_disposed != 0, this);
             var streams = new StreamClientTransport(
                 process.StandardInput.BaseStream,
                 process.StandardOutput.BaseStream);
@@ -58,15 +67,11 @@ internal sealed class DirectStdioClientTransport : IClientTransport, IAsyncDispo
         {
             if (process is not null)
             {
-                using var deadline = new CancellationTokenSource(_options.ShutdownTimeout);
-                await ShutdownProcessAsync(process, deadline.Token).ConfigureAwait(false);
+                if (!published)
+                    await ShutdownProcessAsync(process, new CancellationToken(canceled: true)).ConfigureAwait(false);
+                await DisposeAsync(new CancellationToken(canceled: true)).ConfigureAwait(false);
             }
-            _process = null;
             throw;
-        }
-        finally
-        {
-            _lifecycle.Release();
         }
     }
 
@@ -101,77 +106,104 @@ internal sealed class DirectStdioClientTransport : IClientTransport, IAsyncDispo
 
     public async ValueTask DisposeAsync()
     {
-        if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
         using var deadline = new CancellationTokenSource(_options.ShutdownTimeout);
         await DisposeCoreAsync(deadline.Token).ConfigureAwait(false);
     }
 
     internal async ValueTask DisposeAsync(CancellationToken cancellationToken)
     {
-        if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
         await DisposeCoreAsync(cancellationToken).ConfigureAwait(false);
     }
 
-    internal void Abort()
+    internal void Abort() => Abort(Timeout.InfiniteTimeSpan);
+
+    internal void Abort(TimeSpan timeout)
     {
-        if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
-        _lifecycle.Wait();
+        Interlocked.Exchange(ref _disposed, 1);
+        _hardAbort.Cancel();
+        var stopwatch = Stopwatch.StartNew();
+        if (!TryRequestCleanup(new CancellationToken(canceled: true), timeout, out var cleanup)) return;
+
+        var remaining = timeout == Timeout.InfiniteTimeSpan ? timeout : timeout - stopwatch.Elapsed;
+        if (timeout != Timeout.InfiniteTimeSpan && remaining < TimeSpan.Zero) remaining = TimeSpan.Zero;
+        _ = cleanup!.Wait(remaining);
+    }
+
+    private Task DisposeCoreAsync(CancellationToken cancellationToken)
+    {
+        Interlocked.Exchange(ref _disposed, 1);
+        return RequestCleanup(cancellationToken);
+    }
+
+    private Task RequestCleanup(CancellationToken cancellationToken)
+    {
+        _ = TryRequestCleanup(cancellationToken, Timeout.InfiniteTimeSpan, out var cleanup);
+        return cleanup!;
+    }
+
+    private bool TryRequestCleanup(
+        CancellationToken cancellationToken,
+        TimeSpan timeout,
+        out Task? cleanup)
+    {
         Process? process = null;
+        var startCleanup = false;
+        if (!Monitor.TryEnter(_sync, timeout))
+        {
+            cleanup = null;
+            return false;
+        }
+
         try
         {
-            process = Interlocked.Exchange(ref _process, null);
-            if (process is not null)
+            if (!_cleanupStarted)
             {
-                Kill(process);
-                try
-                {
-                    if (!process.WaitForExit(1_000))
-                    {
-                        Kill(process);
-                        process.WaitForExit(1_000);
-                    }
-                }
-                catch (InvalidOperationException)
-                {
-                    // The process exited or was disposed by the graceful cleanup race.
-                }
+                _cleanupStarted = true;
+                process = _process;
+                _process = null;
+                startCleanup = true;
             }
         }
         finally
         {
-            process?.Dispose();
-            _lifecycle.Release();
-            Disposed?.Invoke(this);
+            Monitor.Exit(_sync);
         }
+
+        if (startCleanup) _ = CleanupOwnedProcessAsync(process, cancellationToken);
+        cleanup = _cleanupCompletion.Task;
+        return true;
     }
 
-    private async Task DisposeCoreAsync(CancellationToken cancellationToken)
+    private async Task CleanupOwnedProcessAsync(Process? process, CancellationToken cancellationToken)
     {
-        var lockTaken = false;
+        Exception? failure = null;
         try
+        {
+            if (process is not null)
+            {
+                using var shutdown = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _hardAbort.Token);
+                await ShutdownProcessAsync(process, shutdown.Token).ConfigureAwait(false);
+            }
+        }
+        catch (Exception error)
+        {
+            failure = error;
+        }
+        finally
         {
             try
             {
-                await _lifecycle.WaitAsync(cancellationToken).ConfigureAwait(false);
-                lockTaken = true;
+                Disposed?.Invoke(this);
             }
-            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            catch (Exception error)
             {
-                // Even with no time remaining, process cleanup must continue without waiting for the lock.
+                failure ??= error;
             }
-
-            var process = _process;
-            _process = null;
-            if (process is not null) await ShutdownProcessAsync(process, cancellationToken).ConfigureAwait(false);
-        }
-        finally
-        {
-            if (lockTaken)
+            finally
             {
-                _lifecycle.Release();
-                _lifecycle.Dispose();
+                if (failure is null) _cleanupCompletion.TrySetResult();
+                else _cleanupCompletion.TrySetException(failure);
             }
-            Disposed?.Invoke(this);
         }
     }
 
@@ -196,28 +228,26 @@ internal sealed class DirectStdioClientTransport : IClientTransport, IAsyncDispo
         {
             try
             {
-                if (IsRunning(process))
+                if (IsRunning(process)) Kill(process);
+                try
                 {
-                    Kill(process);
-                    try
-                    {
-                        await process.WaitForExitAsync(cancellationToken).ConfigureAwait(false);
-                    }
-                    catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-                    {
-                        // The shared deadline has expired; the kill has already been signalled.
-                    }
+                    // Hard escalation is not complete until the owned root has actually exited.
+                    await process.WaitForExitAsync().ConfigureAwait(false);
+                }
+                catch (InvalidOperationException)
+                {
+                    // The process was never started or its handle was already released.
                 }
             }
             finally
             {
                 try
                 {
-                    await _stderrPump.WaitAsync(cancellationToken).ConfigureAwait(false);
+                    await _stderrPump.WaitAsync(TimeSpan.FromSeconds(1)).ConfigureAwait(false);
                 }
                 catch
                 {
-                    // Stderr draining may only use time remaining on the shared deadline.
+                    // Process exit closes stderr; diagnostics cannot extend ownership indefinitely.
                 }
                 finally
                 {

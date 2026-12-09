@@ -8,7 +8,7 @@ public sealed class McpShutdownCoordinator
     private static readonly TimeSpan ProcessExitTimeout = TimeSpan.FromSeconds(5);
     private readonly Func<ValueTask> _stopAutomation;
     private readonly Func<ValueTask> _disposeConnections;
-    private readonly Action _abortConnections;
+    private readonly Func<TimeSpan, Task> _abortConnections;
     private readonly object _sync = new();
     private Task? _shutdown;
 
@@ -19,7 +19,18 @@ public sealed class McpShutdownCoordinator
         ArgumentNullException.ThrowIfNull(connectionManager);
         _stopAutomation = automationManager.DisposeAsync;
         _disposeConnections = connectionManager.DisposeAsync;
-        _abortConnections = connectionManager.AbortAtProcessExit;
+        _abortConnections = timeout =>
+        {
+            try
+            {
+                connectionManager.AbortAtProcessExit(timeout);
+            }
+            catch
+            {
+                // One failed hard-cleanup action must not suppress the bounded graceful backstop.
+            }
+            return Task.CompletedTask;
+        };
     }
 
     internal McpShutdownCoordinator(
@@ -31,7 +42,17 @@ public sealed class McpShutdownCoordinator
         ArgumentNullException.ThrowIfNull(disposeConnections);
         _stopAutomation = stopAutomation;
         _disposeConnections = disposeConnections;
-        _abortConnections = abortConnections ?? (static () => { });
+        _abortConnections = timeout => Task.Run(() =>
+        {
+            try
+            {
+                abortConnections?.Invoke();
+            }
+            catch
+            {
+                // One failed hard-cleanup action must not suppress the bounded graceful backstop.
+            }
+        });
     }
 
     /// <summary>Starts the single shutdown sequence, returning the same task to every caller.</summary>
@@ -46,18 +67,17 @@ public sealed class McpShutdownCoordinator
 
     internal void ShutdownAtProcessExit(TimeSpan timeout)
     {
+        var stopwatch = System.Diagnostics.Stopwatch.StartNew();
+        var abort = _abortConnections(timeout);
+        var abortCompleted = abort.Wait(timeout);
         try
         {
-            _abortConnections();
-        }
-        catch
-        {
-            // One failed hard-cleanup action must not suppress the bounded graceful backstop.
-        }
-
-        try
-        {
-            _ = ShutdownAsync().Wait(timeout);
+            var shutdown = ShutdownAsync();
+            if (abortCompleted)
+            {
+                var remaining = timeout - stopwatch.Elapsed;
+                if (remaining > TimeSpan.Zero) _ = shutdown.Wait(remaining);
+            }
         }
         catch (AggregateException)
         {

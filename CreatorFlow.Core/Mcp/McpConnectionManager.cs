@@ -165,13 +165,30 @@ public sealed class McpConnectionManager : IAsyncDisposable
     }
 
     /// <summary>Invalidates invocations and synchronously kills owned stdio trees before process-exit waiting.</summary>
-    internal void AbortAtProcessExit()
+    internal void AbortAtProcessExit() => AbortAtProcessExit(TimeSpan.FromSeconds(5));
+
+    internal void AbortAtProcessExit(TimeSpan timeout)
     {
         Interlocked.Exchange(ref _disposed, 1);
-        Cancel(_processExit);
-        Cancel(_shutdown);
+        CancelAtProcessExit(_processExit);
+        CancelAtProcessExit(_shutdown);
         lock (_disposeSync) MarkDisposed();
-        if (_factory is IMcpProcessExitCleanup cleanup) cleanup.AbortOwnedProcesses();
+        if (_factory is IMcpProcessExitCleanup cleanup) cleanup.AbortOwnedProcesses(timeout);
+    }
+
+    private static void CancelAtProcessExit(CancellationTokenSource source) =>
+        _ = CancelAtProcessExitAsync(source);
+
+    private static async Task CancelAtProcessExitAsync(CancellationTokenSource source)
+    {
+        try
+        {
+            await source.CancelAsync().ConfigureAwait(false);
+        }
+        catch
+        {
+            // Cancellation failures remain observed without delaying hard process cleanup.
+        }
     }
 
     private static void Cancel(CancellationTokenSource source)

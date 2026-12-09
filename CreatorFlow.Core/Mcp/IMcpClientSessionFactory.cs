@@ -11,4 +11,5 @@ public interface IMcpClientSessionFactory
 internal interface IMcpProcessExitCleanup
 {
     void AbortOwnedProcesses();
+    void AbortOwnedProcesses(TimeSpan timeout);
 }

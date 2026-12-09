@@ -8,6 +8,8 @@ public sealed class SdkMcpClientSessionFactory : IMcpClientSessionFactory, IMcpP
 {
     internal const int ShutdownTimeoutSeconds = 10;
     private readonly Func<IClientTransport, CancellationToken, Task<McpClient>> _createClient;
+    private readonly Func<StdioClientTransportOptions, DirectStdioClientTransport> _createStdioTransport;
+    private readonly Action<DirectStdioClientTransport>? _stdioTransportTracked;
     private readonly ConcurrentDictionary<DirectStdioClientTransport, byte> _stdioTransports = new();
     private int _processExit;
 
@@ -16,9 +18,17 @@ public sealed class SdkMcpClientSessionFactory : IMcpClientSessionFactory, IMcpP
         : this(DefaultCreateClientAsync) { }
 
     internal SdkMcpClientSessionFactory(Func<IClientTransport, CancellationToken, Task<McpClient>> createClient)
+        : this(createClient, null) { }
+
+    internal SdkMcpClientSessionFactory(
+        Func<IClientTransport, CancellationToken, Task<McpClient>> createClient,
+        Func<StdioClientTransportOptions, DirectStdioClientTransport>? createStdioTransport,
+        Action<DirectStdioClientTransport>? stdioTransportTracked = null)
     {
         ArgumentNullException.ThrowIfNull(createClient);
         _createClient = createClient;
+        _createStdioTransport = createStdioTransport ?? (options => new DirectStdioClientTransport(options));
+        _stdioTransportTracked = stdioTransportTracked;
     }
 
     /// <inheritdoc />
@@ -27,7 +37,7 @@ public sealed class SdkMcpClientSessionFactory : IMcpClientSessionFactory, IMcpP
         ArgumentNullException.ThrowIfNull(server);
         IClientTransport transport = server.Transport switch
         {
-            McpTransportType.Stdio => new DirectStdioClientTransport(CreateStdioOptions(server)),
+            McpTransportType.Stdio => _createStdioTransport(CreateStdioOptions(server)),
             McpTransportType.StreamableHttp => new HttpClientTransport(CreateHttpOptions(server)),
             _ => throw new ArgumentException("MCP transport is not supported.", nameof(server)),
         };
@@ -66,27 +76,43 @@ public sealed class SdkMcpClientSessionFactory : IMcpClientSessionFactory, IMcpP
     {
         transport.Disposed += OnTransportDisposed;
         _stdioTransports.TryAdd(transport, 0);
+        _stdioTransportTracked?.Invoke(transport);
         if (_processExit != 0) transport.Abort();
     }
 
     private void OnTransportDisposed(DirectStdioClientTransport transport) =>
         _stdioTransports.TryRemove(transport, out _);
 
-    void IMcpProcessExitCleanup.AbortOwnedProcesses()
+    void IMcpProcessExitCleanup.AbortOwnedProcesses() =>
+        ((IMcpProcessExitCleanup)this).AbortOwnedProcesses(TimeSpan.FromSeconds(5));
+
+    void IMcpProcessExitCleanup.AbortOwnedProcesses(TimeSpan timeout)
     {
         Interlocked.Exchange(ref _processExit, 1);
+        var stopwatch = System.Diagnostics.Stopwatch.StartNew();
         var transports = _stdioTransports.Keys.ToArray();
-        Parallel.ForEach(transports, transport =>
+        if (transports.Length == 1)
+        {
+            AbortOne(transports[0]);
+            return;
+        }
+
+        Parallel.ForEach(transports, AbortOne);
+        return;
+
+        void AbortOne(DirectStdioClientTransport transport)
         {
             try
             {
-                transport.Abort();
+                var remaining = timeout == Timeout.InfiniteTimeSpan ? timeout : timeout - stopwatch.Elapsed;
+                if (timeout != Timeout.InfiniteTimeSpan && remaining < TimeSpan.Zero) remaining = TimeSpan.Zero;
+                transport.Abort(remaining);
             }
             catch
             {
                 // Process-exit cleanup is best-effort and must continue for unrelated servers.
             }
-        });
+        }
     }
 
     private static async Task DisposeTransportAsync(IClientTransport transport, CancellationToken cancellationToken)

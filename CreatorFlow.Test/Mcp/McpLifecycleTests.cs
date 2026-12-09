@@ -488,6 +488,339 @@ public class McpLifecycleTests
     }
 
     [Fact]
+    public async Task ProcessExit_GracefulDisposeFirst_AbortEscalatesAndWaitsForCleanup()
+    {
+        var fixture = new McpTransportFixture();
+        DirectStdioClientTransport? transport = null;
+        McpClient? client = null;
+        Task? gracefulDispose = null;
+        string? rootProcessId = null;
+        string? childProcessId = null;
+        try
+        {
+            var ct = TestContext.Current.CancellationToken;
+            var definition = await fixture.StartAsync("stdio", enabled: true, ct, unresponsiveStdio: true);
+            transport = new DirectStdioClientTransport(SdkMcpClientSessionFactory.CreateStdioOptions(definition));
+            client = await McpClient.CreateAsync(transport, cancellationToken: ct);
+            var tools = await client.ListToolsAsync(cancellationToken: ct);
+            rootProcessId = ReadText(await Assert.Single(tools, tool => tool.ProtocolTool.Name == "process_id")
+                .CallAsync(cancellationToken: ct));
+            childProcessId = ReadText(await Assert.Single(tools, tool => tool.ProtocolTool.Name == "context_value")
+                .CallAsync(new Dictionary<string, object?> { ["name"] = "CREATORFLOW_TEST_CHILD_PID" }, cancellationToken: ct));
+            AssertProcessRunning(rootProcessId);
+            AssertProcessRunning(childProcessId);
+
+            gracefulDispose = transport.DisposeAsync().AsTask();
+            Assert.False(gracefulDispose.IsCompleted, "The unresponsive fixture should still own graceful cleanup.");
+            transport.Abort();
+
+            AssertProcessNotRunning(rootProcessId);
+            AssertProcessNotRunning(childProcessId);
+            await gracefulDispose.WaitAsync(TimeSpan.FromSeconds(2), ct);
+        }
+        finally
+        {
+            transport?.Abort();
+            await CleanupProcessTreeAsync(rootProcessId);
+            await CleanupProcessTreeAsync(childProcessId);
+            if (gracefulDispose is not null)
+            {
+                try { await gracefulDispose.WaitAsync(TimeSpan.FromSeconds(2), TestContext.Current.CancellationToken); }
+                catch { }
+            }
+            if (client is not null) await client.DisposeAsync();
+            await fixture.DisposeAsync();
+        }
+    }
+
+    [Fact]
+    public async Task ProcessExit_RepeatedAbort_WaitsForSharedCleanupAtStartBoundary()
+    {
+        var fixture = new McpTransportFixture();
+        var pidFile = Path.Combine(Path.GetTempPath(), "cf-mcp-two-aborts-" + Guid.NewGuid().ToString("N") + ".json");
+        using var releasePublication = new ManualResetEventSlim();
+        var processStarted = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+        string[] processIds = [];
+        DirectStdioClientTransport? transport = null;
+        Task<ITransport>? connecting = null;
+        Thread? firstAbort = null;
+        Thread? secondAbort = null;
+        try
+        {
+            var ct = TestContext.Current.CancellationToken;
+            var definition = await fixture.StartAsync(
+                "stdio",
+                enabled: true,
+                ct,
+                nonCooperativeStdioInitialization: true);
+            definition.Environment!["CREATORFLOW_TEST_PID_FILE"] = pidFile;
+            transport = new DirectStdioClientTransport(
+                SdkMcpClientSessionFactory.CreateStdioOptions(definition),
+                process =>
+                {
+                    processStarted.TrySetResult(process.Id);
+                    if (!releasePublication.Wait(TimeSpan.FromSeconds(20), ct))
+                        throw new TimeoutException("The start/publication gate was not released.");
+                });
+            connecting = Task.Run(() => transport.ConnectAsync(ct), ct);
+            _ = await processStarted.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
+            processIds = await ReadProcessIdsAsync(pidFile, ct);
+            AssertProcessRunning(processIds[0]);
+            AssertProcessRunning(processIds[1]);
+
+            firstAbort = new Thread(transport.Abort) { IsBackground = true, Name = "MCP first abort" };
+            firstAbort.Start();
+            var firstSchedulingLimit = Stopwatch.StartNew();
+            while (firstAbort.IsAlive && (firstAbort.ThreadState & System.Threading.ThreadState.WaitSleepJoin) == 0)
+            {
+                Assert.True(firstSchedulingLimit.Elapsed <= TimeSpan.FromSeconds(5), "First Abort did not reach its cleanup wait.");
+                Thread.Yield();
+            }
+
+            secondAbort = new Thread(transport.Abort) { IsBackground = true, Name = "MCP second abort" };
+            secondAbort.Start();
+            var secondSchedulingLimit = Stopwatch.StartNew();
+            while (secondAbort.IsAlive && (secondAbort.ThreadState & System.Threading.ThreadState.WaitSleepJoin) == 0)
+            {
+                Assert.True(secondSchedulingLimit.Elapsed <= TimeSpan.FromSeconds(5), "Second Abort neither returned nor joined cleanup.");
+                Thread.Yield();
+            }
+            var secondReturnedWithLiveProcess = !secondAbort.IsAlive && IsProcessRunning(processIds[0]);
+
+            releasePublication.Set();
+            Assert.True(firstAbort.Join(TimeSpan.FromSeconds(10)), "First Abort did not finish shared cleanup.");
+            Assert.True(secondAbort.Join(TimeSpan.FromSeconds(10)), "Second Abort did not finish shared cleanup.");
+            try { _ = await connecting.WaitAsync(TimeSpan.FromSeconds(5), ct); }
+            catch (ObjectDisposedException) { }
+
+            Assert.False(
+                secondReturnedWithLiveProcess,
+                "A repeated Abort returned while the first Abort still owned a live pre-publication process.");
+            AssertProcessNotRunning(processIds[0]);
+            AssertProcessNotRunning(processIds[1]);
+        }
+        finally
+        {
+            releasePublication.Set();
+            if (firstAbort is not null) firstAbort.Join(TimeSpan.FromSeconds(2));
+            if (secondAbort is not null) secondAbort.Join(TimeSpan.FromSeconds(2));
+            if (connecting is not null)
+            {
+                try { await connecting.WaitAsync(TimeSpan.FromSeconds(2), TestContext.Current.CancellationToken); }
+                catch { }
+            }
+            transport?.Abort();
+            foreach (var processId in processIds) await CleanupProcessTreeAsync(processId);
+            await fixture.DisposeAsync();
+            if (File.Exists(pidFile)) File.Delete(pidFile);
+        }
+    }
+
+    [Fact]
+    public async Task ProcessExit_CancelledFactoryDisposeDuringStart_DoesNotUntrackLiveProcess()
+    {
+        var fixture = new McpTransportFixture();
+        var pidFile = Path.Combine(Path.GetTempPath(), "cf-mcp-cancelled-start-" + Guid.NewGuid().ToString("N") + ".json");
+        using var releasePublication = new ManualResetEventSlim();
+        using var allowAbort = new ManualResetEventSlim();
+        var processStarted = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var connectFinished = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var disposed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var disposedBeforePublication = false;
+        var factory = new RealGatedStdioFactory(
+            releasePublication,
+            processStarted,
+            connectFinished,
+            allowAbort,
+            transportTracked: transport => transport.Disposed += _ =>
+            {
+                if (!releasePublication.IsSet) disposedBeforePublication = true;
+                disposed.TrySetResult();
+            });
+        LifecycleHarness? harness = null;
+        var automationRoot = Path.Combine(Path.GetTempPath(), "cf-mcp-cancel-start-" + Guid.NewGuid().ToString("N"));
+        var automation = new AutomationManager(new ProjectStore(automationRoot), new BlockingChatClient());
+        string[] processIds = [];
+        Task? interactive = null;
+        Task? backstop = null;
+        try
+        {
+            var ct = TestContext.Current.CancellationToken;
+            var definition = await fixture.StartAsync(
+                "stdio",
+                enabled: true,
+                ct,
+                nonCooperativeStdioInitialization: true);
+            definition.ConnectTimeoutSeconds = 30;
+            definition.Environment!["CREATORFLOW_TEST_PID_FILE"] = pidFile;
+            harness = new LifecycleHarness(factory);
+            harness.AddServer(definition, "echo");
+            interactive = Task.Run(
+                () => harness.Gateway.CreateInteractiveSnapshotAsync(
+                    harness.Files,
+                    "session-cancelled-start",
+                    CancellationToken.None),
+                ct);
+            _ = await processStarted.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
+            processIds = await ReadProcessIdsAsync(pidFile, ct);
+            AssertProcessRunning(processIds[0]);
+            AssertProcessRunning(processIds[1]);
+            var coordinator = new McpShutdownCoordinator(automation, harness.Manager);
+
+            backstop = Task.Run(() => coordinator.ShutdownAtProcessExit(TimeSpan.FromMilliseconds(100)), ct);
+            await factory.AbortStarted.Task.WaitAsync(TimeSpan.FromSeconds(2), ct);
+            var disposeUntracked = await Task.WhenAny(disposed.Task, Task.Delay(TimeSpan.FromMilliseconds(500), ct)) == disposed.Task;
+            var backstopReturnedBeforePublication = false;
+            if (disposeUntracked)
+            {
+                // The broken implementation has now removed the transport from the real factory.
+                // Let its process-exit snapshot run and finish before allowing late publication.
+                allowAbort.Set();
+                await backstop.WaitAsync(TimeSpan.FromSeconds(5), ct);
+                backstopReturnedBeforePublication = true;
+            }
+            else
+            {
+                // A correct implementation still owns the unpublished start. Release it so the
+                // same test can complete without treating the ownership wait as a deadlock.
+                releasePublication.Set();
+                allowAbort.Set();
+                await backstop.WaitAsync(TimeSpan.FromSeconds(5), ct);
+            }
+
+            var leakedUntrackedProcess = backstopReturnedBeforePublication &&
+                disposedBeforePublication && IsProcessRunning(processIds[0]);
+            Assert.False(
+                leakedUntrackedProcess,
+                "Process exit returned after cancelled Dispose untracked a live pre-publication process.");
+            Assert.False(disposedBeforePublication, "Cancelled Dispose published Disposed before resolving start ownership.");
+            releasePublication.Set();
+            allowAbort.Set();
+            await connectFinished.Task.WaitAsync(TimeSpan.FromSeconds(15), ct);
+            await disposed.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
+            AssertProcessNotRunning(processIds[0]);
+            AssertProcessNotRunning(processIds[1]);
+        }
+        finally
+        {
+            releasePublication.Set();
+            allowAbort.Set();
+            if (backstop is not null)
+            {
+                try { await backstop.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken); } catch { }
+            }
+            foreach (var processId in processIds) await CleanupProcessTreeAsync(processId);
+            if (interactive is not null)
+            {
+                try { await interactive.WaitAsync(TimeSpan.FromSeconds(12), TestContext.Current.CancellationToken); } catch { }
+            }
+            if (harness is not null) await harness.DisposeAsync();
+            await automation.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+            await fixture.DisposeAsync();
+            if (File.Exists(pidFile)) File.Delete(pidFile);
+            if (Directory.Exists(automationRoot)) Directory.Delete(automationRoot, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task ProcessExit_StartAbortWait_IsBoundedWithoutAbandoningStartup()
+    {
+        var fixture = new McpTransportFixture();
+        var pidFile = Path.Combine(Path.GetTempPath(), "cf-mcp-abort-watchdog-" + Guid.NewGuid().ToString("N") + ".json");
+        using var releasePublication = new ManualResetEventSlim();
+        using var allowDispose = new ManualResetEventSlim();
+        var processStarted = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var connectFinished = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var disposed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var factory = new RealGatedStdioFactory(
+            releasePublication,
+            processStarted,
+            connectFinished,
+            disposeStarted: () =>
+            {
+                if (!allowDispose.Wait(TimeSpan.FromSeconds(20)))
+                    throw new TimeoutException("The process-exit dispose callback was not released.");
+            },
+            transportTracked: transport => transport.Disposed += _ => disposed.TrySetResult());
+        LifecycleHarness? harness = null;
+        var automationRoot = Path.Combine(Path.GetTempPath(), "cf-mcp-abort-watchdog-" + Guid.NewGuid().ToString("N"));
+        var automation = new AutomationManager(new ProjectStore(automationRoot), new BlockingChatClient());
+        string[] processIds = [];
+        Task? interactive = null;
+        Thread? backstop = null;
+        Exception? backstopError = null;
+        var backstopElapsed = TimeSpan.Zero;
+        try
+        {
+            var ct = TestContext.Current.CancellationToken;
+            var definition = await fixture.StartAsync(
+                "stdio",
+                enabled: true,
+                ct,
+                nonCooperativeStdioInitialization: true);
+            definition.ConnectTimeoutSeconds = 30;
+            definition.Environment!["CREATORFLOW_TEST_PID_FILE"] = pidFile;
+            harness = new LifecycleHarness(factory);
+            harness.AddServer(definition, "echo");
+            interactive = Task.Run(
+                () => harness.Gateway.CreateInteractiveSnapshotAsync(
+                    harness.Files,
+                    "session-abort-watchdog",
+                    CancellationToken.None),
+                ct);
+            _ = await processStarted.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
+            processIds = await ReadProcessIdsAsync(pidFile, ct);
+            AssertProcessRunning(processIds[0]);
+            AssertProcessRunning(processIds[1]);
+            var coordinator = new McpShutdownCoordinator(automation, harness.Manager);
+
+            backstop = new Thread(() =>
+            {
+                var stopwatch = Stopwatch.StartNew();
+                try { coordinator.ShutdownAtProcessExit(TimeSpan.FromMilliseconds(100)); }
+                catch (Exception error) { backstopError = error; }
+                finally
+                {
+                    stopwatch.Stop();
+                    backstopElapsed = stopwatch.Elapsed;
+                }
+            })
+            { IsBackground = true, Name = "MCP bounded process-exit abort" };
+            backstop.Start();
+            await factory.AbortStarted.Task.WaitAsync(TimeSpan.FromSeconds(2), ct);
+
+            var returned = backstop.Join(TimeSpan.FromSeconds(2));
+            Assert.True(returned, "Process-exit Abort remained blocked on the start gate outside the coordinator watchdog.");
+            Assert.True(backstopElapsed < TimeSpan.FromSeconds(2), $"Process exit waited {backstopElapsed}.");
+            if (backstopError is not null) throw backstopError;
+
+            releasePublication.Set();
+            allowDispose.Set();
+            Assert.True(backstop.Join(TimeSpan.FromSeconds(5)), "Released startup did not finish process-exit cleanup.");
+            await connectFinished.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
+            await disposed.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
+            AssertProcessNotRunning(processIds[0]);
+            AssertProcessNotRunning(processIds[1]);
+        }
+        finally
+        {
+            releasePublication.Set();
+            allowDispose.Set();
+            if (backstop is not null) backstop.Join(TimeSpan.FromSeconds(5));
+            foreach (var processId in processIds) await CleanupProcessTreeAsync(processId);
+            if (interactive is not null)
+            {
+                try { await interactive.WaitAsync(TimeSpan.FromSeconds(12), TestContext.Current.CancellationToken); } catch { }
+            }
+            if (harness is not null) await harness.DisposeAsync();
+            await automation.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+            await fixture.DisposeAsync();
+            if (File.Exists(pidFile)) File.Delete(pidFile);
+            if (Directory.Exists(automationRoot)) Directory.Delete(automationRoot, recursive: true);
+        }
+    }
+
+    [Fact]
     public async Task ProcessExit_BlockedAutomation_KillsOwnedRootAndChildBeforeBackstopReturns()
     {
         var fixture = new McpTransportFixture();
@@ -882,6 +1215,23 @@ public class McpLifecycleTests
         throw new InvalidOperationException("The non-cooperative test client completed unexpectedly.");
     }
 
+    private static async Task<McpClient> SignallingNonCooperativeClientAsync(
+        IClientTransport transport,
+        CancellationToken cancellationToken,
+        TaskCompletionSource connectFinished)
+    {
+        try
+        {
+            _ = await transport.ConnectAsync(cancellationToken);
+        }
+        finally
+        {
+            connectFinished.TrySetResult();
+        }
+        await Task.Delay(Timeout.InfiniteTimeSpan);
+        throw new InvalidOperationException("The non-cooperative test client completed unexpectedly.");
+    }
+
     private static async Task<string[]> ReadProcessIdsAsync(string path, CancellationToken cancellationToken)
     {
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
@@ -925,6 +1275,20 @@ public class McpLifecycleTests
 
         var contents = Assert.IsType<AIContent[]>(result);
         return Assert.IsType<TextContent>(Assert.Single(contents)).Text;
+    }
+
+    private static bool IsProcessRunning(string processId)
+    {
+        var pid = int.Parse(processId, System.Globalization.CultureInfo.InvariantCulture);
+        try
+        {
+            using var process = Process.GetProcessById(pid);
+            return !process.HasExited;
+        }
+        catch (ArgumentException)
+        {
+            return false;
+        }
     }
 
     private static void AssertProcessRunning(string processId)
@@ -981,6 +1345,63 @@ public class McpLifecycleTests
         catch
         {
             // Best-effort backstop after the assertion path; never leave a fixture running.
+        }
+    }
+
+    private sealed class RealGatedStdioFactory : IMcpClientSessionFactory, IMcpProcessExitCleanup
+    {
+        private readonly SdkMcpClientSessionFactory _inner;
+        private readonly ManualResetEventSlim? _allowAbort;
+        private readonly Action? _disposeStarted;
+
+        public RealGatedStdioFactory(
+            ManualResetEventSlim releasePublication,
+            TaskCompletionSource<int> processStarted,
+            TaskCompletionSource connectFinished,
+            ManualResetEventSlim? allowAbort = null,
+            Action? disposeStarted = null,
+            Action<DirectStdioClientTransport>? transportTracked = null)
+        {
+            _allowAbort = allowAbort;
+            _disposeStarted = disposeStarted;
+            _inner = new SdkMcpClientSessionFactory(
+                (transport, cancellationToken) => SignallingNonCooperativeClientAsync(
+                    transport,
+                    cancellationToken,
+                    connectFinished),
+                options => new DirectStdioClientTransport(
+                    options,
+                    process =>
+                    {
+                        processStarted.TrySetResult(process.Id);
+                        if (!releasePublication.Wait(TimeSpan.FromSeconds(20), TestContext.Current.CancellationToken))
+                            throw new TimeoutException("The start/publication gate was not released.");
+                    }),
+                transportTracked);
+        }
+
+        public TaskCompletionSource AbortStarted { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public async Task<IMcpClientSession> ConnectAsync(McpServerDefinition server, CancellationToken cancellationToken)
+        {
+            using var registration = _disposeStarted is null ? default : cancellationToken.Register(_disposeStarted);
+            return await _inner.ConnectAsync(server, cancellationToken);
+        }
+
+        void IMcpProcessExitCleanup.AbortOwnedProcesses()
+        {
+            AbortStarted.TrySetResult();
+            if (_allowAbort is not null && !_allowAbort.Wait(TimeSpan.FromSeconds(20)))
+                throw new TimeoutException("The factory abort gate was not released.");
+            ((IMcpProcessExitCleanup)_inner).AbortOwnedProcesses();
+        }
+
+        void IMcpProcessExitCleanup.AbortOwnedProcesses(TimeSpan timeout)
+        {
+            AbortStarted.TrySetResult();
+            if (_allowAbort is not null && !_allowAbort.Wait(TimeSpan.FromSeconds(20)))
+                throw new TimeoutException("The factory abort gate was not released.");
+            ((IMcpProcessExitCleanup)_inner).AbortOwnedProcesses(timeout);
         }
     }
 
