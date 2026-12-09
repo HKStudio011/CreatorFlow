@@ -220,3 +220,127 @@ specs/010-m5-3-mcp-client/     # single spec/plan/tasks/evidence source
 - **Type consistency:** `McpToolSnapshot`, gateway signatures và optional `McpToolGateway` được dùng cùng tên ở T003/T005/T006/T008; wrapper dùng đúng `AIFunctionArguments` và `McpClientTool.WithName`.
 - **Review focus:** SSE downgrade, environment inheritance, mid-run deny, identity drift, failure/lease/process cleanup và secret/output bounds đều có owning task/tests.
 - **Proportion:** plan giữ signatures/assertions/commands, không viết method bodies; test server và acceptance script là test tooling, không mở production subsystem mới.
+
+---
+
+# F01 OS-enforced Process Ownership Implementation Plan
+
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+
+**Goal:** Windows MCP stdio root/descendants được OS kill khi CreatorFlow exit/crash, còn Linux fail-fast nếu không có parent-death prerequisites; không còn lifecycle dựa vào timeout để che orphan processes.
+
+**Architecture:** Một `IOwnedProcess` abstraction cung cấp PID/stdio/exit/kill. Windows dùng C# P/Invoke `CreateProcessW` với Job+Handle lists và `CREATE_SUSPENDED`; Linux dùng direct `setsid` + `setpriv --pdeathsig` với fail-fast. `DirectStdioClientTransport` tiếp tục protocol/cleanup policy nhưng thao tác qua abstraction, không còn sở hữu raw `Process` launch trên Windows.
+
+**Tech Stack:** .NET 10/C#, C# P/Invoke kernel32, Windows Job Objects/STARTUPINFOEX, Linux `setsid`/`setpriv` (util-linux), ModelContextProtocol.Core 2.4.1, xunit v3.
+
+**Spec:** [spec.md](./spec.md) — `F01 Addendum — OS-enforced Process Ownership (Approved 2026-12-09)`.
+
+## Global Constraints
+
+- Windows hard guarantee: gán `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` qua `PROC_THREAD_ATTRIBUTE_JOB_LIST` trước initial thread; không `Process.Start` rồi assign, không managed-only fallback.
+- `CREATE_SUSPENDED | EXTENDED_STARTUPINFO_PRESENT | STARTF_USESTDHANDLES`; publish state trước `ResumeThread`; lỗi nào cũng giữ/kill Job, không untrack process sống.
+- `PROC_THREAD_ATTRIBUTE_HANDLE_LIST` chỉ gồm đúng 3 stdio child handles; Job handle không inherited; unrelated handles/secrets không lộ. Hỗ trợ outer Jobs tương thích nesting; outer không tương thích → launch error rõ, không fallback.
+- Direct command/argument list, no shell. `CreateProcessW` applicationName + correctly quoted command line là native Windows process creation, không phải `cmd.exe`.
+- Linux fail-fast khi thiếu `setsid`/`setpriv`, probe/launch lỗi hoặc thiếu `--pdeathsig`; báo cài `util-linux`, HTTP không bị ảnh hưởng, không unmanaged fallback. Linux vẫn best-effort, không claim descendant parity.
+- Graceful manager order Automation → MCP và backstop 5 giây giữ nguyên. OS parent-death cleanup độc lập backstop; không dùng fixture cleanup làm host-death evidence.
+- `Disposed`/factory untrack chỉ sau `TerminateJobObject` + process-handle exit xác nhận; kill/Wait failure không được biến thành cleanup success.
+- Không C/C++ hoặc NuGet dependency mới; không đổi HTTP behavior, curated env, tool policy, redaction, skills hay scheduler.
+- Tests dùng real root/children/grandchildren và real host `TerminateProcess`; assertions trước fixture cleanup. Linux runtime evidence chỉ bắt buộc khi có WSL; Windows tests là release gate.
+
+## Review Focus
+
+- Host chết trước `ResumeThread` hoặc trước publish → Job vẫn phải sở hữu và kill process (T011).
+- Grandchildren/handle inheritance → stdio vẫn mở nhưng chỉ 3 child handles được inherit; host-death test dùng PID thật (T010/T011).
+- Outer Job không tương thích → launch error rõ, không fallback unmanaged (T011).
+- Cleanup kill/Wait exception hoặc timeout → không phát `Disposed`/untrack như thể đã an toàn (T012).
+- `CreateProcessW` quoting với spaces/metacharacters → arguments tới đúng server, không shell expansion (T010).
+- Linux thiếu tools/`--pdeathsig` → stdio fail-fast actionable, HTTP vẫn initialize/call `echo` (T013/T014).
+
+---
+
+### Task 10: Owned-process abstraction và Windows Job launcher
+
+**Files:**
+- Create: `CreatorFlow.Core/Mcp/Processes/{IOwnedProcess,OwnedProcessFactory,DotNetOwnedProcess,WindowsOwnedProcess,WindowsJobObject,WindowsProcessNative,WindowsCommandLine}.cs`
+- Test: `CreatorFlow.Test/Mcp/{WindowsOwnedProcessTests,WindowsCommandLineTests}.cs`
+
+**Interfaces:**
+- `IOwnedProcess : IDisposable`: `Id`, `StandardInput`, `StandardOutput`, `StandardError` (`Stream`), `HasExited`, `WaitForExit(TimeSpan) → bool`, `KillTree()`.
+- `OwnedProcessFactory.Create(StdioClientTransportOptions options) → IOwnedProcess`; Windows → `WindowsOwnedProcess.Start(options)`, non-Windows → `DotNetOwnedProcess` trong Task 013.
+- `WindowsProcessNative`: định nghĩa `CreateJobObjectW`, `SetInformationJobObject`, `CreatePipe`, `InitializeProcThreadAttributeList`, `UpdateProcThreadAttribute`, `DeleteProcThreadAttributeList`, `CreateProcessW`, `ResumeThread`, `TerminateJobObject`, `WaitForSingleObject`, `CloseHandle` và structs cần thiết.
+- Constants: `KILL_ON_JOB_CLOSE=0x2000`, `HANDLE_LIST=0x00020002`, `JOB_LIST=0x0002000D`, `CREATE_SUSPENDED=0x00000004`, `EXTENDED_STARTUPINFO_PRESENT=0x00080000`, `STARTF_USESTDHANDLES=0x00000100`.
+- `WindowsCommandLine.BuildApplicationCommand(StdioClientTransportOptions)` giữ applicationName và quoting theo Microsoft C-runtime argument rules; không shell escaping.
+
+- [ ] **Step 1 — RED:** smoke test launch real test server, đọc `process_id`/echo qua stdio, root tạo child rồi `KillTree` khiến cả hai exit; quoting cases spaces, quotes, backslashes và `&^><|` phải tới nguyên argument.
+- [ ] **Step 2 — chạy focused tests trên Windows**, xác nhận FAIL do abstraction/native launcher chưa tồn có.
+- [ ] **Step 3 — implement** safe handle ownership, Job/HandleList creation, stdio pipes, suspended CreateProcess + Resume, native waits/kill và command quoting. Không tích hợp transport ở task này.
+- [ ] **Step 4 — focused GREEN + existing stdio contract tests**, xác nhận không có handle/process leak.
+- [ ] **Step 5 — commit `feat(mcp): add Windows job owned process launcher`.**
+
+### Task 11: Host-death, nested-job và handle-isolation acceptance
+
+**Files:**
+- Modify: `CreatorFlow.Core/Mcp/Processes/{WindowsOwnedProcess,WindowsJobObject,WindowsProcessNative}.cs`
+- Modify: `CreatorFlow.McpTestServer/{Program.cs,CreatorFlow.McpTestServer.csproj}` để thêm `ownership-host` mode reference Core.
+- Test: `CreatorFlow.Test/Mcp/{WindowsOwnedProcessTests,WindowsHostDeathTests}.cs`
+
+**Interfaces:**
+- `ownership-host` launch real MCP root/children, publish root/child PIDs qua stdout, rồi có thể bị test kill mà không chạy managed cleanup.
+- Test helpers dùng real PIDs và outer compatible Job; không dùng fixture kill trước assertions.
+
+- [ ] **Step 1 — RED:** host bị `TerminateProcess` trước publish, trước resume và trong lúc root đang fork; root/children/grandchildren phải exit mà không có managed Abort. Thêm outer-compatible nested-job case và outer-incompatible clear-error case.
+- [ ] **Step 2 — RED handle matrix:** chỉ 3 stdio handles được inherit; unrelated secret pipe và Job handle không bị child giữ; stdio protocol vẫn hoạt động khi parent không drain stderr ngay.
+- [ ] **Step 3 — implement minimal corrections** trong attribute-list lifetimes, handle cleanup, Resume/failure và Job ownership; không giải bằng timeout managed mới.
+- [ ] **Step 4 — focused GREEN:** mọi PID exit trước fixture cleanup, outer-compatible nesting pass, incompatible nesting fail rõ, không Job/handle leak.
+- [ ] **Step 5 — commit `test(mcp): prove Windows host death ownership`.**
+
+### Task 12: DirectStdioClientTransport dùng IOwnedProcess và completion-safe cleanup
+
+**Files:**
+- Modify: `CreatorFlow.Core/Mcp/{DirectStdioClientTransport,SdkMcpClientSessionFactory,McpConnectionManager,McpShutdownCoordinator}.cs` chỉ phần cần thay raw Process/abort contract.
+- Test: `CreatorFlow.Test/Mcp/{McpLifecycleTests,McpConnectionContractTests,McpShutdownCoordinatorTests}.cs`
+
+**Interfaces:**
+- Transport giữ `IOwnedProcess`, không `System.Diagnostics.Process`; `StandardInput/Output/Error` từ Task 010 đi thẳng vào `StreamClientTransport`.
+- `KillTree` xong phải `WaitForExit` thành công trước `Disposed`; false/exception giữ ownership và cleanup completion faulted, không untrack như success.
+- Graceful/repeated abort dùng cùng cleanup completion; process-exit vẫn bounded trong host, còn OS Job là final guarantee.
+
+- [ ] **Step 1 — RED:** chạy lại direct start/publish, cancelled-factory, graceful-first, repeated-abort regressions trên Windows launcher; thêm kill/Wait failure injection chứng minh không `Disposed` giả.
+- [ ] **Step 2 — implement integration tối thiểu**, thay raw Process calls bằng `IOwnedProcess`, giữ protocol/policy/health/redaction hiện hữu và cleanup completion semantics.
+- [ ] **Step 3 — focused GREEN** toàn bộ lifecycle/connection/shutdown + F01 host-death regressions; không còn test nào chứng minh exit bằng fixture cleanup.
+- [ ] **Step 4 — full DEFAULT suite**, xác nhận PASS và không có process/handle leak.
+- [ ] **Step 5 — commit `fix(mcp): integrate OS owned stdio lifecycle`.**
+
+### Task 13: Linux parent-death prerequisites và fail-fast
+
+**Files:**
+- Create: `CreatorFlow.Core/Mcp/Processes/{LinuxProcessLauncher,LinuxPrerequisitesException}.cs`
+- Modify: `CreatorFlow.Core/Mcp/Processes/{OwnedProcessFactory,DotNetOwnedProcess}.cs`
+- Test: `CreatorFlow.Test/Mcp/LinuxProcessLauncherTests.cs`
+
+**Interfaces:**
+- `LinuxProcessLauncher.CreateStartInfo(options) → ProcessStartInfo`: executable `setsid`, args `setpriv --pdeathsig SIGKILL -- <command> <args...>`; direct exec, no shell.
+- Dedicated long-lived spawning thread cho Linux launches; `OwnedProcessFactory` fail-fast `LinuxPrerequisitesException` nếu thiếu tools/probe/launch support, message hướng dẫn cài `util-linux`.
+
+- [ ] **Step 1 — RED:** fake probe thiếu `setsid`, thiếu `setpriv`, thiếu `--pdeathsig` và launch failure phải throw actionable error; HTTP factory không gọi Linux stdio probe. Command mapping giữ nguyên args/metacharacters.
+- [ ] **Step 2 — implement** probe/launcher/dedicated thread/fail-fast; không fallback `Process.Start` unmanaged và không thay config schema.
+- [ ] **Step 3 — focused GREEN + existing tests trên Windows không bị ảnh hưởng.** Nếu có WSL, chạy real parent-death direct-root + process-group best-effort test và ghi rõ descendants limitation.
+- [ ] **Step 4 — commit `fix(mcp): fail fast unsupported Linux stdio`.**
+
+### Task 14: Full verification, review và F01 convergence
+
+**Files:**
+- Modify: `specs/010-m5-3-mcp-client/{tasks.md,checklists/requirements.md}`, `docs/reviews/2026-12-07-m5-3-ocr-delegate-review.md`
+- Evidence: `specs/010-m5-3-mcp-client/evidence/`
+
+- [ ] **Step 1:** chạy focused F01 suites → full DEFAULT suite → npm → Windows/Linux builds tuần tự; không thread-limit flags.
+- [ ] **Step 2:** chạy fresh real stdio/http acceptances và recursive secret scans; kiểm tra host-death Job evidence, không còn MCP process.
+- [ ] **Step 3:** whole-branch OCR Delegate + focused Windows interop/security review (Job/HandleList, native handle lifetime, parent death, nested jobs, Linux fail-fast). Fix Critical/Important bằng regression và scoped re-review.
+- [ ] **Step 4:** đóng T009/F01 trong tasks/review, ghi Linux limitation rõ, commit `docs(mcp): close process ownership review`; working tree sạch, chưa merge/push nếu user chưa chọn.
+
+## Self-Review — F01 addendum
+
+- **Coverage:** Windows native ownership → T010/T011; transport/cleanup → T012; Linux fail-fast → T013; acceptance/convergence → T014.
+- **Type consistency:** mọi task dùng cùng `IOwnedProcess` streams/`WaitForExit`/`KillTree`; không truyền raw `Process` sang Task 012.
+- **Review focus:** host death pre-resume, handle inheritance, nested compatibility, cleanup failure, quoting và Linux prerequisites đều có owning tests.
+- **Proportion:** plan chỉ chốt boundaries, constants, signatures và proof commands; P/Invoke struct layouts/native launcher body thuộc implementer với official API docs, không phải design doc song song.

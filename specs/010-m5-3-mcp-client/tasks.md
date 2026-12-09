@@ -37,9 +37,19 @@
 - [ ] T009 Run full verification, whole-branch OCR Delegate + focused security review, fix/re-review findings and update `specs/010-m5-3-mcp-client/tasks.md`, `checklists/requirements.md` and `docs/reviews/2026-12-07-m5-3-ocr-delegate-review.md`.
   - **OPEN 2026-12-08:** 477/477 tests và builds PASS; F02/F03/null-entry/M01 đã đóng. F01 còn race start→publish→abort có thể để stdio root/child sống sau host exit. Cần synchronized publication/abort hoặc post-publication recheck + forced-interleaving regression. User đã chọn merge với residual này.
 
+## Phase 6: F01 — OS-enforced process ownership
+
+- [ ] T010 Implement `IOwnedProcess` + Windows Job/HandleList native launcher in `CreatorFlow.Core/Mcp/Processes/` with smoke/stdio/quoting tests in `CreatorFlow.Test/Mcp/WindowsOwnedProcessTests.cs` and `WindowsCommandLineTests.cs`.
+- [ ] T011 Prove real host-death, nested-job and handle isolation in `CreatorFlow.McpTestServer/` and `CreatorFlow.Test/Mcp/{WindowsOwnedProcessTests,WindowsHostDeathTests}.cs`.
+- [ ] T012 Integrate `IOwnedProcess` into `CreatorFlow.Core/Mcp/DirectStdioClientTransport.cs` and completion-safe lifecycle paths with regressions in `CreatorFlow.Test/Mcp/`.
+- [ ] T013 Implement Linux `setsid`/`setpriv` fail-fast launcher in `CreatorFlow.Core/Mcp/Processes/` and `CreatorFlow.Test/Mcp/LinuxProcessLauncherTests.cs`.
+- [ ] T014 Run full DEFAULT verification, fresh dual-transport acceptance, whole-branch/native security review and close F01 in `specs/010-m5-3-mcp-client/` and `docs/reviews/2026-12-07-m5-3-ocr-delegate-review.md`.
+
+**Checkpoint**: Windows host-death không còn root/descendants sống sót; Linux thiếu prerequisites fail-fast; T009/SC-006 chỉ được đóng sau independent review.
+
 ## Dependencies & Execution Order
 
-- T001 → T002 → T003 → T004 → T005 → T006 → T007 → T008 → T009.
+- T001 → T002 → T003 → T004 → T005 → T006 → T007 → T008 → T009 → T010 → T011 → T012 → T013 → T014.
 - Không dispatch implementation song song vì các interfaces và connection state được xây tuần tự.
 - Mỗi task phải red-green, chạy full suite theo plan và qua OCR Delegate gate trước task tiếp theo.
 - Nếu source thay đổi sau T008, T009 phải quyết định và ghi rõ việc chạy lại real acceptance.
