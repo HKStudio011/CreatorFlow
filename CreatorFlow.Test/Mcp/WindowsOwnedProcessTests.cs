@@ -219,6 +219,29 @@ public class WindowsOwnedProcessTests
         }
     }
 
+    [Fact]
+    public async Task Start_HandleIsolation_InheritsOnlyStdioAndAllowsDelayedStderrDrain()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        var ct = TestContext.Current.CancellationToken;
+        await using var host = await OwnershipHostFixture.StartAsync("handle-isolation", ct);
+        await host.AllowRootStartAsync(ct);
+
+        Assert.Equal("MCP_OK ownership-mcp-ok", await host.ReadMarkerAsync("MCP_OK", ct));
+        Assert.Equal(
+            "HANDLES secretRead=False secretWrite=False job=False",
+            await host.ReadMarkerAsync("HANDLES", ct));
+        Assert.Equal("STDERR DELAYED_STDERR_OK", await host.ReadMarkerAsync("STDERR", ct));
+        var published = await host.ReadMarkerAsync("PIDS", ct);
+        var pids = await host.ReadTreePidsAsync(ct);
+        host.Track(pids);
+        Assert.Equal($"PIDS {pids[0]} {pids[1]} {pids[2]}", published);
+        Assert.Equal(3, pids.Distinct().Count());
+
+        await host.TerminateWithTerminateProcessAsync(ct);
+        await WindowsOwnershipAssert.AssertExitedAsync(pids, ct);
+    }
+
     private static async Task<StdioClientTransportOptions> CreateServerOptionsAsync(
         bool unresponsive,
         CancellationToken cancellationToken)

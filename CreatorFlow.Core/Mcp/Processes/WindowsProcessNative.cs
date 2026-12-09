@@ -1,6 +1,9 @@
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Text;
 using Microsoft.Win32.SafeHandles;
+
+[assembly: InternalsVisibleTo("CreatorFlow.McpTestServer")]
 
 namespace CreatorFlow.Core.Mcp.Processes;
 
