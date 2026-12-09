@@ -189,22 +189,33 @@ internal static class OwnershipAcceptance
             return;
         }
 
-        var fork = mode == "during-fork";
-        await WaitForFileAsync(Path.Combine(stateDirectory, fork ? "fork.ready" : "tree.ready"));
-        await RunMcpSmokeAsync(publishMarker: mode is "compatible" or "handle-isolation");
-
-        if (mode == "before-publish")
+        WriteAtomic(
+            Path.Combine(stateDirectory, "owned-root.pid"),
+            s_root.Id.ToString(CultureInfo.InvariantCulture));
+        WriteAtomic(Path.Combine(stateDirectory, "host.stage"), "owned-root");
+        if (mode == "handle-isolation")
         {
-            WriteAtomic(Path.Combine(stateDirectory, "before-publish.ready"), "ready");
+            WriteAtomic(Path.Combine(stateDirectory, "host.stage"), "duplicating-control");
+            DuplicatePositiveControl(stateDirectory, secretRead!);
+            WriteAtomic(Path.Combine(stateDirectory, "host.stage"), "control-published");
+        }
+
+        if (mode == "during-fork")
+        {
+            await WaitForFileAsync(Path.Combine(stateDirectory, "root-fork-blocked.ready"));
             await Task.Delay(Timeout.InfiniteTimeSpan);
             return;
         }
 
-        if (fork)
+        WriteAtomic(Path.Combine(stateDirectory, "host.stage"), "waiting-tree");
+        await WaitForFileAsync(Path.Combine(stateDirectory, "tree.ready"));
+        WriteAtomic(Path.Combine(stateDirectory, "host.stage"), "tree-ready");
+        await RunMcpSmokeAsync(publishMarker: mode is "compatible" or "handle-isolation");
+        WriteAtomic(Path.Combine(stateDirectory, "host.stage"), "mcp-complete");
+
+        if (mode == "before-publish")
         {
-            var forkPids = ReadTreePids(stateDirectory);
-            Console.WriteLine($"FORK_READY {forkPids[0]} {forkPids[1]} {forkPids[2]}");
-            await Console.Out.FlushAsync();
+            WriteAtomic(Path.Combine(stateDirectory, "before-publish.ready"), "ready");
             await Task.Delay(Timeout.InfiniteTimeSpan);
             return;
         }
@@ -220,7 +231,8 @@ internal static class OwnershipAcceptance
             var secretReadSame = ProbeMatchesOriginal(stateDirectory, "secret-read", secretRead!);
             var secretWriteSame = ProbeMatchesOriginal(stateDirectory, "secret-write", secretWrite!);
             var jobSame = ProbeMatchesOriginal(stateDirectory, "job", unrelatedJob!);
-            Console.WriteLine($"HANDLES secretRead={secretReadSame} secretWrite={secretWriteSame} job={jobSame}");
+            var controlSame = ProbeMatchesOriginal(stateDirectory, "positive-control", secretRead!);
+            Console.WriteLine($"HANDLES secretRead={secretReadSame} secretWrite={secretWriteSame} job={jobSame} control={controlSame}");
             await Console.Out.FlushAsync();
 
             using var stderrReader = new StreamReader(
@@ -248,17 +260,33 @@ internal static class OwnershipAcceptance
         var stateDirectory = args[1];
         var mode = args[2];
         WriteAtomic(Path.Combine(stateDirectory, "root.pid"), Environment.ProcessId.ToString(CultureInfo.InvariantCulture));
+        WriteAtomic(Path.Combine(stateDirectory, "root.stage"), "root-started");
         var child = StartChild(stateDirectory, mode);
         s_keepAlive.Add(child);
+        WriteAtomic(Path.Combine(stateDirectory, "root.stage"), "child-started");
         if (mode == "handle-isolation")
         {
-            ProbeInheritedHandle(stateDirectory, "secret-read", int.Parse(args[3], CultureInfo.InvariantCulture), ParseHandle(args[4]));
-            ProbeInheritedHandle(stateDirectory, "secret-write", int.Parse(args[3], CultureInfo.InvariantCulture), ParseHandle(args[5]));
-            ProbeInheritedHandle(stateDirectory, "job", int.Parse(args[3], CultureInfo.InvariantCulture), ParseHandle(args[6]));
+            WriteAtomic(Path.Combine(stateDirectory, "root.stage"), "probing-candidates");
+            var hostPid = int.Parse(args[3], CultureInfo.InvariantCulture);
+            ProbeInheritedHandle(stateDirectory, "secret-read", hostPid, ParseHandle(args[4]));
+            ProbeInheritedHandle(stateDirectory, "secret-write", hostPid, ParseHandle(args[5]));
+            ProbeInheritedHandle(stateDirectory, "job", hostPid, ParseHandle(args[6]));
+            var controlPath = Path.Combine(stateDirectory, "positive-control.handle");
+            WriteAtomic(Path.Combine(stateDirectory, "root.stage"), "waiting-control");
+            await WaitForFileAsync(controlPath);
+            WriteAtomic(Path.Combine(stateDirectory, "root.stage"), "probing-control");
+            ProbeInheritedHandle(
+                stateDirectory,
+                "positive-control",
+                hostPid,
+                ParseHandle(await File.ReadAllTextAsync(controlPath)),
+                closeCandidate: true);
+            WriteAtomic(Path.Combine(stateDirectory, "root.stage"), "control-probed");
             Console.Error.WriteLine("DELAYED_STDERR_OK");
             await Console.Error.FlushAsync();
         }
 
+        WriteAtomic(Path.Combine(stateDirectory, "root.stage"), "mcp-starting");
         var builder = Host.CreateApplicationBuilder(args);
         builder.Logging.ClearProviders();
         builder.Logging.AddConsole(options => options.LogToStandardErrorThreshold = LogLevel.Trace);
@@ -331,6 +359,7 @@ internal static class OwnershipAcceptance
 
     private static System.Diagnostics.Process StartChild(string stateDirectory, string mode)
     {
+        if (mode == "during-fork") return StartChildAndBlockInFork(stateDirectory);
         var startInfo = new System.Diagnostics.ProcessStartInfo
         {
             FileName = Environment.ProcessPath ?? throw new InvalidOperationException("No test server apphost."),
@@ -342,6 +371,46 @@ internal static class OwnershipAcceptance
         startInfo.ArgumentList.Add(mode);
         return System.Diagnostics.Process.Start(startInfo)
             ?? throw new InvalidOperationException("Could not start the ownership child.");
+    }
+
+    private static System.Diagnostics.Process StartChildAndBlockInFork(string stateDirectory)
+    {
+        var applicationPath = Environment.ProcessPath ?? throw new InvalidOperationException("No test server apphost.");
+        var startup = new WindowsProcessNative.STARTUPINFO
+        {
+            cb = (uint)Marshal.SizeOf<WindowsProcessNative.STARTUPINFO>(),
+        };
+        var commandLine = new StringBuilder(
+            $"\"{applicationPath}\" --ownership-child \"{stateDirectory}\" during-fork");
+        if (!OwnershipNative.CreateProcessW(
+                applicationPath,
+                commandLine,
+                IntPtr.Zero,
+                IntPtr.Zero,
+                false,
+                WindowsProcessNative.CREATE_NO_WINDOW | WindowsProcessNative.CREATE_UNICODE_ENVIRONMENT,
+                IntPtr.Zero,
+                Path.GetDirectoryName(applicationPath),
+                ref startup,
+                out var information))
+            throw new Win32Exception(Marshal.GetLastWin32Error(), "Could not start the child from the root fork operation.");
+
+        // Root remains inside its spawn operation with real native handles while the descendants run.
+        var childId = unchecked((int)information.dwProcessId);
+        WriteAtomic(
+            Path.Combine(stateDirectory, "root-fork-child.pid"),
+            childId.ToString(CultureInfo.InvariantCulture));
+        while (!File.Exists(Path.Combine(stateDirectory, "fork.ready"))) Thread.Sleep(25);
+        var publishedChildId = int.Parse(
+            File.ReadAllText(Path.Combine(stateDirectory, "child.pid")),
+            CultureInfo.InvariantCulture);
+        if (publishedChildId != childId)
+            throw new InvalidOperationException("Root fork PID and child-published PID differ.");
+        WriteAtomic(
+            Path.Combine(stateDirectory, "root-fork-blocked.ready"),
+            childId.ToString(CultureInfo.InvariantCulture));
+        new ManualResetEventSlim(false).Wait();
+        throw new InvalidOperationException("The root fork gate was released unexpectedly.");
     }
 
     private static async Task RunMcpSmokeAsync(bool publishMarker)
@@ -419,7 +488,31 @@ internal static class OwnershipAcceptance
         }
     }
 
-    private static void ProbeInheritedHandle(string stateDirectory, string name, int hostPid, IntPtr candidate)
+    private static void DuplicatePositiveControl(string stateDirectory, SafeFileHandle original)
+    {
+        var rawRoot = OwnershipNative.OpenProcess(0x0040, false, s_root!.Id);
+        if (rawRoot == IntPtr.Zero) throw new Win32Exception(Marshal.GetLastWin32Error());
+        using var root = new SafeKernelHandle(rawRoot);
+        if (!OwnershipNative.DuplicateHandle(
+                OwnershipNative.GetCurrentProcess(),
+                original.DangerousGetHandle(),
+                root,
+                out var control,
+                0,
+                false,
+                0x0002))
+            throw new Win32Exception(Marshal.GetLastWin32Error(), "Could not create the deliberate handle-isolation positive control.");
+        WriteAtomic(
+            Path.Combine(stateDirectory, "positive-control.handle"),
+            control.ToInt64().ToString(CultureInfo.InvariantCulture));
+    }
+
+    private static void ProbeInheritedHandle(
+        string stateDirectory,
+        string name,
+        int hostPid,
+        IntPtr candidate,
+        bool closeCandidate = false)
     {
         var rawHost = OwnershipNative.OpenProcess(0x0040, false, hostPid);
         if (rawHost == IntPtr.Zero) throw new Win32Exception(Marshal.GetLastWin32Error());
@@ -433,19 +526,33 @@ internal static class OwnershipAcceptance
             false,
             0x0002);
         var error = duplicated ? 0 : Marshal.GetLastWin32Error();
+        if (!duplicated && error != 6)
+            throw new Win32Exception(error, $"Handle-isolation probe '{name}' failed for a reason other than ERROR_INVALID_HANDLE.");
         WriteAtomic(
             Path.Combine(stateDirectory, name + ".probe"),
             string.Join(Environment.NewLine, duplicated ? "1" : "0", error, target));
+        if (duplicated && closeCandidate) WindowsProcessNative.CloseHandle(candidate);
     }
 
     private static bool ProbeMatchesOriginal(string stateDirectory, string name, SafeHandle original)
     {
         var lines = File.ReadAllLines(Path.Combine(stateDirectory, name + ".probe"));
-        if (lines[0] != "1") return false;
+        if (lines.Length != 3) throw new InvalidDataException($"Handle probe '{name}' is incomplete.");
+        if (lines[0] != "1")
+        {
+            var error = int.Parse(lines[1], CultureInfo.InvariantCulture);
+            if (error == 6) return false;
+            throw new InvalidOperationException($"Handle probe '{name}' failed closed with native error {error}.");
+        }
+
         var duplicate = (IntPtr)long.Parse(lines[2], CultureInfo.InvariantCulture);
         try
         {
-            return OwnershipNative.CompareObjectHandles(original.DangerousGetHandle(), duplicate);
+            var same = OwnershipNative.CompareObjectHandles(original.DangerousGetHandle(), duplicate);
+            if (!same)
+                throw new InvalidOperationException(
+                    $"Handle probe '{name}' duplicated a different object, so non-inheritance was not proven.");
+            return true;
         }
         finally
         {
@@ -529,7 +636,7 @@ internal static class OwnershipNative
         [MarshalAs(UnmanagedType.Bool)] bool bInheritHandle,
         uint dwOptions);
 
-    [DllImport("kernel32.dll", SetLastError = true)]
+    [DllImport("kernelbase.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
     internal static extern bool CompareObjectHandles(IntPtr hFirstObjectHandle, IntPtr hSecondObjectHandle);
 

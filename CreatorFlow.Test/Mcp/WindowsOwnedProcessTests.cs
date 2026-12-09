@@ -229,17 +229,20 @@ public class WindowsOwnedProcessTests
 
         Assert.Equal("MCP_OK ownership-mcp-ok", await host.ReadMarkerAsync("MCP_OK", ct));
         Assert.Equal(
-            "HANDLES secretRead=False secretWrite=False job=False",
+            "HANDLES secretRead=False secretWrite=False job=False control=True",
             await host.ReadMarkerAsync("HANDLES", ct));
         Assert.Equal("STDERR DELAYED_STDERR_OK", await host.ReadMarkerAsync("STDERR", ct));
         var published = await host.ReadMarkerAsync("PIDS", ct);
         var pids = await host.ReadTreePidsAsync(ct);
-        host.Track(pids);
+        var ownedRootId = await host.ReadOwnedRootIdAsync(ct);
         Assert.Equal($"PIDS {pids[0]} {pids[1]} {pids[2]}", published);
         Assert.Equal(3, pids.Distinct().Count());
+        Assert.Equal(ownedRootId, pids[0]);
 
+        var tree = host.Retain(pids);
+        tree.AssertAlive();
         await host.TerminateWithTerminateProcessAsync(ct);
-        await WindowsOwnershipAssert.AssertExitedAsync(pids, ct);
+        tree.AssertExited();
     }
 
     private static async Task<StdioClientTransportOptions> CreateServerOptionsAsync(

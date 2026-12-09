@@ -19,11 +19,13 @@ public sealed class WindowsHostDeathTests
         await host.AllowRootStartAsync(ct);
         await host.WaitForFileAsync("before-publish.ready", ct);
         var pids = await host.ReadTreePidsAsync(ct);
-        host.Track(pids);
+        var ownedRootId = await host.ReadOwnedRootIdAsync(ct);
 
-        AssertTree(pids, host.RootId);
+        AssertTree(pids, ownedRootId);
+        var tree = host.Retain(pids);
+        tree.AssertAlive();
         await host.TerminateWithTerminateProcessAsync(ct);
-        await WindowsOwnershipAssert.AssertExitedAsync(pids, ct);
+        tree.AssertExited();
     }
 
     [Fact]
@@ -35,29 +37,33 @@ public sealed class WindowsHostDeathTests
         await host.AllowRootStartAsync(ct);
         var marker = await host.ReadMarkerAsync("SUSPENDED", ct);
         var rootId = ParseSinglePid(marker, "SUSPENDED");
-        host.Track(rootId);
 
         Assert.False(File.Exists(host.StatePath("root.pid")), "The root ran user code before its initial thread was resumed.");
+        var root = host.Retain(rootId);
+        root.AssertAlive();
         await host.TerminateWithTerminateProcessAsync(ct);
-        await WindowsOwnershipAssert.AssertExitedAsync([rootId], ct);
+        root.AssertExited();
     }
 
     [Fact]
-    public async Task HostDeath_WhileGrandchildIsSuspendedDuringFork_KillsRealTree()
+    public async Task HostDeath_WhileRootForkIsBlockedAfterChildCreation_KillsRealTree()
     {
         if (!OperatingSystem.IsWindows()) return;
         var ct = TestContext.Current.CancellationToken;
         await using var host = await OwnershipHostFixture.StartAsync("during-fork", ct);
         await host.AllowRootStartAsync(ct);
-        await host.ReadMarkerAsync("FORK_READY", ct);
+        await host.WaitForFileAsync("root-fork-blocked.ready", ct);
         var pids = await host.ReadTreePidsAsync(ct);
-        host.Track(pids);
+        var ownedRootId = await host.ReadOwnedRootIdAsync(ct);
 
-        AssertTree(pids, host.RootId);
+        AssertTree(pids, ownedRootId);
+        Assert.Equal(pids[1], await host.ReadPidFileAsync("root-fork-child.pid", ct));
         Assert.True(File.Exists(host.StatePath("fork.ready")));
         Assert.False(File.Exists(host.StatePath("tree.ready")), "The fork fixture completed instead of holding a suspended grandchild.");
+        var tree = host.Retain(pids);
+        tree.AssertAlive();
         await host.TerminateWithTerminateProcessAsync(ct);
-        await WindowsOwnershipAssert.AssertExitedAsync(pids, ct);
+        tree.AssertExited();
     }
 
     [Fact]
@@ -73,13 +79,15 @@ public sealed class WindowsHostDeathTests
         Assert.Equal("INNER_JOB True", await host.ReadMarkerAsync("INNER_JOB", ct));
         var published = await host.ReadMarkerAsync("PIDS", ct);
         var pids = await host.ReadTreePidsAsync(ct);
-        host.Track(pids);
+        var ownedRootId = await host.ReadOwnedRootIdAsync(ct);
 
         Assert.Equal($"PIDS {pids[0]} {pids[1]} {pids[2]}", published);
-        AssertTree(pids, host.RootId);
-        WindowsOwnershipAssert.AssertInJob(pids[0], outer.Handle);
+        AssertTree(pids, ownedRootId);
+        var tree = host.Retain(pids);
+        WindowsOwnershipAssert.AssertInJob(tree.HandleAt(0), outer.Handle);
+        tree.AssertAlive();
         await host.TerminateWithTerminateProcessAsync(ct);
-        await WindowsOwnershipAssert.AssertExitedAsync(pids, ct);
+        tree.AssertExited();
         Assert.Equal(0u, WindowsOwnershipAssert.ActiveProcessCount(outer.Handle));
     }
 
@@ -122,7 +130,7 @@ public sealed class WindowsHostDeathTests
 
 internal sealed class OwnershipHostFixture : IAsyncDisposable
 {
-    private readonly List<int> _trackedPids = [];
+    private readonly List<RetainedProcessSet> _retainedTrees = [];
     private readonly Task<string> _stderr;
 
     private OwnershipHostFixture(Process process, string stateDirectory)
@@ -133,8 +141,6 @@ internal sealed class OwnershipHostFixture : IAsyncDisposable
     }
 
     internal Process Process { get; }
-
-    internal int RootId { get; private set; }
 
     private string StateDirectory { get; }
 
@@ -183,14 +189,32 @@ internal sealed class OwnershipHostFixture : IAsyncDisposable
     {
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         timeout.CancelAfter(TimeSpan.FromSeconds(15));
-        var line = await Process.StandardOutput.ReadLineAsync(timeout.Token).AsTask().WaitAsync(timeout.Token);
+        string? line;
+        try
+        {
+            line = await Process.StandardOutput.ReadLineAsync(timeout.Token).AsTask().WaitAsync(timeout.Token);
+        }
+        catch (OperationCanceledException error)
+        {
+            throw new InvalidOperationException(
+                $"Timed out waiting for '{prefix}'. host='{ReadStage("host")}', root='{ReadStage("root")}', hostExited={Process.HasExited}.",
+                error);
+        }
         if (line is null)
         {
-            var diagnostics = _stderr.IsCompleted ? await _stderr : "<stderr still open>";
+            string diagnostics;
+            try { diagnostics = await _stderr.WaitAsync(TimeSpan.FromSeconds(2), CancellationToken.None); }
+            catch { diagnostics = "<stderr unavailable>"; }
             throw new InvalidOperationException($"Ownership host exited before '{prefix}'. Diagnostics: {diagnostics}");
         }
         Assert.StartsWith(prefix, line, StringComparison.Ordinal);
         return line;
+    }
+
+    private string ReadStage(string process)
+    {
+        try { return File.ReadAllText(StatePath(process + ".stage")); }
+        catch { return "<unknown>"; }
     }
 
     internal async Task WaitForFileAsync(string fileName, CancellationToken cancellationToken)
@@ -202,28 +226,36 @@ internal sealed class OwnershipHostFixture : IAsyncDisposable
             await Task.Delay(25, timeout.Token);
     }
 
-    internal async Task<int[]> ReadTreePidsAsync(CancellationToken cancellationToken)
+    internal async Task<int[]> ReadTreePidsAsync(CancellationToken cancellationToken) =>
+        [
+            await ReadPidFileAsync("root.pid", cancellationToken),
+            await ReadPidFileAsync("child.pid", cancellationToken),
+            await ReadPidFileAsync("grandchild.pid", cancellationToken),
+        ];
+
+    internal Task<int> ReadOwnedRootIdAsync(CancellationToken cancellationToken) =>
+        ReadPidFileAsync("owned-root.pid", cancellationToken);
+
+    internal async Task<int> ReadPidFileAsync(string fileName, CancellationToken cancellationToken)
     {
-        var pids = new int[3];
-        for (var index = 0; index < pids.Length; index++)
+        await WaitForFileAsync(fileName, cancellationToken);
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        timeout.CancelAfter(TimeSpan.FromSeconds(5));
+        while (true)
         {
-            var name = index == 0 ? "root.pid" : index == 1 ? "child.pid" : "grandchild.pid";
-            await WaitForFileAsync(name, cancellationToken);
-            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-            timeout.CancelAfter(TimeSpan.FromSeconds(5));
-            while (true)
-            {
-                var text = await File.ReadAllTextAsync(StatePath(name), timeout.Token);
-                if (int.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out pids[index]) && pids[index] > 0)
-                    break;
-                await Task.Delay(25, timeout.Token);
-            }
+            var text = await File.ReadAllTextAsync(StatePath(fileName), timeout.Token);
+            if (int.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out var pid) && pid > 0)
+                return pid;
+            await Task.Delay(25, timeout.Token);
         }
-        RootId = pids[0];
-        return pids;
     }
 
-    internal void Track(params int[] pids) => _trackedPids.AddRange(pids);
+    internal RetainedProcessSet Retain(params int[] pids)
+    {
+        var retained = RetainedProcessSet.Open(pids);
+        _retainedTrees.Add(retained);
+        return retained;
+    }
 
     internal async Task TerminateWithTerminateProcessAsync(CancellationToken cancellationToken)
     {
@@ -241,8 +273,6 @@ internal sealed class OwnershipHostFixture : IAsyncDisposable
             {
                 try { WindowsOwnershipNative.TerminateProcess(Process.Handle, 0xC0000002); }
                 catch { }
-                try { Process.Kill(entireProcessTree: true); }
-                catch { }
             }
             try { await Process.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(5)); }
             catch { }
@@ -250,29 +280,13 @@ internal sealed class OwnershipHostFixture : IAsyncDisposable
             try { await _stderr.WaitAsync(TimeSpan.FromSeconds(2)); }
             catch { }
 
-            foreach (var pid in _trackedPids.Concat(ReadAnyPublishedPids()).Distinct())
-                await WindowsOwnershipAssert.CleanupProcessTreeAsync(pid);
+            foreach (var retained in _retainedTrees) retained.Cleanup();
             if (Directory.Exists(StateDirectory)) Directory.Delete(StateDirectory, recursive: true);
         }
         catch
         {
             // This backstop runs only after acceptance assertions and must not mask their result.
         }
-    }
-
-    private IEnumerable<int> ReadAnyPublishedPids()
-    {
-        var pids = new List<int>();
-        foreach (var name in new[] { "root.pid", "child.pid", "grandchild.pid" })
-        {
-            try
-            {
-                if (File.Exists(StatePath(name)) &&
-                    int.TryParse(File.ReadAllText(StatePath(name)), out var pid)) pids.Add(pid);
-            }
-            catch { }
-        }
-        return pids;
     }
 
     private static string ResolveServerApplicationPath()
@@ -326,9 +340,14 @@ internal static class WindowsOwnershipAssert
         var rawProcess = WindowsOwnershipNative.OpenProcess(0x1000, false, pid);
         if (rawProcess == IntPtr.Zero) throw new Win32Exception(Marshal.GetLastWin32Error());
         using var process = new SafeKernelHandle(rawProcess);
+        AssertInJob(process, job);
+    }
+
+    internal static void AssertInJob(SafeKernelHandle process, SafeKernelHandle job)
+    {
         if (!WindowsOwnershipNative.IsProcessInJob(process, job, out var inJob))
             throw new Win32Exception(Marshal.GetLastWin32Error());
-        Assert.True(inJob, $"Real root PID {pid} was not a member of the outer Job.");
+        Assert.True(inJob, "The retained real root handle was not a member of the outer Job.");
     }
 
     internal static uint ActiveProcessCount(SafeKernelHandle job)
@@ -344,37 +363,100 @@ internal static class WindowsOwnershipAssert
         return accounting.BasicInformation.ActiveProcesses;
     }
 
-    internal static async Task AssertExitedAsync(IEnumerable<int> pids, CancellationToken cancellationToken)
+}
+
+internal sealed class RetainedProcessSet
+{
+    private const uint Synchronize = 0x00100000;
+    private const uint ProcessTerminate = 0x0001;
+    private const uint ProcessQueryLimitedInformation = 0x1000;
+    private readonly RetainedProcess[] _processes;
+    private bool _disposed;
+
+    private RetainedProcessSet(RetainedProcess[] processes) => _processes = processes;
+
+    internal static RetainedProcessSet Open(IEnumerable<int> pids)
     {
-        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        timeout.CancelAfter(TimeSpan.FromSeconds(10));
-        foreach (var pid in pids)
+        var retained = new List<RetainedProcess>();
+        try
         {
-            while (true)
+            foreach (var pid in pids)
             {
-                try
-                {
-                    using var process = Process.GetProcessById(pid);
-                    if (process.HasExited) break;
-                }
-                catch (ArgumentException)
-                {
-                    break;
-                }
-                await Task.Delay(25, timeout.Token);
+                var raw = WindowsOwnershipNative.OpenProcess(
+                    Synchronize | ProcessTerminate | ProcessQueryLimitedInformation,
+                    false,
+                    pid);
+                if (raw == IntPtr.Zero)
+                    throw new Win32Exception(Marshal.GetLastWin32Error(), $"Could not retain real process PID {pid} before host death.");
+                retained.Add(new RetainedProcess(pid, new SafeKernelHandle(raw)));
             }
+            return new RetainedProcessSet([.. retained]);
+        }
+        catch
+        {
+            foreach (var process in retained) process.Cleanup();
+            throw;
         }
     }
 
-    internal static async Task CleanupProcessTreeAsync(int pid)
+    internal SafeKernelHandle HandleAt(int index) => _processes[index].Handle;
+
+    internal void AssertAlive()
     {
-        try
+        foreach (var process in _processes)
         {
-            using var process = Process.GetProcessById(pid);
-            if (!process.HasExited) process.Kill(entireProcessTree: true);
-            await process.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(2));
+            var result = WindowsProcessNative.WaitForSingleObject(process.Handle, 0);
+            Assert.True(
+                result == WindowsProcessNative.WAIT_TIMEOUT,
+                $"Real process PID {process.Id} was not alive immediately before host termination (wait=0x{result:X8}).");
         }
-        catch { }
+    }
+
+    internal void AssertExited()
+    {
+        foreach (var process in _processes)
+        {
+            var result = WindowsProcessNative.WaitForSingleObject(process.Handle, 10_000);
+            Assert.True(
+                result == WindowsProcessNative.WAIT_OBJECT_0,
+                $"Retained process handle for PID {process.Id} did not signal exit after host death (wait=0x{result:X8}).");
+        }
+    }
+
+    internal void Cleanup()
+    {
+        if (_disposed) return;
+        foreach (var process in _processes) process.Cleanup();
+        _disposed = true;
+    }
+
+    private sealed class RetainedProcess
+    {
+        internal RetainedProcess(int id, SafeKernelHandle handle)
+        {
+            Id = id;
+            Handle = handle;
+        }
+
+        internal int Id { get; }
+
+        internal SafeKernelHandle Handle { get; }
+
+        internal void Cleanup()
+        {
+            if (Handle.IsClosed) return;
+            try
+            {
+                if (WindowsProcessNative.WaitForSingleObject(Handle, 0) == WindowsProcessNative.WAIT_TIMEOUT)
+                    WindowsOwnershipNative.TerminateProcess(Handle.DangerousGetHandle(), 0xC0000003);
+                WindowsProcessNative.WaitForSingleObject(Handle, 5_000);
+            }
+            catch { }
+            finally
+            {
+                Handle.Dispose();
+            }
+        }
     }
 }
 
