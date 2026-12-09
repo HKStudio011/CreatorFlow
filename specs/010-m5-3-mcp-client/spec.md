@@ -279,3 +279,72 @@ User thấy trạng thái lỗi dễ hiểu; app không giữ process/connection
 Các lựa chọn sau là proposal của builder, không phải yêu cầu user phát biểu riêng: dedicated `/mcp` page, reserved `mcp__` naming, numeric limits/timeouts, HTTPS-except-loopback rule, settings-based secret storage, redacted previews, lazy connection khi có enabled tools, và fail-closed Automation trước model call.
 
 Technical plan được quyền chọn concrete SDK APIs, lock/snapshot implementation, test server hosting và internal file/class names. Nó không được đổi các User Decisions, hai transport acceptances, global two-level permissions, child exclusion hoặc skill-scoped Automation nếu không quay lại cập nhật Spec Kit với user.
+
+---
+
+# F01 Addendum — OS-enforced Process Ownership (Approved 2026-12-09)
+
+**Builder check:** 2026-12-09 — nested-job acceptance và Linux degraded behavior đã được làm rõ; không còn câu hỏi mở. User đã duyệt design cuối.
+
+## Intent và phạm vi
+
+User chọn **A — OS-enforced process ownership** sau khi ba managed cleanup approaches vẫn có race. Mục tiêu là MCP stdio root và descendants không thể sống sót chỉ vì start/publish/abort/cleanup timing, đồng thờ i host shutdown vẫn có bounded graceful backstop 5 giây. Hard guarantee không được dựa vào `ProcessExit`, timeout, `Process.Kill` hoặc pipe EOF.
+
+**Windows là release gate và phải có hard guarantee. Linux tiếp tục theo constraint best-effort của project; không tuyên bố tương đương Windows.** Full Linux descendant guarantee qua systemd/cgroup là công việc vận hành riêng, không nằm trong bugfix này.
+
+## Approaches
+
+### A — OS-enforced ownership (user đã chọn)
+
+Windows dùng Job Object với atomic assignment trước initial thread. Linux dùng direct OS launch primitives theo khả năng hiện có và ghi rõ giới hạn descendants. Managed graceful cleanup vẫn chạy nhưng không còn là bảo đảm cuối cùng.
+
+### B — Chặn shutdown tới khi managed cleanup hoàn tất
+
+Bị loại vì bỏ bounded 5 giây và có thể làm app không bao giờ đóng khi starter/kill bị treo.
+
+### C — Best-effort managed cleanup trên cả hai OS
+
+Bị loại cho Windows vì vẫn chấp nhận orphan processes, trái yêu cầu F01.
+
+## Windows design — hard guarantee bắt buộc
+
+- Thay đường launch `Process.Start` bằng một focused **Windows owned-process launcher** dùng C# P/Invoke `kernel32`; không C/C++ hoặc NuGet dependency mới.
+- Mỗi MCP server có một **unnamed, non-inherited Job handle** với `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`. Không bật `BREAKAWAY_OK` hoặc `SILENT_BREAKAWAY_OK`; descendants qua normal `CreateProcess` kế thừa Job.
+- Tạo stdio pipes với đúng child ends inheritable. `STARTUPINFOEX` dùng đồng thờ i:
+  - `PROC_THREAD_ATTRIBUTE_JOB_LIST` để kernel gán Job trước initial thread, tránh cả cửa sổ `CreateProcess → AssignProcessToJobObject`.
+  - `PROC_THREAD_ATTRIBUTE_HANDLE_LIST` chỉ cho phép đúng ba stdio child handles; Job handle không nằm trong list.
+  - `CREATE_SUSPENDED | EXTENDED_STARTUPINFO_PRESENT` và `STARTF_USESTDHANDLES` để publish process/stdio state trước `ResumeThread`.
+- Sau `CreateProcessW`, parent đóng child ends, publish ownership rồi mới `ResumeThread`. Mọi failure trước/sau resume phải giữ Job ownership và kết thúc bằng `TerminateJobObject` hoặc đóng last Job handle.
+- Launcher trả một owned-process abstraction có process/job handles, PID và stdio streams. Hard cleanup dùng `TerminateJobObject` và wait process handle; không dựa vào PID tree enumeration hoặc process name.
+- `Disposed`/factory untrack chỉ xảy ra sau khi Job termination và process-handle exit được xác nhận. Nếu managed cleanup lỗi, Job vẫn được giữ trong host; không untrack như thể đã an toàn.
+- Job handle không được truyền cho descendants. Khi host exit/crash, kernel đóng last handle và kill toàn bộ processes trong Job/child Jobs độc lập với managed continuations.
+- Host đã nằm trong **một outer Job tương thích nesting** vẫn phải launch được và có test tương ứng. Nếu outer Job có limits khiến nested assignment không hợp lệ (ví dụ `JobObjectBasicUIRestrictions`), launch phải báo lỗi rõ nguyên nhân; không fallback ra ngoài Job và không hứa hỗ trợ mọi outer Job. Descendants tạo qua `Win32_Process.Create`/WMI là ngoại lệ Microsoft-documented, không phải claim của bugfix này.
+
+## Linux design — best-effort, không hard guarantee
+
+- Giữ direct exec, không shell. Dùng `setsid` + `setpriv --pdeathsig SIGKILL -- <command>` từ một dedicated long-lived spawning thread, với capability probe cho hai OS tools.
+- **User chọn fail-fast:** nếu thiếu `setsid`/`setpriv`, probe/launch thất bại hoặc binary không hỗ trợ `--pdeathsig`, stdio không được khởi chạy. UI/error phải nêu rõ thiếu prerequisite và hướng dẫn cài `util-linux`; HTTP MCP tiếp tục bình thường. Không fallback về `Process.Start` unmanaged.
+- `PR_SET_PDEATHSIG` chỉ bảo vệ direct root khi spawning thread/process chết. Descendants/fork resets, credential changes, parent-before-arm race và `setsid/setpgid` escape vẫn là giới hạn.
+- Process-group kill khi graceful/abort tiếp tục là best-effort. Không ghi nhận full descendant guarantee và không đưa `cgroup`/systemd dependency ngầm vào bugfix này.
+- Nếu cần hard guarantee Linux sau này: host phải chạy dưới systemd user service (`ExitType=main`, `KillMode=mixed`) hoặc delegated cgroup-v2 + external reaper. Đây là feature vận hành riêng cần user chọn riêng.
+
+## Managed lifecycle sau OS ownership
+
+- Start/publication/abort vẫn phải serialized để streams và policy state nhất quán, nhưng OS ownership thay thế vai trò “cầu may” của timeout. Không được trả success/Disposed khi process còn owned và chưa exit trên Windows.
+- Graceful manager shutdown giữ thứ tự Automation → MCP và backstop 5 giây. Process-exit hard cleanup của OS nằm ngoài backstop; host không cần chờ continuation managed để kernel thu Job.
+- HTTP servers không do CreatorFlow sở hữu không bị gán Job hoặc kill. Không thay đổi explicit Streamable HTTP, no-shell, curated environment, tool policy, redaction hay skill scope.
+
+## Acceptance bắt buộc
+
+1. **Deterministic Windows creation regression:** abort giữa create/publish/resume; Job đã sở hữu process trước initial thread và root/child đều exit trước untrack.
+2. **Real parent-death regression:** một helper host launch MCP root có children/grandchildren rồi bị `TerminateProcess` mà không chạy managed cleanup. Sau host death, toàn bộ members của Job phải exit; không dùng fixture cleanup làm bằng chứng.
+3. **Fault matrix:** trước/sau publish, trước/sau resume, stdio vẫn mở, child đang fork liên tục, repeated abort và graceful-first/process-exit-second. Host backstop ≤5 giây nhưng OS cleanup không phụ thuộc nó.
+4. **Nested Job và handle isolation:** host trong Job khác vẫn launch được; unrelated handles/secrets không bị inherit; Job handle không bị child giữ.
+5. **Compatibility:** direct argument list/UTF-8 stdio, existing lifecycle/connection/policy tests, full DEFAULT suite, npm và Windows/Linux builds. Linux chỉ compile-check trừ khi có WSL runtime evidence.
+6. **Real acceptance:** stdio + HTTP với real model, một echo/Done mỗi transport, PID/Job/process cleanup và recursive secret scans. Review phải kiểm tra cả host-death test, không chỉ managed Abort test.
+
+## Constraints ghi rõ
+
+- Không tuyên bố chống được power loss toàn hệ thống, WMI-created descendants, setuid/capability escapes trên Linux hoặc processes do app không sở hữu.
+- Native interop phải có focused boundary, safe handle ownership và comments đủ để review; không sao chép toàn bộ .NET runtime Process implementation.
+- Nếu Windows native launcher không thể giữ stdio/Job/HandleList contracts bằng tests, bugfix chưa hoàn tất; không quay lại managed timeout patches.
