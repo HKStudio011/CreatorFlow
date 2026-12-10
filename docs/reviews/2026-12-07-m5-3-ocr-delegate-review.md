@@ -1,9 +1,9 @@
 # OCR Delegate Review — M5.3 MCP Client
 
 **Ngày review:** 2026-12-08  
-**Branch / HEAD:** `010-m5-3-mcp-client` / `b2ed3aa9a8966593e8ae251be1ef999bd8c9ea0e`  
-**Phạm vi source:** `master...HEAD`, merge-base `759d22e169e273e57f85b2e1d30c285990cdeb0e` (71 files, +10.283/-14)  
-**Trạng thái:** **FINAL REVIEW NOT CLEAN — 4/5 findings đã đóng; F01 còn start/publish/abort race; chưa đạt SC-006 và không được merge.**
+**Branch / HEAD:** `fix/mcp-process-exit-race` / `d380bfdfc21a79ef8a1356629b7b9ca0a9a718cc`
+**Phạm vi source:** F01 addendum `6f9d7e4..d380bfd`
+**Trạng thái:** **FINAL CLEAN — F01 đã đóng; T009/SC-006 đạt; không còn Critical/Important mở.**
 
 > Đây là bản draft do subagent Task 9 chuẩn bị. Theo chỉ đạo của controller, không dispatch OCR Delegate/reviewer, không chạy exploit probe, không đổi production/test code và không tạo audit directory. Security review ở guidance mode, dựa trên source và dependency contract đã pin.
 
@@ -110,3 +110,31 @@ Các kết luận tích cực trên không che hai khoảng hở dưới đây.
 - **F01: NOT ADDRESSED.** `DirectStdioClientTransport.ConnectAsync` check disposed/cancellation trước `Process.Start`, nhưng `_process` chỉ publish sau Start. `Abort()` có thể chạy giữa các bước này, thấy null và return; process sau đó start mà không còn abort hợp lệ. Process-exit path cũng không chờ gate/late cleanup, nên backstop có thể return trước khi root/child được dọn.
 - Test hiện chờ PID file trước abort nên chưa ép được interleaving start/publish/abort. Cần synchronized publication/abort hoặc post-publication recheck cùng forced-interleaving regression.
 - **Không có fix wave thứ hai theo SDD final-review cap. Merge vẫn bị chặn; SC-006 mở. User phải chọn hướng xử lý residual F01.**
+
+## 8. F01 OS-enforced ownership — final convergence (2026-12-10)
+
+Phần này thay thế trạng thái mở ở Section 7 bằng kết quả sau khi user chọn **A — OS-enforced process ownership** và Linux **fail-fast**.
+
+### Implementation và evidence
+
+- **Windows:** `IOwnedProcess` + C# P/Invoke `CreateProcessW`, `PROC_THREAD_ATTRIBUTE_JOB_LIST`, `PROC_THREAD_ATTRIBUTE_HANDLE_LIST`, `CREATE_SUSPENDED` và `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`. Job được gán trước initial thread; process/stdio publish trước `ResumeThread`; Job handle không inherited.
+- **Native failure handling:** cleanup finally đóng streams/process/Job, giữ original exception và dùng kill-on-close fallback. `UpdateProcThreadAttribute.Attribute` width là deferred Minor, không phải confirmed runtime defect với constants hiện tại.
+- **Real host-death:** retained OS handles chứng minh root/child/grandchild alive trước `TerminateProcess` và exit sau host death trước fixture cleanup. Compatible outer Job về `ActiveProcesses=0`; incompatible outer Job báo lỗi rõ, không unmanaged fallback.
+- **Transport cleanup:** shared completion, worker-backed hard wait, bounded Abort, kill/wait/dispose failures không `Disposed`/untrack và primary connect exception được giữ bằng `ExceptionDispatchInfo`.
+- **Linux:** direct `setsid` + `setpriv --pdeathsig`, dedicated spawning thread và actionable fail-fast khi thiếu prerequisites; post-timeout kill/wait/drain đều bounded. WSL **17/17**, gồm real parent-death với `PR_GET_PDEATHSIG=9`, host/root wait-status SIGKILL và setsid-only control sống.
+- **Linux root-exits-first:** final cleanup luôn thử kill owned PGID kể cả root đã exit; ESRCH khi root đã exit được chấp nhận, lỗi khác fault cleanup. Regression RED trước fix cho thấy `Disposed` khi child còn sống, GREEN sau khi group được dọn.
+
+### Verification cuối
+
+- Focused F01 **100/100**; full DEFAULT **523/523 PASS**, 0 failed/skipped.
+- npm PASS; Windows build **0 errors / 1 NU1903 warning**, Linux build **0 errors / 2 NU1903 warnings** cho `Microsoft.Extensions.Validation 10.0.15` hiện hữu. Không có dependency change trong wave.
+- Fresh stdio/http: mỗi transport đúng một real-model `echo`, một `Done` audit, zero denied/failure; PID root/child/server đều exit.
+- Independent recursive secret scan **25/25 files PASS**, escaped depth 5; không còn fixture process trên Windows/WSL.
+
+### Review và residual limits
+
+- Final whole-branch review: Windows release gate sạch; hai Linux findings được yêu cầu sửa.
+- Final fix wave `d380bfd`: cả hai findings được scoped re-review **ADDRESSED**, không Critical/Important breakage mới.
+- **T009/F01 và SC-006 đạt.** Không còn Critical/Important mở.
+- Linux vẫn **best-effort**, không claim descendant parity: fork/credential/session escapes, parent-before-arm race và systemd/cgroup guarantee nằm ngoài phạm vi spec.
+- Deferred non-blocking: `UIntPtr` signature polish, test-server `InternalsVisibleTo`, overlapping-launch test, handle-isolation oracle reliability và pre-existing Automation `File.Replace` flake.

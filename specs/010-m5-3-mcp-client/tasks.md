@@ -34,16 +34,16 @@
 
 ## Phase 5: Polish & convergence
 
-- [ ] T009 Run full verification, whole-branch OCR Delegate + focused security review, fix/re-review findings and update `specs/010-m5-3-mcp-client/tasks.md`, `checklists/requirements.md` and `docs/reviews/2026-12-07-m5-3-ocr-delegate-review.md`.
-  - **OPEN 2026-12-08:** 477/477 tests và builds PASS; F02/F03/null-entry/M01 đã đóng. F01 còn race start→publish→abort có thể để stdio root/child sống sau host exit. Cần synchronized publication/abort hoặc post-publication recheck + forced-interleaving regression. User đã chọn merge với residual này.
+- [x] T009 Run full verification, whole-branch OCR Delegate + focused security review, fix/re-review findings and update `specs/010-m5-3-mcp-client/tasks.md`, `checklists/requirements.md` and `docs/reviews/2026-12-07-m5-3-ocr-delegate-review.md`.
+  - **RESOLVED 2026-12-10:** F01 được đóng bằng OS-enforced ownership. Windows Job/HandleList và real host-death PASS; Linux fail-fast, root-exits-first và real pdeathsig PASS. Full DEFAULT **523/523**, fresh stdio/http PASS; final scoped review không còn Critical/Important.
 
 ## Phase 6: F01 — OS-enforced process ownership
 
-- [ ] T010 Implement `IOwnedProcess` + Windows Job/HandleList native launcher in `CreatorFlow.Core/Mcp/Processes/` with smoke/stdio/quoting tests in `CreatorFlow.Test/Mcp/WindowsOwnedProcessTests.cs` and `WindowsCommandLineTests.cs`.
-- [ ] T011 Prove real host-death, nested-job and handle isolation in `CreatorFlow.McpTestServer/` and `CreatorFlow.Test/Mcp/{WindowsOwnedProcessTests,WindowsHostDeathTests}.cs`.
-- [ ] T012 Integrate `IOwnedProcess` into `CreatorFlow.Core/Mcp/DirectStdioClientTransport.cs` and completion-safe lifecycle paths with regressions in `CreatorFlow.Test/Mcp/`.
-- [ ] T013 Implement Linux `setsid`/`setpriv` fail-fast launcher in `CreatorFlow.Core/Mcp/Processes/` and `CreatorFlow.Test/Mcp/LinuxProcessLauncherTests.cs`.
-- [ ] T014 Run full DEFAULT verification, fresh dual-transport acceptance, whole-branch/native security review and close F01 in `specs/010-m5-3-mcp-client/` and `docs/reviews/2026-12-07-m5-3-ocr-delegate-review.md`.
+- [x] T010 Implement `IOwnedProcess` + Windows Job/HandleList native launcher in `CreatorFlow.Core/Mcp/Processes/` with smoke/stdio/quoting tests in `CreatorFlow.Test/Mcp/WindowsOwnedProcessTests.cs` and `WindowsCommandLineTests.cs`.
+- [x] T011 Prove real host-death, nested-job and handle isolation in `CreatorFlow.McpTestServer/` and `CreatorFlow.Test/Mcp/{WindowsOwnedProcessTests,WindowsHostDeathTests}.cs`.
+- [x] T012 Integrate `IOwnedProcess` into `CreatorFlow.Core/Mcp/DirectStdioClientTransport.cs` and completion-safe lifecycle paths with regressions in `CreatorFlow.Test/Mcp/`.
+- [x] T013 Implement Linux `setsid`/`setpriv` fail-fast launcher in `CreatorFlow.Core/Mcp/Processes/` and `CreatorFlow.Test/Mcp/LinuxProcessLauncherTests.cs`.
+- [x] T014 Run full DEFAULT verification, fresh dual-transport acceptance, whole-branch/native security review and close F01 in `specs/010-m5-3-mcp-client/` and `docs/reviews/2026-12-07-m5-3-ocr-delegate-review.md`.
 
 **Checkpoint**: Windows host-death không còn root/descendants sống sót; Linux thiếu prerequisites fail-fast; T009/SC-006 chỉ được đóng sau independent review.
 

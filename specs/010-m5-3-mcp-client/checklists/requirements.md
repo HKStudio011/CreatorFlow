@@ -36,3 +36,13 @@
 - Builder calls được liệt kê tường minh để user rà cùng bản cuối sau builder check.
 - Independent builder check 2026-12-07: **nothing important left**.
 - Checklist này chỉ đánh giá requirements quality, không đánh dấu implementation hoàn thành.
+
+## F01 OS-enforced Ownership Convergence (2026-12-10)
+
+- [x] T010–T014 implemented with task review gates; earlier managed approaches were superseded
+- [x] Windows atomic Job/HandleList assignment, native cleanup and real host-death evidence
+- [x] Linux fail-fast prerequisites, bounded probe, root-exits-first cleanup and real pdeathsig evidence
+- [x] Full DEFAULT suite **523/523**, fresh stdio/http real-model acceptances and recursive secret scans
+- [x] npm + Windows/Linux builds **0 errors**; existing NU1903 advisory documented
+- [x] Final scoped review: all findings **ADDRESSED**, no new Critical/Important breakage
+- [x] T009/F01 và SC-006 được đóng; Linux best-effort limitations và deferred minors được ghi rõ
