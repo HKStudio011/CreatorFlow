@@ -74,12 +74,9 @@ internal sealed class DotNetOwnedProcess : IOwnedProcess
             if (_disposed) return;
             try
             {
-                if (!_process.HasExited)
-                {
-                    KillProcessGroup();
-                    if (!WaitForExit(Timeout.InfiniteTimeSpan))
-                        throw new IOException("The owned Linux process did not exit after its process group was killed.");
-                }
+                KillProcessGroup();
+                if (!_process.HasExited && !WaitForExit(Timeout.InfiniteTimeSpan))
+                    throw new IOException("The owned Linux process did not exit after its process group was killed.");
             }
             finally
             {

@@ -1,0 +1,16 @@
+  Determining projects to restore...
+D:\Code\CreatorFlow\CreatorFlow.UI\CreatorFlow.UI.csproj : warning NU1903: Package 'Microsoft.Extensions.Validation' 10.0.15 has a known high severity vulnerability, https://github.com/advisories/GHSA-rqwp-67g9-2w53 [D:\Code\CreatorFlow\CreatorFlow.App\CreatorFlow.App.csproj]
+  All projects are up-to-date for restore.
+D:\Code\CreatorFlow\CreatorFlow.UI\CreatorFlow.UI.csproj : warning NU1903: Package 'Microsoft.Extensions.Validation' 10.0.15 has a known high severity vulnerability, https://github.com/advisories/GHSA-rqwp-67g9-2w53
+  CreatorFlow.Core -> D:\Code\CreatorFlow\CreatorFlow.Core\bin\Debug\net10.0\CreatorFlow.Core.dll
+  CreatorFlow.UI -> D:\Code\CreatorFlow\CreatorFlow.UI\bin\Debug\net10.0\CreatorFlow.UI.dll
+  XAML source generation is enabled (MauiXamlInflator=SourceGen). This generates C# code from XAML at compile time for better performance. To disable, remove the MauiXamlInflator line from your .csproj file (reverts to configuration-based defaults: Runtime in Debug, XamlC in Release).
+  CreatorFlow.App -> D:\Code\CreatorFlow\CreatorFlow.App\bin\Debug\net10.0-windows10.0.19041.0\win-x64\CreatorFlow.App.dll
+
+Build succeeded.
+
+D:\Code\CreatorFlow\CreatorFlow.UI\CreatorFlow.UI.csproj : warning NU1903: Package 'Microsoft.Extensions.Validation' 10.0.15 has a known high severity vulnerability, https://github.com/advisories/GHSA-rqwp-67g9-2w53
+    1 Warning(s)
+    0 Error(s)
+
+Time Elapsed 00:00:17.99

@@ -1,0 +1,18 @@
+Running tests from D:\Code\CreatorFlow\CreatorFlow.Test\bin\Debug\net10.0\CreatorFlow.Test.dll (net10.0|x64)
+failed CreatorFlow.Test.Mcp.McpLifecycleTests.NonCooperativeStdioInitialization_TimeoutKillsRootAndChildBeforeReturn(owner: "manager") (11s 026ms)
+  from D:\Code\CreatorFlow\CreatorFlow.Test\bin\Debug\net10.0\CreatorFlow.Test.dll (net10.0|x64)
+  Xunit.MicrosoftTestingPlatform.XunitException: System.Threading.Tasks.TaskCanceledException : A task was canceled.
+    at CreatorFlow.Test.Mcp.McpLifecycleTests.ReadProcessIdsAsync(String path, CancellationToken cancellationToken) in D:\Code\CreatorFlow\CreatorFlow.Test\Mcp\McpLifecycleTests.cs:1397
+    at CreatorFlow.Test.Mcp.McpLifecycleTests.NonCooperativeStdioInitialization_TimeoutKillsRootAndChildBeforeReturn(String owner) in D:\Code\CreatorFlow\CreatorFlow.Test\Mcp\McpLifecycleTests.cs:389
+    at CreatorFlow.Test.Mcp.McpLifecycleTests.NonCooperativeStdioInitialization_TimeoutKillsRootAndChildBeforeReturn(String owner) in D:\Code\CreatorFlow\CreatorFlow.Test\Mcp\McpLifecycleTests.cs:407
+    --- End of stack trace from previous location ---
+D:\Code\CreatorFlow\CreatorFlow.Test\bin\Debug\net10.0\CreatorFlow.Test.dll (net10.0|x64) failed with 1 error(s) (2m 17s 796ms)
+Exit code: 2
+
+Test run summary: Failed!
+  total: 100
+  failed: 1
+  succeeded: 99
+  skipped: 0
+  duration: 2m 21s 363ms
+Test run completed with non-success exit code: 2 (see: https://aka.ms/testingplatform/exitcodes)

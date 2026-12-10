@@ -1,5 +1,6 @@
 using System.ComponentModel;
 using System.Diagnostics;
+using System.Runtime.InteropServices;
 using System.Text;
 using CreatorFlow.Core.Mcp;
 using CreatorFlow.Core.Mcp.Processes;
@@ -314,6 +315,147 @@ public class LinuxProcessLauncherTests
     }
 
     [Fact]
+    public async Task DisposeAsync_RootExitsFirst_KillsSameGroupChildBeforeDisposed()
+    {
+        if (!OperatingSystem.IsLinux()) return;
+        var ct = TestContext.Current.CancellationToken;
+        var pidFile = Path.Combine(Path.GetTempPath(), "cf-linux-root-first-" + Guid.NewGuid().ToString("N") + ".pid");
+        var options = CreateOptions();
+        options.Command = "/bin/sh";
+        options.Arguments = ["-c", "sleep 30 & echo $! > \"$1\"; cat >/dev/null", "sh", pidFile];
+        options.ShutdownTimeout = TimeSpan.FromSeconds(10);
+        IOwnedProcess? process = null;
+        var childId = 0;
+        var disposedWhileChildWasRunning = false;
+        var transport = new DirectStdioClientTransport(options, started => process = started);
+        transport.Disposed += _ =>
+        {
+            if (childId > 0) disposedWhileChildWasRunning = IsLinuxProcessRunning(childId);
+        };
+
+        try
+        {
+            _ = await transport.ConnectAsync(ct);
+            Assert.NotNull(process);
+            childId = await ReadLinuxPidFileAsync(pidFile, ct);
+            Assert.Equal(process.Id, ReadProcStat(childId).ProcessGroup);
+            Assert.True(IsLinuxProcessRunning(childId), $"Same-group child PID {childId} did not survive until cleanup.");
+
+            await transport.DisposeAsync(ct);
+
+            Assert.False(
+                disposedWhileChildWasRunning,
+                $"Cleanup published Disposed while same-group child PID {childId} was still running.");
+            await AssertLinuxProcessExitedAsync(childId, ct);
+        }
+        finally
+        {
+            try { await transport.DisposeAsync(CancellationToken.None); }
+            catch { }
+            if (process is not null && childId > 0) CleanupOwnedLinuxGroup(process.Id, childId);
+            if (File.Exists(pidFile)) File.Delete(pidFile);
+        }
+    }
+
+    [Fact]
+    public async Task HostDeath_WithoutManagedCleanup_DirectRootExitsBeforeFixtureCleanup()
+    {
+        if (!OperatingSystem.IsLinux()) return;
+        var ct = TestContext.Current.CancellationToken;
+        var stateDirectory = Path.Combine(Path.GetTempPath(), "cf-linux-host-death-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(stateDirectory);
+        var applicationPath = ResolveLinuxServerApplicationPath();
+        var startInfo = new ProcessStartInfo
+        {
+            FileName = applicationPath,
+            WorkingDirectory = Path.GetDirectoryName(applicationPath)!,
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+        };
+        startInfo.ArgumentList.Add("--linux-ownership-monitor");
+        startInfo.ArgumentList.Add(stateDirectory);
+        using var monitor = new Process { StartInfo = startInfo };
+        var monitorStarted = false;
+        var hostId = 0;
+        var rootId = 0;
+        var controlId = 0;
+        Task<string>? stderr = null;
+
+        try
+        {
+            monitorStarted = monitor.Start();
+            Assert.True(monitorStarted, "Could not start the real Linux ownership monitor.");
+            stderr = monitor.StandardError.ReadToEndAsync(CancellationToken.None);
+            var ready = await monitor.StandardOutput.ReadLineAsync(ct).AsTask()
+                .WaitAsync(TimeSpan.FromSeconds(15), ct);
+            hostId = await ReadLinuxPidFileAsync(Path.Combine(stateDirectory, "host.pid"), ct);
+            Assert.Equal($"MONITOR_READY {monitor.Id} {hostId}", ready);
+            rootId = await ReadLinuxPidFileAsync(Path.Combine(stateDirectory, "owned-root.pid"), ct);
+            controlId = await ReadLinuxPidFileAsync(Path.Combine(stateDirectory, "setsid-only-control.pid"), ct);
+            await WaitForLinuxRootReadyAsync(stateDirectory, ct);
+            var rootSelfId = await ReadLinuxPidFileAsync(Path.Combine(stateDirectory, "owned-root-self.pid"), ct);
+            Assert.Equal(rootId, rootSelfId);
+            var parentDeathSignal = int.Parse(await File.ReadAllTextAsync(
+                Path.Combine(stateDirectory, "owned-root.pdeathsig"), ct));
+            Assert.Equal(9, parentDeathSignal);
+            await WaitForProcessNameAsync(controlId, "sleep", ct);
+            Assert.Equal(rootId, ReadProcStat(rootId).ProcessGroup);
+            Assert.Equal(controlId, ReadProcStat(controlId).ProcessGroup);
+            Assert.True(IsLinuxProcessRunning(hostId), $"Helper host PID {hostId} was not alive before host death.");
+            Assert.True(IsLinuxProcessRunning(rootId), $"Direct root PID {rootId} was not alive before host death.");
+            Assert.True(IsLinuxProcessRunning(controlId), $"Setsid-only control PID {controlId} was not alive before host death.");
+
+            Assert.Equal(0, kill(hostId, 9));
+
+            var hostWait = await ReadLinuxWaitStatusAsync(Path.Combine(stateDirectory, "host.wait-status"), ct);
+            Assert.Equal(hostId, hostWait.ProcessId);
+            Assert.Equal(9, hostWait.Status & 0x7f);
+            (int ProcessId, int Status) rootWait;
+            try
+            {
+                rootWait = await ReadLinuxWaitStatusAsync(Path.Combine(stateDirectory, "owned-root.wait-status"), ct);
+            }
+            catch (OperationCanceledException error)
+            {
+                throw new InvalidOperationException(
+                    $"Direct root PID {rootId} did not exit after helper host death. " +
+                    $"running={IsLinuxProcessRunning(rootId)}, PR_GET_PDEATHSIG={parentDeathSignal}.",
+                    error);
+            }
+            Assert.Equal(rootId, rootWait.ProcessId);
+            Assert.Equal(9, rootWait.Status & 0x7f);
+            await AssertLinuxProcessExitedAsync(rootId, ct);
+            Assert.True(
+                IsLinuxProcessRunning(controlId),
+                $"Setsid-only control PID {controlId} also exited, so PR_SET_PDEATHSIG was not isolated as the root-death cause.");
+        }
+        finally
+        {
+            if (hostId > 0 && IsLinuxProcessRunning(hostId)) _ = kill(hostId, 9);
+            if (monitorStarted)
+            {
+                try
+                {
+                    if (!monitor.HasExited) _ = kill(monitor.Id, 9);
+                }
+                catch (InvalidOperationException) { }
+                try { await monitor.WaitForExitAsync(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(5), CancellationToken.None); }
+                catch { }
+            }
+            if (rootId > 0) CleanupOwnedLinuxGroup(rootId, rootId);
+            if (controlId > 0) CleanupOwnedLinuxGroup(controlId, controlId);
+            if (stderr is not null)
+            {
+                try { await stderr.WaitAsync(TimeSpan.FromSeconds(1), CancellationToken.None); }
+                catch { }
+            }
+            if (Directory.Exists(stateDirectory)) Directory.Delete(stateDirectory, recursive: true);
+        }
+    }
+
+    [Fact]
     public async Task HttpFactory_DoesNotInvokeLinuxStdioPrerequisites()
     {
         var expected = new IOException("stop after HTTP transport selection");
@@ -382,6 +524,96 @@ public class LinuxProcessLauncherTests
             await Task.Delay(50, timeout.Token);
         }
     }
+
+    private static async Task WaitForLinuxRootReadyAsync(string stateDirectory, CancellationToken cancellationToken)
+    {
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        timeout.CancelAfter(TimeSpan.FromSeconds(10));
+        var readyPath = Path.Combine(stateDirectory, "owned-root.ready");
+        var errorPath = Path.Combine(stateDirectory, "owned-root.error");
+        while (!File.Exists(readyPath))
+        {
+            if (File.Exists(errorPath))
+                throw new InvalidOperationException(await File.ReadAllTextAsync(errorPath, timeout.Token));
+            await Task.Delay(25, timeout.Token);
+        }
+    }
+
+    private static async Task WaitForLinuxFileAsync(string path, CancellationToken cancellationToken)
+    {
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        timeout.CancelAfter(TimeSpan.FromSeconds(10));
+        while (!File.Exists(path)) await Task.Delay(25, timeout.Token);
+    }
+
+    private static async Task<int> ReadLinuxPidFileAsync(string path, CancellationToken cancellationToken)
+    {
+        await WaitForLinuxFileAsync(path, cancellationToken);
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        timeout.CancelAfter(TimeSpan.FromSeconds(10));
+        while (true)
+        {
+            var text = await File.ReadAllTextAsync(path, timeout.Token);
+            if (int.TryParse(text, out var processId) && processId > 0) return processId;
+            await Task.Delay(25, timeout.Token);
+        }
+    }
+
+    private static async Task<(int ProcessId, int Status)> ReadLinuxWaitStatusAsync(
+        string path,
+        CancellationToken cancellationToken)
+    {
+        await WaitForLinuxFileAsync(path, cancellationToken);
+        var parts = (await File.ReadAllTextAsync(path, cancellationToken)).Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        Assert.Equal(2, parts.Length);
+        return (int.Parse(parts[0]), int.Parse(parts[1]));
+    }
+
+    private static bool IsLinuxProcessRunning(int processId)
+    {
+        try
+        {
+            return ReadProcStat(processId).State != 'Z';
+        }
+        catch (Exception error) when (error is FileNotFoundException or DirectoryNotFoundException)
+        {
+            return false;
+        }
+    }
+
+    private static void CleanupOwnedLinuxGroup(int rootId, int knownGroupMemberId)
+    {
+        try
+        {
+            if (ReadProcStat(knownGroupMemberId).ProcessGroup == rootId) _ = kill(-rootId, 9);
+        }
+        catch (Exception error) when (error is FileNotFoundException or DirectoryNotFoundException)
+        {
+            // The owned process or group member already exited.
+        }
+    }
+
+    private static string ResolveLinuxServerApplicationPath()
+    {
+        var directory = new DirectoryInfo(AppContext.BaseDirectory);
+        var configuration = directory.Parent?.Name ?? "Debug";
+        for (var current = directory; current is not null; current = current.Parent)
+        {
+            if (!File.Exists(Path.Combine(current.FullName, "CreatorFlow.slnx"))) continue;
+            var path = Path.Combine(
+                current.FullName,
+                "CreatorFlow.McpTestServer",
+                "bin",
+                configuration,
+                "net10.0",
+                "CreatorFlow.McpTestServer");
+            return File.Exists(path) ? path : throw new FileNotFoundException("The Linux ownership host apphost was not built.", path);
+        }
+        throw new DirectoryNotFoundException("Could not locate the repository root from the test output directory.");
+    }
+
+    [DllImport("libc", SetLastError = true)]
+    private static extern int kill(int pid, int sig);
 
     private static StdioClientTransportOptions CreateOptions() => new()
     {

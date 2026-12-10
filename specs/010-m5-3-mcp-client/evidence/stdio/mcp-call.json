@@ -1,16 +1,16 @@
 {
-  "id": "52c2757d4f674a7bbf82d6945926886b",
+  "id": "86af5c6e493943d194d6dcf6cc52ef75",
   "serverId": "acceptance",
   "originalName": "echo",
   "exposedId": "mcp__acceptance__echo",
-  "sessionId": "5fdefc8c2a014a47b3b5392975591ae0",
+  "sessionId": "5bb4390a18104abe9b5cd6fb32687b7b",
   "automationRunId": null,
   "status": "done",
-  "startedUtc": "2026-12-10T03:28:03.8576251Z",
-  "completedUtc": "2026-12-10T03:28:03.9305145Z",
-  "durationMs": 73,
-  "argumentsPreview": "{\u0022text\u0022:\u0022real-mcp-echo:m53-stdio-20261210032746-53f8d6f4444a\u0022}",
-  "resultPreview": "{\u0022Text\u0022:\u0022real-mcp-echo:m53-stdio-20261210032746-53f8d6f4444a\u0022,\u0022Annotations\u0022:null,\u0022AdditionalProperties\u0022:null}",
+  "startedUtc": "2026-12-10T07:30:27.2310156Z",
+  "completedUtc": "2026-12-10T07:30:27.4990838Z",
+  "durationMs": 272,
+  "argumentsPreview": "{\u0022text\u0022:\u0022real-mcp-echo:m53-stdio-20261210072940-0bfcbb3395ab\u0022}",
+  "resultPreview": "{\u0022Text\u0022:\u0022real-mcp-echo:m53-stdio-20261210072940-0bfcbb3395ab\u0022,\u0022Annotations\u0022:null,\u0022AdditionalProperties\u0022:null}",
   "errorCategory": null,
   "errorMessage": null
 }

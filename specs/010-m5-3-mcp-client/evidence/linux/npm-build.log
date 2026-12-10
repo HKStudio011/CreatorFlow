@@ -1,0 +1,11 @@
+npm notice run vite-project@0.0.0 build
+npm notice run tsc && vite build
+[36mvite v8.1.5 [32mbuilding client environment for production...[36m[39m
+[2K
+transforming...Γ£ô 4 modules transformed.
+rendering chunks...
+computing gzip size...
+../wwwroot/build/assets/styles.css  11.95 kB Γöé gzip:  4.20 kB
+../wwwroot/build/assets/main.js     78.96 kB Γöé gzip: 27.97 kB
+
+[32mΓ£ô built in 782ms[39m

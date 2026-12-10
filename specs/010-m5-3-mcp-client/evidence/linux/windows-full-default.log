@@ -1,0 +1,9 @@
+Running tests from D:\Code\CreatorFlow\CreatorFlow.Test\bin\Debug\net10.0\CreatorFlow.Test.dll (net10.0|x64)
+D:\Code\CreatorFlow\CreatorFlow.Test\bin\Debug\net10.0\CreatorFlow.Test.dll (net10.0|x64) passed (1m 38s 344ms)
+
+Test run summary: Passed!
+  total: 523
+  failed: 0
+  succeeded: 523
+  skipped: 0
+  duration: 1m 39s 048ms

@@ -1,0 +1,15 @@
+{
+  "status": "PASS",
+  "windowsFixtureProcessCount": 0,
+  "wslFixtureProcessCount": 0,
+  "redRootFirstChildPid": 2894,
+  "redRootFirstChildProcEntryPresent": false,
+  "redHostDeathRootPid": 5865,
+  "redHostDeathRootProcEntryPresent": false,
+  "freshStdioRootPid": 22816,
+  "freshStdioObservedChildPid": 38876,
+  "freshStdioRootAndChildrenExited": true,
+  "freshHttpServerPid": 41068,
+  "freshHttpServerExited": true,
+  "manualTerminationRequired": false
+}

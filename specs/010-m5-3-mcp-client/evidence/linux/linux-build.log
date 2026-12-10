@@ -1,0 +1,16 @@
+  Determining projects to restore...
+D:\Code\CreatorFlow\CreatorFlow.UI\CreatorFlow.UI.csproj : warning NU1903: Package 'Microsoft.Extensions.Validation' 10.0.15 has a known high severity vulnerability, https://github.com/advisories/GHSA-rqwp-67g9-2w53 [D:\Code\CreatorFlow\CreatorFlow.App.Linux\CreatorFlow.App.Linux.csproj]
+  All projects are up-to-date for restore.
+D:\Code\CreatorFlow\CreatorFlow.UI\CreatorFlow.UI.csproj : warning NU1903: Package 'Microsoft.Extensions.Validation' 10.0.15 has a known high severity vulnerability, https://github.com/advisories/GHSA-rqwp-67g9-2w53
+  CreatorFlow.Core -> D:\Code\CreatorFlow\CreatorFlow.Core\bin\Debug\net10.0\CreatorFlow.Core.dll
+  CreatorFlow.UI -> D:\Code\CreatorFlow\CreatorFlow.UI\bin\Debug\net10.0\CreatorFlow.UI.dll
+  CreatorFlow.App.Linux -> D:\Code\CreatorFlow\CreatorFlow.App.Linux\bin\Debug\net10.0\CreatorFlow.App.Linux.dll
+
+Build succeeded.
+
+D:\Code\CreatorFlow\CreatorFlow.UI\CreatorFlow.UI.csproj : warning NU1903: Package 'Microsoft.Extensions.Validation' 10.0.15 has a known high severity vulnerability, https://github.com/advisories/GHSA-rqwp-67g9-2w53 [D:\Code\CreatorFlow\CreatorFlow.App.Linux\CreatorFlow.App.Linux.csproj]
+D:\Code\CreatorFlow\CreatorFlow.UI\CreatorFlow.UI.csproj : warning NU1903: Package 'Microsoft.Extensions.Validation' 10.0.15 has a known high severity vulnerability, https://github.com/advisories/GHSA-rqwp-67g9-2w53
+    2 Warning(s)
+    0 Error(s)
+
+Time Elapsed 00:00:22.20

@@ -21,6 +21,24 @@ if (args.Length >= 1 && args[0] == "--ownership-host")
     return;
 }
 
+if (args.Length >= 1 && args[0] == "--linux-ownership-monitor")
+{
+    await OwnershipAcceptance.RunLinuxMonitorAsync(args);
+    return;
+}
+
+if (args.Length >= 1 && args[0] == "--linux-ownership-host")
+{
+    await OwnershipAcceptance.RunLinuxHostAsync(args);
+    return;
+}
+
+if (args.Length >= 1 && args[0] == "--linux-owned-root")
+{
+    await OwnershipAcceptance.RunLinuxOwnedRootAsync(args);
+    return;
+}
+
 if (args.Length >= 1 && args[0] == "--ownership-root")
 {
     await OwnershipAcceptance.RunRootAsync(args);
@@ -148,6 +166,134 @@ internal static class OwnershipAcceptance
     private static readonly List<IDisposable> s_keepAlive = [];
     private static WindowsOwnedProcess? s_root;
     private static McpClient? s_client;
+
+    internal static async Task RunLinuxMonitorAsync(string[] args)
+    {
+        if (args.Length != 2) throw new ArgumentException("linux-ownership-monitor requires a state directory.");
+        var stateDirectory = args[1];
+        Directory.CreateDirectory(stateDirectory);
+        if (OwnershipNative.prctl_set(36, (IntPtr)1, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero) != 0)
+            throw new Win32Exception(Marshal.GetLastWin32Error(), "Could not enable PR_SET_CHILD_SUBREAPER.");
+        var applicationPath = Environment.ProcessPath ?? throw new InvalidOperationException("No test server apphost.");
+        var startInfo = new System.Diagnostics.ProcessStartInfo
+        {
+            FileName = applicationPath,
+            WorkingDirectory = Path.GetDirectoryName(applicationPath)!,
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+        };
+        startInfo.ArgumentList.Add("--linux-ownership-host");
+        startInfo.ArgumentList.Add(stateDirectory);
+        var host = System.Diagnostics.Process.Start(startInfo) ??
+                   throw new InvalidOperationException("Could not start the Linux ownership host.");
+        _ = host.StandardOutput.ReadToEndAsync(CancellationToken.None);
+        _ = host.StandardError.ReadToEndAsync(CancellationToken.None);
+        WriteAtomic(
+            Path.Combine(stateDirectory, "host.pid"),
+            host.Id.ToString(CultureInfo.InvariantCulture));
+        Console.WriteLine($"MONITOR_READY {Environment.ProcessId} {host.Id}");
+        await Console.Out.FlushAsync();
+        await WaitForFileAsync(Path.Combine(stateDirectory, "owned-root.pid"));
+        var rootId = int.Parse(
+            await File.ReadAllTextAsync(Path.Combine(stateDirectory, "owned-root.pid")),
+            CultureInfo.InvariantCulture);
+
+        while (true)
+        {
+            var exitedId = OwnershipNative.waitpid(-1, out var status, 0);
+            if (exitedId < 0)
+                throw new Win32Exception(Marshal.GetLastWin32Error(), "Could not wait for an owned Linux process.");
+            if (exitedId == host.Id)
+                WriteAtomic(Path.Combine(stateDirectory, "host.wait-status"), $"{exitedId} {status}");
+            if (exitedId == rootId)
+            {
+                WriteAtomic(Path.Combine(stateDirectory, "owned-root.wait-status"), $"{exitedId} {status}");
+                break;
+            }
+        }
+
+        // Observation/reaping only: no process termination or managed ownership cleanup happens here.
+        await Task.Delay(Timeout.InfiniteTimeSpan);
+        GC.KeepAlive(host);
+    }
+
+    internal static async Task RunLinuxHostAsync(string[] args)
+    {
+        if (args.Length != 2) throw new ArgumentException("linux-ownership-host requires a state directory.");
+        var stateDirectory = args[1];
+        Directory.CreateDirectory(stateDirectory);
+        var applicationPath = Environment.ProcessPath ?? throw new InvalidOperationException("No test server apphost.");
+        var rootOptions = new StdioClientTransportOptions
+        {
+            Command = applicationPath,
+            Arguments = ["--linux-owned-root", stateDirectory],
+            WorkingDirectory = stateDirectory,
+            InheritEnvironmentVariables = false,
+            EnvironmentVariables = StdioClientTransportOptions.GetDefaultEnvironmentVariables(),
+        };
+        rootOptions.EnvironmentVariables["DOTNET_ROOT"] = Path.GetFullPath(Path.Combine(
+            RuntimeEnvironment.GetRuntimeDirectory(), "..", "..", ".."));
+        var root = OwnedProcessFactory.Create(rootOptions);
+        WriteAtomic(
+            Path.Combine(stateDirectory, "owned-root.pid"),
+            root.Id.ToString(CultureInfo.InvariantCulture));
+        var controlStartInfo = new System.Diagnostics.ProcessStartInfo
+        {
+            FileName = "setsid",
+            WorkingDirectory = stateDirectory,
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            RedirectStandardInput = true,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+        };
+        controlStartInfo.Environment.Clear();
+        foreach (var pair in StdioClientTransportOptions.GetDefaultEnvironmentVariables())
+            controlStartInfo.Environment[pair.Key] = pair.Value;
+        controlStartInfo.ArgumentList.Add("setpriv");
+        controlStartInfo.ArgumentList.Add("--");
+        controlStartInfo.ArgumentList.Add("/bin/sleep");
+        controlStartInfo.ArgumentList.Add("300");
+        var control = System.Diagnostics.Process.Start(controlStartInfo) ??
+                      throw new InvalidOperationException("Could not start the setsid-only control process.");
+        WriteAtomic(
+            Path.Combine(stateDirectory, "setsid-only-control.pid"),
+            control.Id.ToString(CultureInfo.InvariantCulture));
+        Console.WriteLine($"HOST_READY {Environment.ProcessId}");
+        await Console.Out.FlushAsync();
+
+        // Deliberately no using/finally: the regression forcibly kills this host without managed cleanup.
+        await Task.Delay(Timeout.InfiniteTimeSpan);
+        GC.KeepAlive(root);
+        GC.KeepAlive(control);
+    }
+
+    internal static async Task RunLinuxOwnedRootAsync(string[] args)
+    {
+        if (args.Length != 2) throw new ArgumentException("linux-owned-root requires a state directory.");
+        var stateDirectory = args[1];
+        try
+        {
+            var parentDeathSignal = -1;
+            if (OwnershipNative.prctl(2, ref parentDeathSignal, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero) != 0)
+                throw new Win32Exception(Marshal.GetLastWin32Error(), "Could not read PR_GET_PDEATHSIG.");
+            WriteAtomic(
+                Path.Combine(stateDirectory, "owned-root-self.pid"),
+                Environment.ProcessId.ToString(CultureInfo.InvariantCulture));
+            WriteAtomic(
+                Path.Combine(stateDirectory, "owned-root.pdeathsig"),
+                parentDeathSignal.ToString(CultureInfo.InvariantCulture));
+            WriteAtomic(Path.Combine(stateDirectory, "owned-root.ready"), "ready");
+            await Task.Delay(Timeout.InfiniteTimeSpan);
+        }
+        catch (Exception error)
+        {
+            WriteAtomic(Path.Combine(stateDirectory, "owned-root.error"), error.ToString());
+            throw;
+        }
+    }
 
     internal static async Task RunHostAsync(string[] args)
     {
@@ -649,6 +795,15 @@ internal static class OwnershipNative
 
     [DllImport("kernel32.dll")]
     internal static extern uint GetProcessIdOfThread(SafeKernelHandle hThread);
+
+    [DllImport("libc", SetLastError = true)]
+    internal static extern int prctl(int option, ref int signal, IntPtr arg3, IntPtr arg4, IntPtr arg5);
+
+    [DllImport("libc", EntryPoint = "prctl", SetLastError = true)]
+    internal static extern int prctl_set(int option, IntPtr arg2, IntPtr arg3, IntPtr arg4, IntPtr arg5);
+
+    [DllImport("libc", SetLastError = true)]
+    internal static extern int waitpid(int pid, out int status, int options);
 
     [DllImport("kernel32.dll", EntryPoint = "CreateProcessW", CharSet = CharSet.Unicode, SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
