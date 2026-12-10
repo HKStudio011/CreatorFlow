@@ -193,6 +193,86 @@ public class LinuxProcessLauncherTests
         });
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task CreateLinux_ProbeKillOrPostKillWaitFailure_PreservesCauseWithoutInfiniteWait(
+        bool failKill)
+    {
+        var failure = new InvalidOperationException(failKill
+            ? "controlled probe kill failure"
+            : "controlled post-kill wait failure");
+        var probeProcess = new ControlledProbeProcess
+        {
+            KillFailure = failKill ? failure : null,
+            PostKillWaitFailure = failKill ? null : failure,
+        };
+        var probe = new LinuxProcessLauncher.SystemPrerequisitesProbe(
+            new ControlledProbeProcessFactory(probeProcess),
+            timeoutMilliseconds: 25);
+        var launchCount = 0;
+
+        var starting = Task.Run(() => OwnedProcessFactory.CreateLinux(
+            CreateOptions(),
+            probe,
+            _ =>
+            {
+                launchCount++;
+                return null;
+            }));
+        var error = await Assert.ThrowsAsync<LinuxPrerequisitesException>(
+            () => starting.WaitAsync(TimeSpan.FromSeconds(2), TestContext.Current.CancellationToken));
+
+        var probeError = Assert.IsType<IOException>(error.InnerException);
+        Assert.Same(failure, probeError.InnerException);
+        Assert.DoesNotContain(Timeout.Infinite, probeProcess.WaitTimeouts);
+        Assert.Equal(1, probeProcess.KillCount);
+        Assert.Equal(0, launchCount);
+    }
+
+    [Fact]
+    public async Task CreateLinux_ProbeStdioDrainTimeout_IsBoundedAndSkipsLaunch()
+    {
+        var probeProcess = new ControlledProbeProcess
+        {
+            InitialWaitResult = true,
+        };
+        var probe = new LinuxProcessLauncher.SystemPrerequisitesProbe(
+            new ControlledProbeProcessFactory(probeProcess),
+            timeoutMilliseconds: 25);
+        var launchCount = 0;
+        var starting = Task.Run(() => OwnedProcessFactory.CreateLinux(
+            CreateOptions(),
+            probe,
+            _ =>
+            {
+                launchCount++;
+                return null;
+            }));
+
+        LinuxPrerequisitesException error;
+        try
+        {
+            error = await Assert.ThrowsAsync<LinuxPrerequisitesException>(
+                () => starting.WaitAsync(TimeSpan.FromSeconds(2), TestContext.Current.CancellationToken));
+        }
+        finally
+        {
+            probeProcess.ReleaseDrain();
+            try { await starting.WaitAsync(TimeSpan.FromSeconds(1), CancellationToken.None); }
+            catch (Exception)
+            {
+                // RED cleanup observes the legacy path after releasing its drain gate; assertion stays primary.
+            }
+        }
+
+        var probeError = Assert.IsType<IOException>(error.InnerException);
+        Assert.IsType<TimeoutException>(probeError.InnerException);
+        Assert.DoesNotContain(Timeout.Infinite, probeProcess.WaitTimeouts);
+        Assert.Equal(0, probeProcess.KillCount);
+        Assert.Equal(0, launchCount);
+    }
+
     [Fact]
     public async Task Start_RealLinuxSleep_DirectRootOwnsSessionAndProcessGroup()
     {
@@ -315,6 +395,70 @@ public class LinuxProcessLauncherTests
             ["PATH"] = "/usr/bin:/bin",
         },
     };
+
+    private sealed class ControlledProbeProcessFactory(ControlledProbeProcess process) : ILinuxProbeProcessFactory
+    {
+        private int _createCount;
+
+        public ILinuxProbeProcess Create(ProcessStartInfo startInfo)
+        {
+            if (Interlocked.Increment(ref _createCount) != 1)
+                throw new InvalidOperationException("Unexpected additional probe process.");
+            return process;
+        }
+    }
+
+    private sealed class ControlledProbeProcess : ILinuxProbeProcess
+    {
+        private readonly TaskCompletionSource<string> _standardOutput =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly TaskCompletionSource<string> _standardError =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private int _waitCount;
+
+        internal bool InitialWaitResult { get; init; }
+
+        internal bool PostKillExits { get; init; }
+
+        internal Exception? KillFailure { get; init; }
+
+        internal Exception? PostKillWaitFailure { get; init; }
+
+        internal List<int> WaitTimeouts { get; } = [];
+
+        internal int KillCount { get; private set; }
+
+        public int ExitCode => 1;
+
+        public bool Start() => true;
+
+        public Task<string> ReadStandardOutputToEndAsync() => _standardOutput.Task;
+
+        public Task<string> ReadStandardErrorToEndAsync() => _standardError.Task;
+
+        public bool WaitForExit(int milliseconds)
+        {
+            WaitTimeouts.Add(milliseconds);
+            _waitCount++;
+            if (_waitCount == 1) return InitialWaitResult;
+            if (PostKillWaitFailure is not null) throw PostKillWaitFailure;
+            return PostKillExits;
+        }
+
+        public void Kill()
+        {
+            KillCount++;
+            if (KillFailure is not null) throw KillFailure;
+        }
+
+        internal void ReleaseDrain()
+        {
+            _standardOutput.TrySetResult("");
+            _standardError.TrySetResult("");
+        }
+
+        public void Dispose() { }
+    }
 
     private sealed class FakeProbe(LinuxPrerequisitesProbeResult result) : ILinuxPrerequisitesProbe
     {

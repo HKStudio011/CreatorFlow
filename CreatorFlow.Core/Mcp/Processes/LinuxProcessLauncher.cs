@@ -18,6 +18,28 @@ internal interface ILinuxPrerequisitesProbe
     LinuxPrerequisitesProbeResult Probe();
 }
 
+/// <summary>Factory boundary for Linux probe processes.</summary>
+internal interface ILinuxProbeProcessFactory
+{
+    ILinuxProbeProcess Create(ProcessStartInfo startInfo);
+}
+
+/// <summary>Bounded operations required from one Linux probe process.</summary>
+internal interface ILinuxProbeProcess : IDisposable
+{
+    int ExitCode { get; }
+
+    bool Start();
+
+    Task<string> ReadStandardOutputToEndAsync();
+
+    Task<string> ReadStandardErrorToEndAsync();
+
+    bool WaitForExit(int milliseconds);
+
+    void Kill();
+}
+
 /// <summary>Builds protected Linux stdio launches without invoking a shell.</summary>
 internal static class LinuxProcessLauncher
 {
@@ -162,9 +184,20 @@ internal static class LinuxProcessLauncher
             new(TaskCreationOptions.RunContinuationsAsynchronously);
     }
 
-    private sealed class SystemPrerequisitesProbe : ILinuxPrerequisitesProbe
+    internal sealed class SystemPrerequisitesProbe : ILinuxPrerequisitesProbe
     {
         internal static readonly SystemPrerequisitesProbe Instance = new();
+        private readonly ILinuxProbeProcessFactory _processFactory;
+        private readonly int _timeoutMilliseconds;
+
+        internal SystemPrerequisitesProbe(
+            ILinuxProbeProcessFactory? processFactory = null,
+            int timeoutMilliseconds = ProbeTimeoutMilliseconds)
+        {
+            if (timeoutMilliseconds <= 0) throw new ArgumentOutOfRangeException(nameof(timeoutMilliseconds));
+            _processFactory = processFactory ?? new DefaultProcessFactory();
+            _timeoutMilliseconds = timeoutMilliseconds;
+        }
 
         public LinuxPrerequisitesProbeResult Probe()
         {
@@ -178,7 +211,7 @@ internal static class LinuxProcessLauncher
                 parentDeathSignalSupported);
         }
 
-        private static bool ProbeCommand(string fileName, params string[] arguments)
+        private bool ProbeCommand(string fileName, params string[] arguments)
         {
             var startInfo = new ProcessStartInfo
             {
@@ -190,7 +223,7 @@ internal static class LinuxProcessLauncher
             };
             foreach (var argument in arguments) startInfo.ArgumentList.Add(argument);
 
-            using var process = new Process { StartInfo = startInfo };
+            using var process = _processFactory.Create(startInfo);
             try
             {
                 if (!process.Start()) return false;
@@ -200,18 +233,115 @@ internal static class LinuxProcessLauncher
                 return false;
             }
 
-            var standardOutput = process.StandardOutput.ReadToEndAsync();
-            var standardError = process.StandardError.ReadToEndAsync();
-            if (!process.WaitForExit(ProbeTimeoutMilliseconds))
+            var standardOutput = process.ReadStandardOutputToEndAsync();
+            var standardError = process.ReadStandardErrorToEndAsync();
+            bool exited;
+            try
             {
-                try { process.Kill(entireProcessTree: true); }
-                catch { }
-                process.WaitForExit();
-                throw new IOException($"Linux prerequisite probe '{fileName}' timed out.");
+                exited = process.WaitForExit(_timeoutMilliseconds);
+            }
+            catch (Exception error)
+            {
+                throw new IOException($"Linux prerequisite probe '{fileName}' wait failed.", error);
             }
 
-            Task.WhenAll(standardOutput, standardError).GetAwaiter().GetResult();
+            if (!exited)
+            {
+                var timeoutError = new TimeoutException(
+                    $"Linux prerequisite probe '{fileName}' exceeded {_timeoutMilliseconds} ms.");
+                var postKillDeadline = Stopwatch.StartNew();
+                try
+                {
+                    process.Kill();
+                }
+                catch (Exception error)
+                {
+                    throw new IOException(
+                        $"Linux prerequisite probe '{fileName}' could not be killed after its timeout.",
+                        error);
+                }
+
+                try
+                {
+                    exited = process.WaitForExit(RemainingMilliseconds(postKillDeadline));
+                }
+                catch (Exception error)
+                {
+                    throw new IOException(
+                        $"Linux prerequisite probe '{fileName}' post-kill wait failed.",
+                        error);
+                }
+
+                if (!exited)
+                {
+                    throw new IOException(
+                        $"Linux prerequisite probe '{fileName}' did not exit within its post-kill deadline.",
+                        new TimeoutException($"Post-kill wait exceeded {_timeoutMilliseconds} ms."));
+                }
+
+                DrainStandardIo(
+                    fileName,
+                    standardOutput,
+                    standardError,
+                    TimeSpan.FromMilliseconds(RemainingMilliseconds(postKillDeadline)));
+                throw new IOException($"Linux prerequisite probe '{fileName}' timed out.", timeoutError);
+            }
+
+            DrainStandardIo(
+                fileName,
+                standardOutput,
+                standardError,
+                TimeSpan.FromMilliseconds(_timeoutMilliseconds));
             return process.ExitCode == 0;
+        }
+
+        private static void DrainStandardIo(
+            string fileName,
+            Task<string> standardOutput,
+            Task<string> standardError,
+            TimeSpan timeout)
+        {
+            try
+            {
+                Task.WhenAll(standardOutput, standardError)
+                    .WaitAsync(timeout)
+                    .GetAwaiter()
+                    .GetResult();
+            }
+            catch (Exception error)
+            {
+                throw new IOException($"Linux prerequisite probe '{fileName}' stdio drain failed or timed out.", error);
+            }
+        }
+
+        private int RemainingMilliseconds(Stopwatch deadline)
+        {
+            var remaining = _timeoutMilliseconds - deadline.Elapsed.TotalMilliseconds;
+            return remaining <= 0 ? 0 : (int)Math.Ceiling(remaining);
+        }
+
+        private sealed class DefaultProcessFactory : ILinuxProbeProcessFactory
+        {
+            public ILinuxProbeProcess Create(ProcessStartInfo startInfo) => new DefaultProcess(startInfo);
+        }
+
+        private sealed class DefaultProcess(ProcessStartInfo startInfo) : ILinuxProbeProcess
+        {
+            private readonly Process _process = new() { StartInfo = startInfo };
+
+            public int ExitCode => _process.ExitCode;
+
+            public bool Start() => _process.Start();
+
+            public Task<string> ReadStandardOutputToEndAsync() => _process.StandardOutput.ReadToEndAsync();
+
+            public Task<string> ReadStandardErrorToEndAsync() => _process.StandardError.ReadToEndAsync();
+
+            public bool WaitForExit(int milliseconds) => _process.WaitForExit(milliseconds);
+
+            public void Kill() => _process.Kill(entireProcessTree: true);
+
+            public void Dispose() => _process.Dispose();
         }
     }
 }
