@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using ModelContextProtocol.Client;
 
 namespace CreatorFlow.Core.Mcp.Processes;
@@ -10,6 +11,12 @@ internal static class OwnedProcessFactory
         ArgumentNullException.ThrowIfNull(options);
         return OperatingSystem.IsWindows()
             ? WindowsOwnedProcess.Start(options)
-            : DotNetOwnedProcess.Start(options);
+            : CreateLinux(options);
     }
+
+    internal static IOwnedProcess CreateLinux(
+        StdioClientTransportOptions options,
+        ILinuxPrerequisitesProbe? probe = null,
+        Func<ProcessStartInfo, Process?>? startProcess = null) =>
+        DotNetOwnedProcess.Start(options, probe, startProcess);
 }
