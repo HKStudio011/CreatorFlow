@@ -6,6 +6,7 @@ public enum ExternalCallAuditStatus
     Done,
     Error,
     Denied,
+    Canceled,
 }
 
 /// <summary>One redacted audit record for an authenticated external MCP tool call.</summary>

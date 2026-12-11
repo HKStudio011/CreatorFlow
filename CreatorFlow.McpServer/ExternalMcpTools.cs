@@ -1,5 +1,6 @@
 using System.ComponentModel;
 using System.Diagnostics;
+using System.Runtime.ExceptionServices;
 using System.Text.Json;
 using CreatorFlow.Core.Agents;
 using CreatorFlow.Core.Canvas;
@@ -157,16 +158,20 @@ public sealed class ExternalMcpTools
 
         string? result = null;
         McpToolError? failure = null;
+        OperationCanceledException? cancellation = null;
+        WorkspaceFiles? files = null;
         try
         {
-            var files = Authorize(settings, tool, projectName, projectScoped);
+            files = Authorize(settings, tool, projectName, projectScoped);
             result = await action(files, settings).ConfigureAwait(false);
             audit.Status = ExternalCallAuditStatus.Done;
             audit.ResultPreview = result ?? "";
         }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        catch (OperationCanceledException error) when (cancellationToken.IsCancellationRequested)
         {
-            throw;
+            cancellation = error;
+            audit.Status = ExternalCallAuditStatus.Canceled;
+            audit.Error = "canceled";
         }
         catch (Exception error)
         {
@@ -182,13 +187,15 @@ public sealed class ExternalMcpTools
         audit.DurationMs = stopwatch.ElapsedMilliseconds;
         try
         {
-            await CreateAuditStore(settings).SaveAsync(audit, CancellationToken.None).ConfigureAwait(false);
+            await CreateAuditStore(settings, projectScoped, projectName, files)
+                .SaveAsync(audit, CancellationToken.None).ConfigureAwait(false);
         }
         catch (Exception)
         {
             throw McpToolError.Internal();
         }
 
+        if (cancellation is not null) ExceptionDispatchInfo.Capture(cancellation).Throw();
         if (failure is not null) throw failure;
         return result;
     }
@@ -211,16 +218,38 @@ public sealed class ExternalMcpTools
         var permission = settings.Projects.FirstOrDefault(candidate =>
             string.Equals(candidate.ProjectName, projectName, StringComparison.OrdinalIgnoreCase));
         if (permission is null || !permission.Read) throw McpToolError.ProjectNotAllowed();
-        var files = _projects.OpenProject(permission.ProjectName);
+        return OpenProjectGuarded(permission.ProjectName);
+    }
+
+    private ExternalCallAuditStore CreateAuditStore(
+        McpServerSettings settings,
+        bool projectScoped,
+        string? projectName,
+        WorkspaceFiles? files)
+    {
+        IWorkspaceFiles auditFiles;
+        if (projectScoped)
+        {
+            // Denied calls still belong to the named project; never mix them into workspace audits.
+            var configuredName = settings.Projects.FirstOrDefault(candidate =>
+                string.Equals(candidate.ProjectName, projectName, StringComparison.OrdinalIgnoreCase))?.ProjectName;
+            auditFiles = files ?? OpenProjectGuarded(configuredName ?? projectName ?? "");
+        }
+        else
+        {
+            var auditRoot = Path.GetDirectoryName(_projects.RootDirectory) ?? _projects.RootDirectory;
+            auditFiles = new WorkspaceFiles(auditRoot);
+        }
+
+        return new ExternalCallAuditStore(
+            auditFiles, [settings.Token, settings.TlsCertificatePassword ?? ""]);
+    }
+
+    private WorkspaceFiles OpenProjectGuarded(string projectName)
+    {
+        var files = _projects.OpenProject(projectName);
         if (File.GetAttributes(files.RootDirectory).HasFlag(FileAttributes.ReparsePoint))
             throw new ArgumentException("Project root reparse points are not allowed.");
         return files;
-    }
-
-    private ExternalCallAuditStore CreateAuditStore(McpServerSettings settings)
-    {
-        var auditRoot = Path.GetDirectoryName(_projects.RootDirectory) ?? _projects.RootDirectory;
-        return new ExternalCallAuditStore(
-            new WorkspaceFiles(auditRoot), [settings.Token, settings.TlsCertificatePassword ?? ""]);
     }
 }
