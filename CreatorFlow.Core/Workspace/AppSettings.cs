@@ -1,3 +1,4 @@
+using CreatorFlow.Core.ExternalMcp;
 using CreatorFlow.Core.Mcp;
 
 namespace CreatorFlow.Core.Workspace;
@@ -32,6 +33,9 @@ public sealed class AppSettings
 
     /// <summary>Global MCP server definitions and their saved tool permissions.</summary>
     public List<McpServerDefinition> McpServers { get; set; } = [];
+
+    /// <summary>Optional external MCP server settings. Null preserves legacy settings until first use.</summary>
+    public McpServerSettings? McpServer { get; set; }
 
     /// <summary>Absolute path of the settings file this instance is bound to. Not serialized.</summary>
     [System.Text.Json.Serialization.JsonIgnore]
