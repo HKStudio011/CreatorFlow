@@ -2,6 +2,7 @@ using System.Net;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using CreatorFlow.Core.ExternalMcp;
+using CreatorFlow.Core.Workspace;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Hosting.Server;
@@ -10,7 +11,6 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
-using ModelContextProtocol.Server;
 
 namespace CreatorFlow.McpServer;
 
@@ -19,24 +19,42 @@ public sealed class McpServerHost : IAsyncDisposable
 {
     private const int MaximumRequestBodyBytes = 64 * 1024;
     private readonly McpServerSettingsStore _settingsStore;
+    private readonly ProjectStore _projectStore;
     private readonly McpCertificateManager _certificateManager;
     private readonly bool _allowEphemeralPort;
     private readonly SemaphoreSlim _lifecycleSync = new(1, 1);
     private WebApplication? _application;
     private X509Certificate2? _certificate;
 
-    /// <summary>Creates the production host. Port zero remains disabled by settings validation.</summary>
+    /// <summary>Creates the production host using the application's shared project store.</summary>
+    public McpServerHost(McpServerSettingsStore settingsStore, ProjectStore projectStore)
+        : this(settingsStore, projectStore, new McpCertificateManager(), allowEphemeralPort: false) { }
+
+    /// <summary>Creates a host with the default packaged workspace for compatibility with standalone usage.</summary>
     public McpServerHost(McpServerSettingsStore settingsStore)
-        : this(settingsStore, new McpCertificateManager(), allowEphemeralPort: false) { }
+        : this(settingsStore, new ProjectStore(WorkspacePaths.GetDefaultRoot())) { }
 
     internal McpServerHost(
         McpServerSettingsStore settingsStore,
         McpCertificateManager certificateManager,
         bool allowEphemeralPort)
+        : this(
+            settingsStore,
+            new ProjectStore(WorkspacePaths.GetDefaultRoot()),
+            certificateManager,
+            allowEphemeralPort) { }
+
+    internal McpServerHost(
+        McpServerSettingsStore settingsStore,
+        ProjectStore projectStore,
+        McpCertificateManager certificateManager,
+        bool allowEphemeralPort)
     {
         ArgumentNullException.ThrowIfNull(settingsStore);
+        ArgumentNullException.ThrowIfNull(projectStore);
         ArgumentNullException.ThrowIfNull(certificateManager);
         _settingsStore = settingsStore;
+        _projectStore = projectStore;
         _certificateManager = certificateManager;
         _allowEphemeralPort = allowEphemeralPort;
     }
@@ -65,9 +83,11 @@ public sealed class McpServerHost : IAsyncDisposable
             builder.Configuration.Sources.Clear();
             builder.Logging.ClearProviders();
             builder.Services.AddSingleton(_settingsStore);
-            builder.Services.AddMcpServer(options =>
-                options.ToolCollection = new McpServerPrimitiveCollection<McpServerTool>())
-                .WithHttpTransport(options => options.Stateless = true);
+            builder.Services.AddSingleton(_projectStore);
+            builder.Services.AddHttpContextAccessor();
+            builder.Services.AddMcpServer()
+                .WithHttpTransport(options => options.Stateless = true)
+                .WithTools<ExternalMcpTools>();
 
             X509Certificate2? certificate = null;
             string? fingerprint = null;

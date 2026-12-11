@@ -48,7 +48,9 @@ public sealed class McpServerHostTests
             Assert.Equal(HttpStatusCode.Unauthorized, wrong.StatusCode);
 
         var tools = await DiscoverToolsAsync(endpoint, ValidToken);
-        Assert.Empty(tools);
+        Assert.Equal(
+            ["get_canvas_summary", "get_timeline", "list_projects", "read_workspace_file", "recall"],
+            tools.Select(tool => tool.Name).Order(StringComparer.Ordinal));
     }
 
     [Fact]
@@ -92,7 +94,9 @@ public sealed class McpServerHostTests
         Assert.False(string.IsNullOrWhiteSpace(endpoint.CertificateFingerprint));
 
         var tools = await DiscoverToolsAsync(endpoint, ValidToken);
-        Assert.Empty(tools);
+        Assert.Equal(
+            ["get_canvas_summary", "get_timeline", "list_projects", "read_workspace_file", "recall"],
+            tools.Select(tool => tool.Name).Order(StringComparer.Ordinal));
 
         var settings = PrivateNetwork(directory.Path);
         using var certificate = X509CertificateLoader.LoadPkcs12FromFile(
