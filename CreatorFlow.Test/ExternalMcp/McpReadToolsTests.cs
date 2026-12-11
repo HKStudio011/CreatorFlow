@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Net.Http.Headers;
 using System.Text.Json;
+using CreatorFlow.Core.Automations;
 using CreatorFlow.Core.ExternalMcp;
 using CreatorFlow.Core.Workspace;
 using CreatorFlow.McpServer;
@@ -437,7 +438,7 @@ public sealed class McpReadToolsTests
             new McpProjectPermission { ProjectName = "project-b", Read = false },
         ];
         await using var host = new McpServerHost(
-            harness.SettingsStore, harness.Projects, new McpCertificateManager(), allowEphemeralPort: true);
+            harness.SettingsStore, harness.Projects, harness.Automation, new McpCertificateManager(), allowEphemeralPort: true);
         var endpoint = await host.StartAsync();
         Assert.NotNull(endpoint);
 
@@ -455,7 +456,7 @@ public sealed class McpReadToolsTests
         await using var client = await McpClient.CreateAsync(transport, cancellationToken: timeout.Token);
 
         var tools = await client.ListToolsAsync(cancellationToken: timeout.Token);
-        Assert.Equal(ToolHarness.AllReadTools, tools.Select(tool => tool.Name).Order(StringComparer.Ordinal));
+        Assert.Equal(ToolHarness.AllTools, tools.Select(tool => tool.Name).Order(StringComparer.Ordinal));
         var listed = await client.CallToolAsync("list_projects", cancellationToken: timeout.Token);
         Assert.NotEqual(true, listed.IsError);
         Assert.Contains("project-a", Text(listed), StringComparison.Ordinal);
@@ -525,6 +526,8 @@ public sealed class McpReadToolsTests
     {
         public static readonly string[] AllReadTools =
             ["get_canvas_summary", "get_timeline", "list_projects", "read_workspace_file", "recall"];
+        public static readonly string[] AllTools =
+            ["create_text_node", .. AllReadTools, "update_text_node", "write_workspace_file"];
 
         public ToolHarness()
         {
@@ -539,17 +542,19 @@ public sealed class McpReadToolsTests
                 EnabledTools = [.. AllReadTools],
             };
             SettingsStore = new McpServerSettingsStore(new AppSettings { McpServer = Settings });
+            Automation = new AutomationManager(Projects, new ExternalMcpUnusedChatClient());
             var httpContext = new DefaultHttpContext();
             httpContext.Items[McpAuthMiddleware.ClientIdHashKey] = "client-hash";
             httpContext.Items[McpAuthMiddleware.ClientIpKey] = "127.0.0.1";
             Tools = new ExternalMcpTools(
-                SettingsStore, Projects, new HttpContextAccessor { HttpContext = httpContext });
+                SettingsStore, Projects, new HttpContextAccessor { HttpContext = httpContext }, Automation);
         }
 
         public string Root { get; }
         public ProjectStore Projects { get; }
         public McpServerSettings Settings { get; }
         public McpServerSettingsStore SettingsStore { get; }
+        public AutomationManager Automation { get; }
         public ExternalMcpTools Tools { get; }
 
         public string ProjectDirectory(string name) => Path.Combine(Projects.RootDirectory, name);

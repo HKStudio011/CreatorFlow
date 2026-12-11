@@ -57,6 +57,9 @@ public sealed class AutomationManager : IAsyncDisposable
     /// <summary>Raised after a background run saves its project canvas.</summary>
     public event Action<string>? CanvasChanged;
 
+    /// <summary>Notifies open canvases that an external mutation saved the named project.</summary>
+    public void NotifyCanvasChanged(string projectName) => CanvasChanged?.Invoke(projectName);
+
     /// <summary>Starts startup reconciliation and the one-second scheduler once.</summary>
     public void Start()
     {

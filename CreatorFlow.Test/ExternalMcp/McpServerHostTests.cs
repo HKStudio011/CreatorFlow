@@ -6,6 +6,7 @@ using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using System.Security.Principal;
 using System.Text.Json;
+using CreatorFlow.Core.Automations;
 using CreatorFlow.Core.ExternalMcp;
 using CreatorFlow.Core.Workspace;
 using CreatorFlow.McpServer;
@@ -49,7 +50,10 @@ public sealed class McpServerHostTests
 
         var tools = await DiscoverToolsAsync(endpoint, ValidToken);
         Assert.Equal(
-            ["get_canvas_summary", "get_timeline", "list_projects", "read_workspace_file", "recall"],
+            [
+                "create_text_node", "get_canvas_summary", "get_timeline", "list_projects",
+                "read_workspace_file", "recall", "update_text_node", "write_workspace_file",
+            ],
             tools.Select(tool => tool.Name).Order(StringComparer.Ordinal));
     }
 
@@ -95,7 +99,10 @@ public sealed class McpServerHostTests
 
         var tools = await DiscoverToolsAsync(endpoint, ValidToken);
         Assert.Equal(
-            ["get_canvas_summary", "get_timeline", "list_projects", "read_workspace_file", "recall"],
+            [
+                "create_text_node", "get_canvas_summary", "get_timeline", "list_projects",
+                "read_workspace_file", "recall", "update_text_node", "write_workspace_file",
+            ],
             tools.Select(tool => tool.Name).Order(StringComparer.Ordinal));
 
         var settings = PrivateNetwork(directory.Path);
@@ -187,7 +194,9 @@ public sealed class McpServerHostTests
     {
         var appSettings = new AppSettings { McpServer = Loopback(GetUnusedPort()) };
         var store = new McpServerSettingsStore(appSettings);
-        await using var host = new McpServerHost(store);
+        var projects = new ProjectStore(WorkspacePaths.GetDefaultRoot());
+        var automation = new AutomationManager(projects, new ExternalMcpUnusedChatClient());
+        await using var host = new McpServerHost(store, projects, automation);
         var endpoint = await host.StartAsync();
         Assert.NotNull(endpoint);
         using var client = CreateHttpClient();
@@ -261,9 +270,17 @@ public sealed class McpServerHostTests
         AssertCurrentUserOnlyPermissions(settings.TlsCertificatePath!);
     }
 
-    private static McpServerHost CreateHost(McpServerSettings settings) =>
-        new(new McpServerSettingsStore(new AppSettings { McpServer = settings }),
-            new McpCertificateManager(), allowEphemeralPort: true);
+    private static McpServerHost CreateHost(McpServerSettings settings)
+    {
+        var projects = new ProjectStore(WorkspacePaths.GetDefaultRoot());
+        var automation = new AutomationManager(projects, new ExternalMcpUnusedChatClient());
+        return new McpServerHost(
+            new McpServerSettingsStore(new AppSettings { McpServer = settings }),
+            projects,
+            automation,
+            new McpCertificateManager(),
+            allowEphemeralPort: true);
+    }
 
     private static McpServerSettings Loopback(int port = 0) => new()
     {

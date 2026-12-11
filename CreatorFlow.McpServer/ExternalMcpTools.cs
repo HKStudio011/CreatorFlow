@@ -3,6 +3,7 @@ using System.Diagnostics;
 using System.Runtime.ExceptionServices;
 using System.Text.Json;
 using CreatorFlow.Core.Agents;
+using CreatorFlow.Core.Automations;
 using CreatorFlow.Core.Canvas;
 using CreatorFlow.Core.ExternalMcp;
 using CreatorFlow.Core.Timeline;
@@ -12,7 +13,7 @@ using ModelContextProtocol.Server;
 
 namespace CreatorFlow.McpServer;
 
-/// <summary>Read-only external MCP tools guarded by live server, tool, and project permissions.</summary>
+/// <summary>External MCP tools guarded by live server, tool, project permissions, and the shared mutation lease.</summary>
 [McpServerToolType]
 public sealed class ExternalMcpTools
 {
@@ -20,19 +21,23 @@ public sealed class ExternalMcpTools
     private readonly McpServerSettingsStore _settingsStore;
     private readonly ProjectStore _projects;
     private readonly IHttpContextAccessor _httpContextAccessor;
+    private readonly ExternalWriteService _writeService;
 
-    /// <summary>Creates tools backed by the shared project store and authenticated HTTP context.</summary>
+    /// <summary>Creates tools backed by shared project, automation, and authenticated HTTP services.</summary>
     public ExternalMcpTools(
         McpServerSettingsStore settingsStore,
         ProjectStore projects,
-        IHttpContextAccessor httpContextAccessor)
+        IHttpContextAccessor httpContextAccessor,
+        AutomationManager automationManager)
     {
         ArgumentNullException.ThrowIfNull(settingsStore);
         ArgumentNullException.ThrowIfNull(projects);
         ArgumentNullException.ThrowIfNull(httpContextAccessor);
+        ArgumentNullException.ThrowIfNull(automationManager);
         _settingsStore = settingsStore;
         _projects = projects;
         _httpContextAccessor = httpContextAccessor;
+        _writeService = new ExternalWriteService(automationManager);
     }
 
     /// <summary>Lists only existing projects explicitly granted read permission.</summary>
@@ -135,13 +140,70 @@ public sealed class ExternalMcpTools
             },
             cancellationToken).ConfigureAwait(false) ?? "";
 
+    /// <summary>Creates a text node in a writable project and notifies its open canvas.</summary>
+    [McpServerTool(Name = "create_text_node", ReadOnly = false, Idempotent = false, OpenWorld = false)]
+    [Description("Creates a text node in a project with explicit read and write permissions.")]
+    public async Task<string> CreateTextNodeAsync(
+        [Description("Exact project name")] string projectName,
+        [Description("Text content of the node")] string content,
+        [Description("X position on the canvas (default 80)")] double x = 80,
+        [Description("Y position on the canvas (default 80)")] double y = 80,
+        CancellationToken cancellationToken = default) =>
+        await ExecuteAsync(
+            "create_text_node",
+            projectName,
+            projectScoped: true,
+            new { projectName, content, x, y },
+            async (files, _) => await _writeService.CreateTextNodeAsync(
+                projectName, files!, content, x, y, cancellationToken).ConfigureAwait(false),
+            cancellationToken,
+            requireWrite: true).ConfigureAwait(false) ?? "";
+
+    /// <summary>Updates a text node in a writable project and notifies its open canvas.</summary>
+    [McpServerTool(Name = "update_text_node", ReadOnly = false, Idempotent = false, OpenWorld = false)]
+    [Description("Updates a text node in a project with explicit read and write permissions.")]
+    public async Task<string> UpdateTextNodeAsync(
+        [Description("Exact project name")] string projectName,
+        [Description("Id of the text node to update")] string id,
+        [Description("New text content")] string content,
+        CancellationToken cancellationToken = default) =>
+        await ExecuteAsync(
+            "update_text_node",
+            projectName,
+            projectScoped: true,
+            new { projectName, id, content },
+            async (files, _) => await _writeService.UpdateTextNodeAsync(
+                projectName, files!, id, content, cancellationToken).ConfigureAwait(false),
+            cancellationToken,
+            requireWrite: true).ConfigureAwait(false) ?? "";
+
+    /// <summary>Writes a UTF-8 file in a writable project, exclusively unless overwrite is explicit.</summary>
+    [McpServerTool(Name = "write_workspace_file", ReadOnly = false, Idempotent = false, OpenWorld = false)]
+    [Description("Writes a text file inside a project with explicit read and write permissions; existing files require overwrite=true.")]
+    public async Task<string> WriteWorkspaceFileAsync(
+        [Description("Exact project name")] string projectName,
+        [Description("Project-relative text file path")] string path,
+        [Description("UTF-8 text content")] string content,
+        [Description("Explicitly allow replacing an existing file")] bool overwrite = false,
+        CancellationToken cancellationToken = default) =>
+        await ExecuteAsync(
+            "write_workspace_file",
+            projectName,
+            projectScoped: true,
+            new { projectName, path, content, overwrite },
+            async (files, _) => await _writeService.WriteWorkspaceFileAsync(
+                files!, path, content, overwrite, cancellationToken).ConfigureAwait(false),
+            cancellationToken,
+            requireWrite: true).ConfigureAwait(false) ?? "";
+
     private async Task<string?> ExecuteAsync(
         string tool,
         string? projectName,
         bool projectScoped,
         object arguments,
         Func<WorkspaceFiles?, McpServerSettings, Task<string?>> action,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        bool requireWrite = false)
     {
         var settings = _settingsStore.Get();
         var httpContext = _httpContextAccessor.HttpContext;
@@ -162,7 +224,7 @@ public sealed class ExternalMcpTools
         WorkspaceFiles? files = null;
         try
         {
-            files = Authorize(settings, tool, projectName, projectScoped);
+            files = Authorize(settings, tool, projectName, projectScoped, requireWrite);
             result = await action(files, settings).ConfigureAwait(false);
             audit.Status = ExternalCallAuditStatus.Done;
             audit.ResultPreview = result ?? "";
@@ -204,7 +266,8 @@ public sealed class ExternalMcpTools
         McpServerSettings settings,
         string tool,
         string? projectName,
-        bool projectScoped)
+        bool projectScoped,
+        bool requireWrite)
     {
         if (!settings.Enabled || !settings.EnabledTools.Contains(tool, StringComparer.Ordinal))
             throw McpToolError.ToolDisabled();
@@ -217,7 +280,8 @@ public sealed class ExternalMcpTools
         if (string.IsNullOrWhiteSpace(projectName)) throw McpToolError.ProjectNotAllowed();
         var permission = settings.Projects.FirstOrDefault(candidate =>
             string.Equals(candidate.ProjectName, projectName, StringComparison.OrdinalIgnoreCase));
-        if (permission is null || !permission.Read) throw McpToolError.ProjectNotAllowed();
+        if (permission is null || !permission.Read || (requireWrite && !permission.Write))
+            throw McpToolError.ProjectNotAllowed();
         return OpenProjectGuarded(permission.ProjectName);
     }
 
