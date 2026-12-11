@@ -32,7 +32,11 @@ public sealed class McpCertificateManager
                 using var existing = LoadCertificate(path, password);
                 if (!existing.HasPrivateKey || existing.GetRSAPrivateKey() is null)
                     throw new InvalidOperationException("MCP TLS certificate does not contain an RSA private key.");
-                if (IsCurrent(existing, expectedNames)) return Fingerprint(existing);
+                if (IsCurrent(existing, expectedNames))
+                {
+                    RestrictToCurrentUser(path);
+                    return Fingerprint(existing);
+                }
             }
 
             return CreateCertificate(path, password, expectedNames);

@@ -1,8 +1,10 @@
 using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Sockets;
+using System.Security.AccessControl;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
+using System.Security.Principal;
 using System.Text.Json;
 using CreatorFlow.Core.ExternalMcp;
 using CreatorFlow.Core.Workspace;
@@ -232,6 +234,29 @@ public sealed class McpServerHostTests
         Assert.Contains(IPAddress.IPv6Loopback, SubjectAlternativeNames(certificate).EnumerateIPAddresses());
     }
 
+    [Fact]
+    public void CertificateManager_ReuseAndRotation_EnforceRestrictivePermissions()
+    {
+        using var directory = new TemporaryDirectory();
+        var settings = PrivateNetwork(directory.Path);
+        var manager = new McpCertificateManager();
+        var first = manager.EnsureCertificate(settings);
+        AssertCurrentUserOnlyPermissions(settings.TlsCertificatePath!);
+        RelaxCertificatePermissions(settings.TlsCertificatePath!);
+
+        var reused = manager.EnsureCertificate(settings);
+
+        Assert.Equal(first, reused);
+        AssertCurrentUserOnlyPermissions(settings.TlsCertificatePath!);
+
+        settings.BindAddress = "::1";
+        settings.AllowedHosts = ["::1"];
+        var rotated = manager.EnsureCertificate(settings);
+
+        Assert.NotEqual(first, rotated);
+        AssertCurrentUserOnlyPermissions(settings.TlsCertificatePath!);
+    }
+
     private static McpServerHost CreateHost(McpServerSettings settings) =>
         new(new McpServerSettingsStore(new AppSettings { McpServer = settings }),
             new McpCertificateManager(), allowEphemeralPort: true);
@@ -297,6 +322,52 @@ public sealed class McpServerHostTests
 
     private static X509SubjectAlternativeNameExtension SubjectAlternativeNames(X509Certificate2 certificate) =>
         Assert.IsType<X509SubjectAlternativeNameExtension>(certificate.Extensions["2.5.29.17"]);
+
+    private static void RelaxCertificatePermissions(string path)
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            var security = new FileInfo(path).GetAccessControl();
+            var everyone = new SecurityIdentifier(WellKnownSidType.WorldSid, null);
+            security.SetAccessRuleProtection(isProtected: false, preserveInheritance: true);
+            security.AddAccessRule(new FileSystemAccessRule(
+                everyone, FileSystemRights.Read, AccessControlType.Allow));
+            new FileInfo(path).SetAccessControl(security);
+
+            var relaxedRules = security.GetAccessRules(
+                includeExplicit: true, includeInherited: false, typeof(SecurityIdentifier))
+                .Cast<FileSystemAccessRule>().ToArray();
+            var everyoneCanRead = false;
+            foreach (var rule in relaxedRules)
+                everyoneCanRead |= rule.IdentityReference.Equals(everyone);
+            Assert.True(everyoneCanRead);
+            return;
+        }
+
+        File.SetUnixFileMode(path, UnixFileMode.UserRead | UnixFileMode.UserWrite |
+            UnixFileMode.GroupRead | UnixFileMode.OtherRead);
+    }
+
+    private static void AssertCurrentUserOnlyPermissions(string path)
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            var security = new FileInfo(path).GetAccessControl();
+            var currentUser = WindowsIdentity.GetCurrent().User;
+            Assert.NotNull(currentUser);
+            Assert.True(security.AreAccessRulesProtected);
+            Assert.Equal(currentUser, security.GetOwner(typeof(SecurityIdentifier)));
+            var rules = security.GetAccessRules(
+                includeExplicit: true, includeInherited: false, typeof(SecurityIdentifier))
+                .Cast<FileSystemAccessRule>().ToArray();
+            Assert.NotEmpty(rules);
+            foreach (var rule in rules)
+                Assert.Equal(currentUser.Value, rule.IdentityReference.Value);
+            return;
+        }
+
+        Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite, File.GetUnixFileMode(path));
+    }
 
     private static string Fingerprint(X509Certificate2 certificate) =>
         Convert.ToHexString(certificate.GetCertHash(HashAlgorithmName.SHA256)).ToLowerInvariant();
