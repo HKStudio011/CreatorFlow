@@ -49,7 +49,7 @@ public sealed class ExternalMcpTools
             projectName: null,
             projectScoped: false,
             new { },
-            (_, settings) =>
+            (_, settings, _) =>
             {
                 var readable = settings.Projects
                     .Where(permission => permission.Read)
@@ -73,7 +73,7 @@ public sealed class ExternalMcpTools
             projectName,
             projectScoped: true,
             new { projectName },
-            async (files, _) =>
+            async (files, _, _) =>
             {
                 var store = new CanvasStore(files!);
                 var document = await store.LoadAsync().ConfigureAwait(false);
@@ -93,7 +93,7 @@ public sealed class ExternalMcpTools
             projectName,
             projectScoped: true,
             new { projectName, path },
-            async (files, _) => await files!.ReadTextAsync(path, cancellationToken).ConfigureAwait(false),
+            async (files, _, _) => await files!.ReadTextAsync(path, cancellationToken).ConfigureAwait(false),
             cancellationToken).ConfigureAwait(false) ?? "";
 
     /// <summary>Recalls one value from the project's long-term memory.</summary>
@@ -108,7 +108,7 @@ public sealed class ExternalMcpTools
             projectName,
             projectScoped: true,
             new { projectName, key },
-            (files, _) =>
+            (files, _, _) =>
             {
                 ArgumentException.ThrowIfNullOrWhiteSpace(key);
                 return new MemoryTools(files!).Recall(key);
@@ -126,7 +126,7 @@ public sealed class ExternalMcpTools
             projectName,
             projectScoped: true,
             new { projectName },
-            async (files, _) =>
+            async (files, _, _) =>
             {
                 try
                 {
@@ -154,8 +154,8 @@ public sealed class ExternalMcpTools
             projectName,
             projectScoped: true,
             new { projectName, content, x, y },
-            async (files, _) => await _writeService.CreateTextNodeAsync(
-                projectName, files!, content, x, y, cancellationToken).ConfigureAwait(false),
+            async (files, _, canonicalProjectName) => await _writeService.CreateTextNodeAsync(
+                canonicalProjectName!, files!, content, x, y, cancellationToken).ConfigureAwait(false),
             cancellationToken,
             requireWrite: true).ConfigureAwait(false) ?? "";
 
@@ -172,8 +172,8 @@ public sealed class ExternalMcpTools
             projectName,
             projectScoped: true,
             new { projectName, id, content },
-            async (files, _) => await _writeService.UpdateTextNodeAsync(
-                projectName, files!, id, content, cancellationToken).ConfigureAwait(false),
+            async (files, _, canonicalProjectName) => await _writeService.UpdateTextNodeAsync(
+                canonicalProjectName!, files!, id, content, cancellationToken).ConfigureAwait(false),
             cancellationToken,
             requireWrite: true).ConfigureAwait(false) ?? "";
 
@@ -191,8 +191,8 @@ public sealed class ExternalMcpTools
             projectName,
             projectScoped: true,
             new { projectName, path, content, overwrite },
-            async (files, _) => await _writeService.WriteWorkspaceFileAsync(
-                files!, path, content, overwrite, cancellationToken).ConfigureAwait(false),
+            async (files, _, canonicalProjectName) => await _writeService.WriteWorkspaceFileAsync(
+                canonicalProjectName!, files!, path, content, overwrite, cancellationToken).ConfigureAwait(false),
             cancellationToken,
             requireWrite: true).ConfigureAwait(false) ?? "";
 
@@ -201,7 +201,7 @@ public sealed class ExternalMcpTools
         string? projectName,
         bool projectScoped,
         object arguments,
-        Func<WorkspaceFiles?, McpServerSettings, Task<string?>> action,
+        Func<WorkspaceFiles?, McpServerSettings, string?, Task<string?>> action,
         CancellationToken cancellationToken,
         bool requireWrite = false)
     {
@@ -225,7 +225,9 @@ public sealed class ExternalMcpTools
         try
         {
             files = Authorize(settings, tool, projectName, projectScoped, requireWrite);
-            result = await action(files, settings).ConfigureAwait(false);
+            if (requireWrite && files is not null)
+                projectName = CanonicalizeProjectName(files);
+            result = await action(files, settings, projectName).ConfigureAwait(false);
             audit.Status = ExternalCallAuditStatus.Done;
             audit.ResultPreview = result ?? "";
         }
@@ -283,6 +285,16 @@ public sealed class ExternalMcpTools
         if (permission is null || !permission.Read || (requireWrite && !permission.Write))
             throw McpToolError.ProjectNotAllowed();
         return OpenProjectGuarded(permission.ProjectName);
+    }
+
+    private string CanonicalizeProjectName(WorkspaceFiles files)
+    {
+        var comparison = OperatingSystem.IsWindows()
+            ? StringComparison.OrdinalIgnoreCase
+            : StringComparison.Ordinal;
+        return _projects.ListProjects()
+            .Single(project => string.Equals(project.Directory, files.RootDirectory, comparison))
+            .Name;
     }
 
     private ExternalCallAuditStore CreateAuditStore(

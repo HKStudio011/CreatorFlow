@@ -1,3 +1,5 @@
+using System.Text.Json;
+using System.Text.Json.Serialization;
 using CreatorFlow.Core.Agents;
 using CreatorFlow.Core.Automations;
 using CreatorFlow.Core.Canvas;
@@ -8,6 +10,12 @@ namespace CreatorFlow.Core.ExternalMcp;
 /// <summary>Serializes external project mutations with interactive and automation agent runs.</summary>
 public sealed class ExternalWriteService
 {
+    private static readonly JsonSerializerOptions CanvasJsonOptions = new()
+    {
+        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+        PropertyNameCaseInsensitive = true,
+        Converters = { new JsonStringEnumConverter(JsonNamingPolicy.CamelCase) },
+    };
     private readonly AutomationManager _automationManager;
 
     /// <summary>Binds writes to the application's shared automation lease and canvas notifications.</summary>
@@ -44,8 +52,9 @@ public sealed class ExternalWriteService
             (store, document) => new CanvasTools(store, document).UpdateTextNode(id, content),
             cancellationToken);
 
-    /// <summary>Writes a UTF-8 workspace file, using exclusive creation unless overwrite is explicit.</summary>
+    /// <summary>Writes a UTF-8 file with exclusive default; root canvas writes are validated and notified.</summary>
     public async Task<string> WriteWorkspaceFileAsync(
+        string projectName,
         IWorkspaceFiles files,
         string path,
         string content,
@@ -54,7 +63,24 @@ public sealed class ExternalWriteService
     {
         ArgumentNullException.ThrowIfNull(files);
         using var lease = await _automationManager.AcquireAgentRunLockAsync(cancellationToken).ConfigureAwait(false);
+        var fullPath = WorkspacePaths.ResolveWithinNoReparsePoints(files.RootDirectory, path);
+        var comparison = OperatingSystem.IsWindows()
+            ? StringComparison.OrdinalIgnoreCase
+            : StringComparison.Ordinal;
+        if (!string.Equals(
+                fullPath,
+                Path.Combine(files.RootDirectory, "canvas.json"),
+                comparison))
+        {
+            await files.WriteAsync(path, content, exclusive: !overwrite, cancellationToken).ConfigureAwait(false);
+            return "ok";
+        }
+
+        ArgumentException.ThrowIfNullOrWhiteSpace(projectName);
+        _ = JsonSerializer.Deserialize<CanvasDocument>(content, CanvasJsonOptions)
+            ?? throw new JsonException("Canvas JSON must contain a document.");
         await files.WriteAsync(path, content, exclusive: !overwrite, cancellationToken).ConfigureAwait(false);
+        _automationManager.NotifyCanvasChanged(projectName);
         return "ok";
     }
 

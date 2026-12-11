@@ -11,6 +11,9 @@ namespace CreatorFlow.Test.ExternalMcp;
 public sealed class McpWriteToolsTests
 {
     private const string ValidToken = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+    private const string ValidCanvasJson = """
+        {"nodes":[{"id":"new-node","type":0,"x":4,"y":8,"data":{"textContent":"new-content"}}],"edges":[]}
+        """;
 
     [Fact]
     public async Task CreateTextNodeAsync_SavesOnlyRequestedProjectAndRaisesCanvasChanged()
@@ -55,6 +58,129 @@ public sealed class McpWriteToolsTests
         var projectB = await harness.LoadCanvasAsync("project-b");
         Assert.Equal("before-b", Assert.Single(projectB.Nodes).Data.TextContent);
         Assert.Equal(new[] { "project-a" }, changes);
+    }
+
+    [Fact]
+    public async Task CreateTextNodeAsync_MixedCaseProjectName_NotifiesCanonicalProjectName()
+    {
+        await using var harness = new ToolHarness();
+        harness.CreateProject("Project-A");
+        harness.AllowWrite("Project-A");
+        var changes = new List<string>();
+        harness.Automation.CanvasChanged += name =>
+        {
+            if (string.Equals(name, "Project-A", StringComparison.Ordinal)) changes.Add(name);
+        };
+
+        await harness.Tools.CreateTextNodeAsync(
+            "project-a", "canonical event", cancellationToken: TestContext.Current.CancellationToken);
+
+        Assert.Equal("canonical event", Assert.Single((await harness.LoadCanvasAsync("Project-A")).Nodes).Data.TextContent);
+        Assert.Equal(new[] { "Project-A" }, changes);
+    }
+
+    [Fact]
+    public async Task UpdateTextNodeAsync_MixedCaseProjectName_NotifiesCanonicalProjectName()
+    {
+        await using var harness = new ToolHarness();
+        await harness.SeedTextNodeAsync("Project-A", "node-a", "before");
+        harness.AllowWrite("Project-A");
+        var changes = new List<string>();
+        harness.Automation.CanvasChanged += name =>
+        {
+            if (string.Equals(name, "Project-A", StringComparison.Ordinal)) changes.Add(name);
+        };
+
+        var result = await harness.Tools.UpdateTextNodeAsync(
+            "pRoJeCt-A", "node-a", "after", TestContext.Current.CancellationToken);
+
+        Assert.Equal("ok", result);
+        Assert.Equal("after", Assert.Single((await harness.LoadCanvasAsync("Project-A")).Nodes).Data.TextContent);
+        Assert.Equal(new[] { "Project-A" }, changes);
+    }
+
+    [Theory]
+    [InlineData("canvas.json", true)]
+    [InlineData("./canvas.json", true)]
+    [InlineData(".//canvas.json", true)]
+    [InlineData(@".\canvas.json", true)]
+    [InlineData("CANVAS.JSON", true)]
+    [InlineData("canvas.json", false)]
+    public async Task WriteWorkspaceFileAsync_CanvasJsonInvalidContent_DoesNotPublishOrNotify(
+        string path, bool overwrite)
+    {
+        if (!OperatingSystem.IsWindows() &&
+            (path.Contains('\\') || string.Equals(path, "CANVAS.JSON", StringComparison.Ordinal))) return;
+        await using var harness = new ToolHarness();
+        if (overwrite)
+            await harness.SeedTextNodeAsync("project-a", "node-a", "original");
+        else
+            harness.CreateProject("project-a");
+        harness.AllowWrite("project-a");
+        var changes = new List<string>();
+        harness.Automation.CanvasChanged += changes.Add;
+
+        var error = await Assert.ThrowsAsync<McpToolError>(() => harness.Tools.WriteWorkspaceFileAsync(
+            "project-a", path, "{ definitely not valid JSON", overwrite,
+            TestContext.Current.CancellationToken));
+
+        Assert.Equal(StatusCodes.Status422UnprocessableEntity, error.StatusCode);
+        Assert.Equal("validation_error", error.Error);
+        if (overwrite)
+            Assert.Equal("original", Assert.Single((await harness.LoadCanvasAsync("project-a")).Nodes).Data.TextContent);
+        else
+            Assert.False(File.Exists(Path.Combine(harness.ProjectDirectory("project-a"), "canvas.json")));
+        Assert.Empty(changes);
+    }
+
+    [Fact]
+    public async Task WriteWorkspaceFileAsync_CanvasJsonWrongNodeValueType_DoesNotPublishOrNotify()
+    {
+        await using var harness = new ToolHarness();
+        await harness.SeedTextNodeAsync("project-a", "node-a", "original");
+        harness.AllowWrite("project-a");
+        var changes = new List<string>();
+        harness.Automation.CanvasChanged += changes.Add;
+        const string content = """
+            {"nodes":[{"id":"new-node","type":0,"x":"4","y":8,"data":{"textContent":"bad-number"}}],"edges":[]}
+            """;
+
+        var error = await Assert.ThrowsAsync<McpToolError>(() => harness.Tools.WriteWorkspaceFileAsync(
+            "project-a", "canvas.json", content, overwrite: true,
+            TestContext.Current.CancellationToken));
+
+        Assert.Equal(StatusCodes.Status422UnprocessableEntity, error.StatusCode);
+        Assert.Equal("original", Assert.Single((await harness.LoadCanvasAsync("project-a")).Nodes).Data.TextContent);
+        Assert.Empty(changes);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task WriteWorkspaceFileAsync_CanvasJsonValidContent_PublishesAndNotifiesCanonicalProject(
+        bool overwrite)
+    {
+        await using var harness = new ToolHarness();
+        if (overwrite)
+            await harness.SeedTextNodeAsync("Project-A", "old-node", "old-content");
+        else
+            harness.CreateProject("Project-A");
+        harness.AllowWrite("Project-A");
+        var changes = new List<string>();
+        harness.Automation.CanvasChanged += changes.Add;
+
+        var result = await harness.Tools.WriteWorkspaceFileAsync(
+            "project-a", overwrite ? "./canvas.json" : "canvas.json", ValidCanvasJson, overwrite,
+            TestContext.Current.CancellationToken);
+
+        Assert.Equal("ok", result);
+        var canvasPath = Path.Combine(harness.ProjectDirectory("Project-A"), "canvas.json");
+        Assert.True(File.Exists(canvasPath));
+        var canvas = await harness.LoadCanvasAsync("Project-A");
+        var node = Assert.Single(canvas.Nodes);
+        Assert.Equal("new-node", node.Id);
+        Assert.Equal("new-content", node.Data.TextContent);
+        Assert.Equal(new[] { "Project-A" }, changes);
     }
 
     [Fact]
