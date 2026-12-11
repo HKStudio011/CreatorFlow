@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using CreatorFlow.Core.Automations;
 using CreatorFlow.Core.ExternalMcp;
 using CreatorFlow.Core.Workspace;
@@ -85,6 +86,43 @@ public class ExternalTaskManagerTests
         Assert.Equal("task_active", error.Reason);
         release.TrySetResult();
         await WaitForTerminalAsync(harness, "alpha", first.Id);
+    }
+
+    [Fact]
+    public async Task StartAsync_SynchronouslyBlockingRunner_ReturnsTaskAndAllowsCancellation()
+    {
+        await using var harness = new TaskHarness();
+        await harness.CreateProjectAsync("alpha");
+        using var releaseRunner = new ManualResetEventSlim(false);
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var records = new ConcurrentDictionary<string, ExternalTask>();
+        var manager = harness.CreateManager((_, _, _, ct) =>
+        {
+            using var registration = ct.Register(() => releaseRunner.Set());
+            started.TrySetResult();
+            releaseRunner.Wait();
+            ct.ThrowIfCancellationRequested();
+            return Task.FromResult(new ExternalTaskResult());
+        }, () => Now, _ => new SynchronousTaskStore(records));
+        var startCall = Task.Run(() => manager.StartAsync(
+            ExternalTaskType.Agent, "alpha", null, TestContext.Current.CancellationToken),
+            TestContext.Current.CancellationToken);
+        try
+        {
+            await started.Task.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+            var task = await startCall.WaitAsync(TimeSpan.FromSeconds(1), TestContext.Current.CancellationToken);
+
+            var canceled = await manager.CancelAsync("alpha", task.Id, TestContext.Current.CancellationToken)
+                .WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+
+            Assert.Equal(ExternalTaskStatus.Canceled, canceled.Status);
+            Assert.Equal(Now, canceled.CompletedUtc);
+        }
+        finally
+        {
+            releaseRunner.Set();
+            await startCall;
+        }
     }
 
     [Fact]
@@ -258,6 +296,41 @@ public class ExternalTaskManagerTests
     }
 
     [Fact]
+    public async Task CancelAsync_RunnerCleanupThrowsAfterCancellation_StillPersistsCanceledWithoutRawError()
+    {
+        await using var harness = new TaskHarness();
+        await harness.CreateProjectAsync("alpha");
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var cleanedUp = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var manager = harness.CreateManager(async (_, _, _, ct) =>
+        {
+            started.TrySetResult();
+            try
+            {
+                await Task.Delay(Timeout.InfiniteTimeSpan, ct);
+                return new ExternalTaskResult();
+            }
+            finally
+            {
+                cleanedUp.TrySetResult();
+                throw new IOException("raw-cleanup-secret");
+            }
+        }, () => Now);
+        var task = await manager.StartAsync(
+            ExternalTaskType.Agent, "alpha", null, TestContext.Current.CancellationToken);
+        await started.Task.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+
+        var canceled = await manager.CancelAsync("alpha", task.Id, TestContext.Current.CancellationToken);
+
+        Assert.True(cleanedUp.Task.IsCompleted);
+        Assert.Equal(ExternalTaskStatus.Canceled, canceled.Status);
+        Assert.Equal("canceled", canceled.FailureReason);
+        Assert.Equal(Now, canceled.CompletedUtc);
+        Assert.Null(canceled.Error);
+        Assert.DoesNotContain("raw-cleanup-secret", canceled.Error, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task CancelAsync_QueuedTask_NeverStartsRunnerAndPersistsCanceled()
     {
         await using var harness = new TaskHarness();
@@ -305,6 +378,97 @@ public class ExternalTaskManagerTests
         Assert.Equal(ExternalTaskStatus.Running, persisted.Status);
         Assert.Null(persisted.CompletedUtc);
         Assert.False(persisted.CancellationRequested);
+    }
+
+    [Fact]
+    public async Task ReplacementManager_CancelsAndAwaitsLiveOwnerBeforeSameProjectStart()
+    {
+        await using var harness = new TaskHarness();
+        await harness.CreateProjectAsync("alpha");
+        var oldStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var oldCancellationObserved = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseOld = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var newStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var concurrencySync = new object();
+        var activeRunners = 0;
+        var maximumActiveRunners = 0;
+
+        void EnterRunner()
+        {
+            lock (concurrencySync)
+            {
+                activeRunners++;
+                maximumActiveRunners = Math.Max(maximumActiveRunners, activeRunners);
+            }
+        }
+
+        void ExitRunner()
+        {
+            lock (concurrencySync) activeRunners--;
+        }
+
+        var oldManager = harness.CreateManager(async (_, _, _, ct) =>
+        {
+            EnterRunner();
+            using var registration = ct.Register(() => oldCancellationObserved.TrySetResult());
+            try
+            {
+                oldStarted.TrySetResult();
+                await Task.WhenAny(releaseOld.Task, Task.Delay(Timeout.InfiniteTimeSpan, ct));
+                await releaseOld.Task;
+                return new ExternalTaskResult { Output = "old-runner-must-not-win" };
+            }
+            finally
+            {
+                ExitRunner();
+            }
+        }, () => Now);
+        var oldTask = await oldManager.StartAsync(
+            ExternalTaskType.Media, "alpha", null, TestContext.Current.CancellationToken);
+        await oldStarted.Task.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+
+        var replacement = harness.CreateManager((_, _, _, _) =>
+        {
+            EnterRunner();
+            try
+            {
+                newStarted.TrySetResult();
+                return Task.FromResult(new ExternalTaskResult { Output = "replacement" });
+            }
+            finally
+            {
+                ExitRunner();
+            }
+        }, () => Now.AddMinutes(1));
+        try
+        {
+            var replacementStart = replacement.StartAsync(
+                ExternalTaskType.Media, "alpha", null, TestContext.Current.CancellationToken);
+            await Task.WhenAny(replacementStart, oldCancellationObserved.Task)
+                .WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+
+            Assert.False(replacementStart.IsCompleted,
+                "Replacement admitted same-project work before the live old owner finished cleanup.");
+            Assert.True(oldCancellationObserved.Task.IsCompleted);
+            Assert.False(newStarted.Task.IsCompleted);
+
+            releaseOld.TrySetResult();
+            var replacementTask = await replacementStart.WaitAsync(
+                TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+            await WaitForTerminalAsync(harness, "alpha", replacementTask.Id);
+        }
+        finally
+        {
+            releaseOld.TrySetResult();
+        }
+
+        var oldPersisted = await harness.Store("alpha").LoadAsync(
+            oldTask.Id, TestContext.Current.CancellationToken);
+        Assert.Equal(ExternalTaskStatus.Canceled, oldPersisted.Status);
+        Assert.Equal("manager_disposed", oldPersisted.FailureReason);
+        Assert.NotEqual("old-runner-must-not-win", oldPersisted.Output);
+        Assert.Equal(1, maximumActiveRunners);
+        Assert.Equal(0, activeRunners);
     }
 
     [Fact]
@@ -413,6 +577,81 @@ public class ExternalTaskManagerTests
         Assert.Equal(Now, done.CompletedUtc);
     }
 
+    [Theory]
+    [InlineData("queuedCancel")]
+    [InlineData("runningCancel")]
+    [InlineData("done")]
+    [InlineData("dispose")]
+    public async Task TerminalSaveFailure_PropagatesAndFailsClosedWithoutCommittingMemory(string scenario)
+    {
+        await using var harness = new TaskHarness();
+        await harness.CreateProjectAsync("alpha");
+        var runnerStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var failedSave = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var terminalStatus = scenario == "done" ? ExternalTaskStatus.Done : ExternalTaskStatus.Canceled;
+        var manager = harness.CreateManager(async (_, _, _, ct) =>
+        {
+            runnerStarted.TrySetResult();
+            if (scenario != "done") await Task.Delay(Timeout.InfiniteTimeSpan, ct);
+            return new ExternalTaskResult { Output = "must-not-commit-on-save-failure" };
+        }, () => Now, files => new FaultInjectingTaskStore(
+            files, task => task.Status == terminalStatus, failedSave));
+        harness.ExpectPersistenceFailure(manager);
+        using var lease = scenario == "queuedCancel"
+            ? await harness.Automation.AcquireAgentRunLockAsync(TestContext.Current.CancellationToken)
+            : null;
+        var task = await manager.StartAsync(
+            ExternalTaskType.Agent, "alpha", null, TestContext.Current.CancellationToken);
+        ExternalTaskPersistenceException persistenceError;
+
+        if (scenario == "queuedCancel")
+        {
+            Assert.False(runnerStarted.Task.IsCompleted);
+            persistenceError = await Assert.ThrowsAsync<ExternalTaskPersistenceException>(() => manager.CancelAsync(
+                "alpha", task.Id, TestContext.Current.CancellationToken));
+        }
+        else
+        {
+            await runnerStarted.Task.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+            if (scenario == "runningCancel")
+            {
+                persistenceError = await Assert.ThrowsAsync<ExternalTaskPersistenceException>(() => manager.CancelAsync(
+                    "alpha", task.Id, TestContext.Current.CancellationToken));
+            }
+            else if (scenario == "done")
+            {
+                await failedSave.Task.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+                var conflict = await Assert.ThrowsAsync<ExternalTaskActiveException>(() => manager.StartAsync(
+                    ExternalTaskType.Media, "alpha", null, TestContext.Current.CancellationToken));
+                Assert.Equal("task_active", conflict.Reason);
+                persistenceError = await Assert.ThrowsAsync<ExternalTaskPersistenceException>(
+                    () => manager.DisposeAsync().AsTask());
+            }
+            else
+            {
+                persistenceError = await Assert.ThrowsAsync<ExternalTaskPersistenceException>(
+                    () => manager.DisposeAsync().AsTask());
+            }
+        }
+
+        Assert.DoesNotContain("injected disk failure", persistenceError.Message, StringComparison.Ordinal);
+        if (scenario is "queuedCancel" or "runningCancel")
+        {
+            var conflict = await Assert.ThrowsAsync<ExternalTaskActiveException>(() => manager.StartAsync(
+                ExternalTaskType.Media, "alpha", null, TestContext.Current.CancellationToken));
+            Assert.Equal("task_active", conflict.Reason);
+            await Assert.ThrowsAsync<ExternalTaskPersistenceException>(() => manager.DisposeAsync().AsTask());
+        }
+
+        var persisted = await harness.Store("alpha").LoadAsync(task.Id, TestContext.Current.CancellationToken);
+        Assert.Equal(scenario == "queuedCancel" ? ExternalTaskStatus.Queued : ExternalTaskStatus.Running,
+            persisted.Status);
+        Assert.Null(persisted.CompletedUtc);
+        Assert.Null(persisted.FailureReason);
+        Assert.Equal(scenario is "queuedCancel" or "runningCancel", persisted.CancellationRequested);
+        Assert.NotEqual("must-not-commit-on-save-failure", persisted.Output);
+    }
+
     [Fact]
     public async Task DisposeAsync_CancelsRunningAndQueuedTasksAndReleasesLease()
     {
@@ -473,6 +712,53 @@ public class ExternalTaskManagerTests
         return last;
     }
 
+    private sealed class SynchronousTaskStore(ConcurrentDictionary<string, ExternalTask> records) : IExternalTaskStore
+    {
+        public Task SaveAsync(ExternalTask task, CancellationToken ct = default)
+        {
+            records[task.Id] = task.Copy();
+            return Task.CompletedTask;
+        }
+
+        public Task<ExternalTask> LoadAsync(string id, CancellationToken ct = default) =>
+            Task.FromResult(records[id].Copy());
+
+        public Task<IReadOnlyList<ExternalTask>> ListAsync(CancellationToken ct = default) =>
+            Task.FromResult<IReadOnlyList<ExternalTask>>(records.Values.Select(task => task.Copy()).ToList());
+    }
+
+    private sealed class FaultInjectingTaskStore : IExternalTaskStore
+    {
+        private readonly ExternalTaskStore _inner;
+        private readonly Func<ExternalTask, bool> _shouldFail;
+        private readonly TaskCompletionSource _failedSave;
+
+        public FaultInjectingTaskStore(
+            WorkspaceFiles files,
+            Func<ExternalTask, bool> shouldFail,
+            TaskCompletionSource failedSave)
+        {
+            _inner = new ExternalTaskStore(files);
+            _shouldFail = shouldFail;
+            _failedSave = failedSave;
+        }
+
+        public async Task SaveAsync(ExternalTask task, CancellationToken ct = default)
+        {
+            if (_shouldFail(task))
+            {
+                _failedSave.TrySetResult();
+                throw new IOException("injected disk failure");
+            }
+
+            await _inner.SaveAsync(task, ct);
+        }
+
+        public Task<ExternalTask> LoadAsync(string id, CancellationToken ct = default) => _inner.LoadAsync(id, ct);
+
+        public Task<IReadOnlyList<ExternalTask>> ListAsync(CancellationToken ct = default) => _inner.ListAsync(ct);
+    }
+
     private sealed class TaskHarness : IAsyncDisposable
     {
         public TaskHarness()
@@ -486,7 +772,8 @@ public class ExternalTaskManagerTests
         public string Root { get; }
         public ProjectStore Projects { get; }
         public AutomationManager Automation { get; }
-        public ExternalTaskManager? Manager { get; private set; }
+        private List<ExternalTaskManager> Managers { get; } = [];
+        private HashSet<ExternalTaskManager> ExpectedPersistenceFailures { get; } = [];
 
         public string ProjectDirectory(string projectName) => Path.Combine(Projects.RootDirectory, projectName);
 
@@ -495,15 +782,34 @@ public class ExternalTaskManagerTests
 
         public ExternalTaskStore Store(string projectName) => new(Projects.OpenProject(projectName));
 
-        public ExternalTaskManager CreateManager(ExternalTaskRunner runner, Func<DateTime>? utcNow = null)
+        public ExternalTaskManager CreateManager(
+            ExternalTaskRunner runner,
+            Func<DateTime>? utcNow = null,
+            Func<WorkspaceFiles, IExternalTaskStore>? storeFactory = null)
         {
-            Manager = new ExternalTaskManager(Projects, Automation, runner, utcNow ?? (() => DateTime.UtcNow));
-            return Manager;
+            var manager = new ExternalTaskManager(
+                Projects, Automation, runner, utcNow ?? (() => DateTime.UtcNow), storeFactory);
+            Managers.Add(manager);
+            return manager;
         }
+
+        public void ExpectPersistenceFailure(ExternalTaskManager manager) =>
+            ExpectedPersistenceFailures.Add(manager);
 
         public async ValueTask DisposeAsync()
         {
-            if (Manager is not null) await Manager.DisposeAsync();
+            for (var index = Managers.Count - 1; index >= 0; index--)
+            {
+                try
+                {
+                    await Managers[index].DisposeAsync();
+                }
+                catch (ExternalTaskPersistenceException) when (ExpectedPersistenceFailures.Contains(Managers[index]))
+                {
+                    // Fault-injection tests assert the propagated failure before harness cleanup.
+                }
+            }
+
             await Automation.DisposeAsync();
             if (Directory.Exists(Root)) Directory.Delete(Root, recursive: true);
         }

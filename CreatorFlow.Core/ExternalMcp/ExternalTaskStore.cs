@@ -2,8 +2,15 @@ using CreatorFlow.Core.Workspace;
 
 namespace CreatorFlow.Core.ExternalMcp;
 
+internal interface IExternalTaskStore
+{
+    Task SaveAsync(ExternalTask task, CancellationToken ct = default);
+    Task<ExternalTask> LoadAsync(string id, CancellationToken ct = default);
+    Task<IReadOnlyList<ExternalTask>> ListAsync(CancellationToken ct = default);
+}
+
 /// <summary>Persists project-owned external tasks atomically.</summary>
-public sealed class ExternalTaskStore
+public sealed class ExternalTaskStore : IExternalTaskStore
 {
     private const string DirectoryName = "externalTasks";
     internal const int MaximumTextLength = 20_000;

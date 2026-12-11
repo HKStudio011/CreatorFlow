@@ -79,13 +79,29 @@ public sealed class ExternalTaskActiveException : InvalidOperationException
     public string Reason => "task_active";
 }
 
+/// <summary>Signals that a lifecycle transition could not be committed to durable task storage.</summary>
+public sealed class ExternalTaskPersistenceException : InvalidOperationException
+{
+    /// <summary>Creates a sanitized persistence failure without retaining raw storage exception content.</summary>
+    public ExternalTaskPersistenceException()
+        : base("External task state could not be persisted.")
+    {
+    }
+}
+
 /// <summary>Owns persisted scheduling, cancellation, and startup reconciliation for external tasks.</summary>
 public sealed class ExternalTaskManager : IAsyncDisposable
 {
+    private static readonly object RegistrySync = new();
+    private static readonly Dictionary<string, ExternalTaskManager> LiveManagers = new(
+        OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
+
     private readonly ProjectStore _projects;
     private readonly AutomationManager _automationManager;
     private readonly ExternalTaskRunner _runner;
     private readonly Func<DateTime> _utcNow;
+    private readonly Func<WorkspaceFiles, IExternalTaskStore> _storeFactory;
+    private readonly string _workspaceKey;
     private readonly CancellationTokenSource _shutdown = new();
     private readonly object _sync = new();
     private readonly Dictionary<string, ExternalTaskExecutionState> _owned = new(StringComparer.Ordinal);
@@ -107,7 +123,8 @@ public sealed class ExternalTaskManager : IAsyncDisposable
         ProjectStore projects,
         AutomationManager automationManager,
         ExternalTaskRunner runner,
-        Func<DateTime> utcNow)
+        Func<DateTime> utcNow,
+        Func<WorkspaceFiles, IExternalTaskStore>? storeFactory = null)
     {
         ArgumentNullException.ThrowIfNull(projects);
         ArgumentNullException.ThrowIfNull(automationManager);
@@ -117,9 +134,16 @@ public sealed class ExternalTaskManager : IAsyncDisposable
         _automationManager = automationManager;
         _runner = runner;
         _utcNow = utcNow;
+        _storeFactory = storeFactory ?? (files => new ExternalTaskStore(files));
         _activeByProject = new Dictionary<string, ExternalTaskExecutionState>(
             OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
-        _startup = ReconcileStartupAsync();
+        _workspaceKey = Path.TrimEndingDirectorySeparator(_projects.RootDirectory);
+        lock (RegistrySync)
+        {
+            LiveManagers.TryGetValue(_workspaceKey, out var previous);
+            _startup = ReplacePreviousAndReconcileAsync(previous);
+            LiveManagers[_workspaceKey] = this;
+        }
     }
 
     /// <summary>Persists and schedules one task after startup reconciliation.</summary>
@@ -149,7 +173,7 @@ public sealed class ExternalTaskManager : IAsyncDisposable
             Record = record,
             Payload = metadata is not null ? metadata.Value : payload,
             Files = files,
-            Store = new ExternalTaskStore(files),
+            Store = CreateStore(files),
             Cancellation = CancellationTokenSource.CreateLinkedTokenSource(_shutdown.Token),
         };
 
@@ -202,7 +226,7 @@ public sealed class ExternalTaskManager : IAsyncDisposable
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(projectName);
         await _startup.WaitAsync(ct).ConfigureAwait(false);
-        return await new ExternalTaskStore(_projects.OpenProject(projectName)).LoadAsync(id, ct)
+        return await CreateStore(_projects.OpenProject(projectName)).LoadAsync(id, ct)
             .ConfigureAwait(false);
     }
 
@@ -301,9 +325,10 @@ public sealed class ExternalTaskManager : IAsyncDisposable
         {
             linked.Token.ThrowIfCancellationRequested();
             if (state.Record.Status != ExternalTaskStatus.Running) return;
-            state.Record.Progress = progress;
-            if (output is not null) state.Record.Output = output;
-            await state.Store.SaveAsync(state.Record, CancellationToken.None).ConfigureAwait(false);
+            var updated = state.Record.Copy();
+            updated.Progress = progress;
+            if (output is not null) updated.Output = output;
+            await SaveTransitionAsync(state, updated).ConfigureAwait(false);
         }
         finally
         {
@@ -311,12 +336,22 @@ public sealed class ExternalTaskManager : IAsyncDisposable
         }
     }
 
+    private IExternalTaskStore CreateStore(WorkspaceFiles files) => _storeFactory(files);
+
+    private async Task ReplacePreviousAndReconcileAsync(ExternalTaskManager? previous)
+    {
+        // Publish the replacement before coordination starts, without running user cleanup on a caller.
+        await Task.Yield();
+        if (previous is not null) await previous.DisposeAsync().ConfigureAwait(false);
+        await ReconcileStartupAsync().ConfigureAwait(false);
+    }
+
     private async Task ReconcileStartupAsync()
     {
         var completedUtc = _utcNow();
         foreach (var project in _projects.ListProjects())
         {
-            var store = new ExternalTaskStore(_projects.OpenProject(project.Name));
+            var store = CreateStore(_projects.OpenProject(project.Name));
             var tasks = await store.ListAsync(CancellationToken.None).ConfigureAwait(false);
             foreach (var task in tasks)
             {
@@ -367,11 +402,17 @@ public sealed class ExternalTaskManager : IAsyncDisposable
         }
 
         _shutdown.Dispose();
+        lock (RegistrySync)
+        {
+            if (LiveManagers.TryGetValue(_workspaceKey, out var current) && ReferenceEquals(current, this))
+                LiveManagers.Remove(_workspaceKey);
+        }
     }
 
     private void Launch(ExternalTaskExecutionState state)
     {
-        var execution = ExecuteActiveAsync(state);
+        // A synchronous runner must never block the StartAsync caller before it receives the task id.
+        var execution = Task.Run(() => ExecuteActiveAsync(state));
         _ = execution.ContinueWith(
             static task => _ = task.Exception,
             CancellationToken.None,
@@ -380,6 +421,31 @@ public sealed class ExternalTaskManager : IAsyncDisposable
     }
 
     private async Task ExecuteActiveAsync(ExternalTaskExecutionState state)
+    {
+        try
+        {
+            await ExecuteActiveCoreAsync(state).ConfigureAwait(false);
+        }
+        catch (Exception error)
+        {
+            // The lease is already released. Keep admission closed because disk may still be nonterminal.
+            state.Completion.TrySetException(error);
+            return;
+        }
+
+        lock (_sync)
+        {
+            if (_activeByProject.TryGetValue(state.Record.ProjectName, out var current) &&
+                ReferenceEquals(current, state))
+            {
+                _activeByProject.Remove(state.Record.ProjectName);
+            }
+        }
+
+        state.Completion.TrySetResult();
+    }
+
+    private async Task ExecuteActiveCoreAsync(ExternalTaskExecutionState state)
     {
         IDisposable? lease = null;
         try
@@ -391,9 +457,10 @@ public sealed class ExternalTaskManager : IAsyncDisposable
             try
             {
                 state.Cancellation.Token.ThrowIfCancellationRequested();
-                state.Record.Status = ExternalTaskStatus.Running;
-                state.Record.StartedUtc = _utcNow();
-                await state.Store.SaveAsync(state.Record, CancellationToken.None).ConfigureAwait(false);
+                var running = state.Record.Copy();
+                running.Status = ExternalTaskStatus.Running;
+                running.StartedUtc = _utcNow();
+                await SaveTransitionAsync(state, running).ConfigureAwait(false);
             }
             finally
             {
@@ -413,9 +480,14 @@ public sealed class ExternalTaskManager : IAsyncDisposable
             state.Cancellation.Token.ThrowIfCancellationRequested();
             await CompleteDoneAsync(state, result).ConfigureAwait(false);
         }
-        catch (OperationCanceledException) when (state.Cancellation.IsCancellationRequested)
+        catch (Exception error) when (state.Cancellation.IsCancellationRequested)
         {
+            _ = error; // Owned cancellation wins over every runner/cleanup failure type.
             await CompleteCanceledAsync(state).ConfigureAwait(false);
+        }
+        catch (ExternalTaskPersistenceException)
+        {
+            throw;
         }
         catch (Exception)
         {
@@ -424,16 +496,6 @@ public sealed class ExternalTaskManager : IAsyncDisposable
         finally
         {
             lease?.Dispose();
-            lock (_sync)
-            {
-                if (_activeByProject.TryGetValue(state.Record.ProjectName, out var current) &&
-                    ReferenceEquals(current, state))
-                {
-                    _activeByProject.Remove(state.Record.ProjectName);
-                }
-            }
-
-            state.Completion.TrySetResult();
         }
     }
 
@@ -444,17 +506,18 @@ public sealed class ExternalTaskManager : IAsyncDisposable
         try
         {
             state.Cancellation.Token.ThrowIfCancellationRequested();
-            state.Record.Status = ExternalTaskStatus.Done;
-            state.Record.CompletedUtc = _utcNow();
-            state.Record.Progress = result.Progress;
-            state.Record.Output = result.Output ?? "";
-            state.Record.Error = null;
-            state.Record.FailureReason = null;
-            state.Record.SessionId = result.SessionId;
-            state.Record.DelegationId = result.DelegationId;
-            state.Record.MediaTaskId = result.MediaTaskId;
-            state.Record.ExportPath = result.ExportPath;
-            await state.Store.SaveAsync(state.Record, CancellationToken.None).ConfigureAwait(false);
+            var done = state.Record.Copy();
+            done.Status = ExternalTaskStatus.Done;
+            done.CompletedUtc = _utcNow();
+            done.Progress = result.Progress;
+            done.Output = result.Output ?? "";
+            done.Error = null;
+            done.FailureReason = null;
+            done.SessionId = result.SessionId;
+            done.DelegationId = result.DelegationId;
+            done.MediaTaskId = result.MediaTaskId;
+            done.ExportPath = result.ExportPath;
+            await SaveTransitionAsync(state, done).ConfigureAwait(false);
         }
         finally
         {
@@ -468,12 +531,13 @@ public sealed class ExternalTaskManager : IAsyncDisposable
         try
         {
             if (IsTerminal(state.Record.Status)) return;
-            state.Record.Status = ExternalTaskStatus.Canceled;
-            state.Record.CompletedUtc = _utcNow();
-            state.Record.CancellationRequested = true;
-            state.Record.FailureReason = state.CancellationReason;
-            state.Record.Error = null;
-            await state.Store.SaveAsync(state.Record, CancellationToken.None).ConfigureAwait(false);
+            var canceled = state.Record.Copy();
+            canceled.Status = ExternalTaskStatus.Canceled;
+            canceled.CompletedUtc = _utcNow();
+            canceled.CancellationRequested = true;
+            canceled.FailureReason = state.CancellationReason;
+            canceled.Error = null;
+            await SaveTransitionAsync(state, canceled).ConfigureAwait(false);
         }
         finally
         {
@@ -487,16 +551,31 @@ public sealed class ExternalTaskManager : IAsyncDisposable
         try
         {
             if (IsTerminal(state.Record.Status)) return;
-            state.Record.Status = ExternalTaskStatus.Error;
-            state.Record.CompletedUtc = _utcNow();
-            state.Record.FailureReason = "runner_error";
-            state.Record.Error = "External task failed.";
-            await state.Store.SaveAsync(state.Record, CancellationToken.None).ConfigureAwait(false);
+            var error = state.Record.Copy();
+            error.Status = ExternalTaskStatus.Error;
+            error.CompletedUtc = _utcNow();
+            error.FailureReason = "runner_error";
+            error.Error = "External task failed.";
+            await SaveTransitionAsync(state, error).ConfigureAwait(false);
         }
         finally
         {
             state.StateLock.Release();
         }
+    }
+
+    private static async Task SaveTransitionAsync(ExternalTaskExecutionState state, ExternalTask updated)
+    {
+        try
+        {
+            await state.Store.SaveAsync(updated, CancellationToken.None).ConfigureAwait(false);
+        }
+        catch (Exception)
+        {
+            throw new ExternalTaskPersistenceException();
+        }
+
+        state.Record = updated;
     }
 
     private async Task TryCancelFailedStartAsync(ExternalTaskExecutionState state)
@@ -527,10 +606,10 @@ public sealed class ExternalTaskManager : IAsyncDisposable
 
 internal sealed class ExternalTaskExecutionState
 {
-    public required ExternalTask Record { get; init; }
+    public required ExternalTask Record { get; set; }
     public required object? Payload { get; init; }
     public required WorkspaceFiles Files { get; init; }
-    public required ExternalTaskStore Store { get; init; }
+    public required IExternalTaskStore Store { get; init; }
     public required CancellationTokenSource Cancellation { get; init; }
     public SemaphoreSlim StateLock { get; } = new(1, 1);
     public TaskCompletionSource Completion { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
