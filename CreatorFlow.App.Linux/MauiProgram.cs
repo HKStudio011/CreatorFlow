@@ -1,5 +1,7 @@
 using CreatorFlow.Core.Platform;
+using CreatorFlow.Core.ExternalMcp;
 using CreatorFlow.Core.Workspace;
+using CreatorFlow.McpServer;
 using CreatorFlow.Core.Agents;
 using CreatorFlow.Core.Automations;
 using CreatorFlow.Core.Mcp;
@@ -42,6 +44,8 @@ public static class MauiProgram
 
         builder.Services.AddSingleton(new ProjectStore(workspaceRoot));
         builder.Services.AddSingleton(AppSettings.LoadOrDefault(settingsPath));
+        builder.Services.AddSingleton<McpServerSettingsStore>();
+        builder.Services.AddSingleton<McpServerHost>();
         builder.Services.AddSingleton<McpConfigurationStore>();
         builder.Services.AddSingleton<McpConnectionManager>();
         builder.Services.AddSingleton<McpToolGateway>();
@@ -53,8 +57,15 @@ public static class MauiProgram
 
         var app = builder.Build();
         app.Services.GetRequiredService<AutomationManager>().Start();
+        var mcpServer = app.Services.GetRequiredService<McpServerHost>();
+        mcpServer.StartAsync().GetAwaiter().GetResult();
         var shutdown = app.Services.GetRequiredService<McpShutdownCoordinator>();
-        AppDomain.CurrentDomain.ProcessExit += (_, _) => shutdown.ShutdownAtProcessExit();
+        AppDomain.CurrentDomain.ProcessExit += (_, _) =>
+        {
+            try { mcpServer.StopAsync().GetAwaiter().GetResult(); }
+            catch { /* Best effort: shared-client cleanup must still run. */ }
+            shutdown.ShutdownAtProcessExit();
+        };
         return app;
     }
 }

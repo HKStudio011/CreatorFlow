@@ -50,6 +50,7 @@
   <ItemGroup>
     <ProjectReference Include="..\CreatorFlow.UI\CreatorFlow.UI.csproj" />
     <ProjectReference Include="..\CreatorFlow.Core\CreatorFlow.Core.csproj" />
+    <ProjectReference Include="..\CreatorFlow.McpServer\CreatorFlow.McpServer.csproj" />
   </ItemGroup>
 
   <Import Project="..\eng\ZBlazorDiagrams.targets" />

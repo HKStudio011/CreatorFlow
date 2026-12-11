@@ -1,0 +1,170 @@
+using System.Net;
+using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
+using CreatorFlow.Core.ExternalMcp;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Hosting.Server;
+using Microsoft.AspNetCore.Hosting.Server.Features;
+using Microsoft.AspNetCore.Http;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging;
+using ModelContextProtocol.Server;
+
+namespace CreatorFlow.McpServer;
+
+/// <summary>Owns the optional selected-interface Kestrel listener without owning shared application services.</summary>
+public sealed class McpServerHost : IAsyncDisposable
+{
+    private const int MaximumRequestBodyBytes = 64 * 1024;
+    private readonly McpServerSettingsStore _settingsStore;
+    private readonly McpCertificateManager _certificateManager;
+    private readonly bool _allowEphemeralPort;
+    private readonly SemaphoreSlim _lifecycleSync = new(1, 1);
+    private WebApplication? _application;
+    private X509Certificate2? _certificate;
+
+    /// <summary>Creates the production host. Port zero remains disabled by settings validation.</summary>
+    public McpServerHost(McpServerSettingsStore settingsStore)
+        : this(settingsStore, new McpCertificateManager(), allowEphemeralPort: false) { }
+
+    internal McpServerHost(
+        McpServerSettingsStore settingsStore,
+        McpCertificateManager certificateManager,
+        bool allowEphemeralPort)
+    {
+        ArgumentNullException.ThrowIfNull(settingsStore);
+        ArgumentNullException.ThrowIfNull(certificateManager);
+        _settingsStore = settingsStore;
+        _certificateManager = certificateManager;
+        _allowEphemeralPort = allowEphemeralPort;
+    }
+
+    /// <summary>
+    /// Rebinds from the latest settings and returns the observed endpoint, or null when the server is OFF.
+    /// Invalid settings fail before a new socket is opened.
+    /// </summary>
+    public async Task<McpEndpoint?> StartAsync(CancellationToken cancellationToken = default)
+    {
+        await _lifecycleSync.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            await StopCoreAsync().ConfigureAwait(false);
+            var settings = _settingsStore.Get();
+            if (!settings.Enabled) return null;
+            McpServerSettingsValidator.ValidateAndNormalize(settings, _allowEphemeralPort);
+            var bindAddress = IPAddress.Parse(settings.BindAddress);
+
+            var builder = WebApplication.CreateBuilder(new WebApplicationOptions
+            {
+                Args = [],
+                ApplicationName = typeof(McpServerHost).Assembly.FullName,
+                EnvironmentName = Environments.Production,
+            });
+            builder.Configuration.Sources.Clear();
+            builder.Logging.ClearProviders();
+            builder.Services.AddSingleton(_settingsStore);
+            builder.Services.AddMcpServer(options =>
+                options.ToolCollection = new McpServerPrimitiveCollection<McpServerTool>())
+                .WithHttpTransport(options => options.Stateless = true);
+
+            X509Certificate2? certificate = null;
+            string? fingerprint = null;
+            if (settings.AllowPrivateNetwork)
+            {
+                fingerprint = _certificateManager.EnsureCertificate(settings);
+                var keyStorage = OperatingSystem.IsWindows()
+                    ? X509KeyStorageFlags.UserKeySet
+                    : X509KeyStorageFlags.EphemeralKeySet;
+                certificate = X509CertificateLoader.LoadPkcs12FromFile(
+                    settings.TlsCertificatePath!, settings.TlsCertificatePassword, keyStorage);
+            }
+
+            builder.WebHost.ConfigureKestrel(options =>
+            {
+                options.AddServerHeader = false;
+                options.Limits.MaxRequestBodySize = MaximumRequestBodyBytes;
+                options.Listen(bindAddress, settings.Port, listen =>
+                {
+                    if (certificate is not null) listen.UseHttps(certificate);
+                });
+            });
+
+            var application = builder.Build();
+            application.UseMiddleware<McpErrorHandler>();
+            application.UseMiddleware<McpAuthMiddleware>();
+            application.MapGet("/health", () => Results.Json(new { status = "ok", version = 1 }));
+            application.MapMcp("/mcp");
+            application.MapFallback(context => McpErrorHandler.WriteAsync(
+                context, StatusCodes.Status404NotFound, cancellationToken: context.RequestAborted));
+
+            try
+            {
+                await application.StartAsync(cancellationToken).ConfigureAwait(false);
+                var addresses = application.Services.GetRequiredService<IServer>().Features
+                    .Get<IServerAddressesFeature>()?.Addresses;
+                var boundAddress = addresses?.SingleOrDefault()
+                    ?? throw new InvalidOperationException("MCP listener did not report its bound address.");
+                var boundUri = new Uri(boundAddress);
+                var endpointUri = new UriBuilder(
+                    settings.AllowPrivateNetwork ? "https" : "http",
+                    bindAddress.ToString(), boundUri.Port, "/mcp").Uri;
+                _application = application;
+                _certificate = certificate;
+                return new McpEndpoint(
+                    endpointUri.AbsoluteUri, settings.AllowPrivateNetwork, fingerprint);
+            }
+            catch
+            {
+                await application.DisposeAsync().ConfigureAwait(false);
+                certificate?.Dispose();
+                throw;
+            }
+        }
+        finally
+        {
+            _lifecycleSync.Release();
+        }
+    }
+
+    /// <summary>Closes the listener and releases its certificate. Repeated calls are safe.</summary>
+    public async Task StopAsync()
+    {
+        await _lifecycleSync.WaitAsync().ConfigureAwait(false);
+        try
+        {
+            await StopCoreAsync().ConfigureAwait(false);
+        }
+        finally
+        {
+            _lifecycleSync.Release();
+        }
+    }
+
+    /// <inheritdoc />
+    public ValueTask DisposeAsync() => new(StopAsync());
+
+    private async Task StopCoreAsync()
+    {
+        var application = _application;
+        var certificate = _certificate;
+        _application = null;
+        _certificate = null;
+        if (application is null)
+        {
+            certificate?.Dispose();
+            return;
+        }
+
+        try
+        {
+            await application.StopAsync().ConfigureAwait(false);
+        }
+        finally
+        {
+            await application.DisposeAsync().ConfigureAwait(false);
+            certificate?.Dispose();
+        }
+    }
+}
