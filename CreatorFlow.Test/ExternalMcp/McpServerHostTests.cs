@@ -51,8 +51,9 @@ public sealed class McpServerHostTests
         var tools = await DiscoverToolsAsync(endpoint, ValidToken);
         Assert.Equal(
             [
-                "create_text_node", "get_canvas_summary", "get_timeline", "list_projects",
-                "read_workspace_file", "recall", "update_text_node", "write_workspace_file",
+                "cancel_task", "create_text_node", "get_canvas_summary", "get_task_status", "get_timeline",
+                "list_projects", "read_workspace_file", "recall", "start_agent_task", "start_delegation_task",
+                "update_text_node", "write_workspace_file",
             ],
             tools.Select(tool => tool.Name).Order(StringComparer.Ordinal));
     }
@@ -100,8 +101,9 @@ public sealed class McpServerHostTests
         var tools = await DiscoverToolsAsync(endpoint, ValidToken);
         Assert.Equal(
             [
-                "create_text_node", "get_canvas_summary", "get_timeline", "list_projects",
-                "read_workspace_file", "recall", "update_text_node", "write_workspace_file",
+                "cancel_task", "create_text_node", "get_canvas_summary", "get_task_status", "get_timeline",
+                "list_projects", "read_workspace_file", "recall", "start_agent_task", "start_delegation_task",
+                "update_text_node", "write_workspace_file",
             ],
             tools.Select(tool => tool.Name).Order(StringComparer.Ordinal));
 

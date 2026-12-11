@@ -54,6 +54,8 @@ public sealed class AutomationManager : IAsyncDisposable
         _mcpTools = mcpTools;
     }
 
+    internal IChatClient ChatClient => _chatClient;
+
     /// <summary>Raised after a background run saves its project canvas.</summary>
     public event Action<string>? CanvasChanged;
 

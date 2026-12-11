@@ -96,6 +96,11 @@ public sealed class McpServerHost : IAsyncDisposable
             builder.Services.AddSingleton(_settingsStore);
             builder.Services.AddSingleton(_projectStore);
             builder.Services.AddSingleton(_automationManager);
+            builder.Services.AddSingleton<ExternalAgentService>();
+            builder.Services.AddSingleton(sp => new ExternalTaskManager(
+                sp.GetRequiredService<ProjectStore>(),
+                sp.GetRequiredService<AutomationManager>(),
+                sp.GetRequiredService<ExternalAgentService>().RunAsync));
             builder.Services.AddHttpContextAccessor();
             builder.Services.AddMcpServer()
                 .WithHttpTransport(options => options.Stateless = true)

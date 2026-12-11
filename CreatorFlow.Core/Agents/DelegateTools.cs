@@ -14,14 +14,19 @@ public sealed class DelegateTools
 
     private readonly AgentDelegationService _service;
     private readonly AgentSession _parent;
+    private readonly CancellationToken _cancellationToken;
 
-    /// <summary>Binds the delegation tool to one service and parent session.</summary>
-    public DelegateTools(AgentDelegationService service, AgentSession parent)
+    /// <summary>Binds the delegation tool to one service, parent session, and owning run's cancellation.</summary>
+    public DelegateTools(
+        AgentDelegationService service,
+        AgentSession parent,
+        CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(service);
         ArgumentNullException.ThrowIfNull(parent);
         _service = service;
         _parent = parent;
+        _cancellationToken = cancellationToken;
     }
 
     /// <summary>Delegates a general or storyboard task and returns its audit record as JSON.</summary>
@@ -36,7 +41,7 @@ public sealed class DelegateTools
         };
 
         var record = await _service.DelegateAsync(
-            _parent, task, delegationPurpose, repairOf, CancellationToken.None).ConfigureAwait(false);
+            _parent, task, delegationPurpose, repairOf, _cancellationToken).ConfigureAwait(false);
         return JsonSerializer.Serialize(record, JsonOptions);
     }
 }

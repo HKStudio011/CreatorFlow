@@ -2,6 +2,7 @@ using System.ComponentModel;
 using System.Diagnostics;
 using System.Runtime.ExceptionServices;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using CreatorFlow.Core.Agents;
 using CreatorFlow.Core.Automations;
 using CreatorFlow.Core.Canvas;
@@ -17,18 +18,23 @@ namespace CreatorFlow.McpServer;
 [McpServerToolType]
 public sealed class ExternalMcpTools
 {
-    private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
+    private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web)
+    {
+        Converters = { new JsonStringEnumConverter(JsonNamingPolicy.CamelCase) },
+    };
     private readonly McpServerSettingsStore _settingsStore;
     private readonly ProjectStore _projects;
     private readonly IHttpContextAccessor _httpContextAccessor;
     private readonly ExternalWriteService _writeService;
+    private readonly ExternalTaskManager? _taskManager;
 
-    /// <summary>Creates tools backed by shared project, automation, and authenticated HTTP services.</summary>
+    /// <summary>Creates tools backed by shared project, automation, task, and authenticated HTTP services.</summary>
     public ExternalMcpTools(
         McpServerSettingsStore settingsStore,
         ProjectStore projects,
         IHttpContextAccessor httpContextAccessor,
-        AutomationManager automationManager)
+        AutomationManager automationManager,
+        ExternalTaskManager? taskManager = null)
     {
         ArgumentNullException.ThrowIfNull(settingsStore);
         ArgumentNullException.ThrowIfNull(projects);
@@ -38,6 +44,7 @@ public sealed class ExternalMcpTools
         _projects = projects;
         _httpContextAccessor = httpContextAccessor;
         _writeService = new ExternalWriteService(automationManager);
+        _taskManager = taskManager;
     }
 
     /// <summary>Lists only existing projects explicitly granted read permission.</summary>
@@ -196,6 +203,113 @@ public sealed class ExternalMcpTools
             cancellationToken,
             requireWrite: true).ConfigureAwait(false) ?? "";
 
+    /// <summary>Starts a validated parent-agent task and returns its structured task identifier.</summary>
+    [McpServerTool(Name = "start_agent_task", ReadOnly = false, Idempotent = false, OpenWorld = false)]
+    [Description("Starts an asynchronous parent agent using only existing project-enabled skills and built-in tools.")]
+    public async Task<string> StartAgentTaskAsync(
+        [Description("Exact project name")] string projectName,
+        [Description("Direct task, at most 32,000 characters")] string task,
+        [Description("Optional existing skill ids explicitly enabled for this project")] IEnumerable<string>? skillIds = null,
+        CancellationToken cancellationToken = default) =>
+        await ExecuteAsync(
+            "start_agent_task",
+            projectName,
+            projectScoped: true,
+            new { projectName, task, skillIds },
+            async (files, settings, canonicalProjectName) =>
+            {
+                var permission = RequireStartCategory(settings, canonicalProjectName, ExternalTaskType.Agent);
+                var payload = await ExternalAgentService.PrepareAgentAsync(
+                    files!,
+                    task,
+                    skillIds,
+                    permission.EnabledSkillIds,
+                    permission.Delegation,
+                    cancellationToken).ConfigureAwait(false);
+                var started = await TaskManager.StartAsync(
+                    ExternalTaskType.Agent,
+                    canonicalProjectName!,
+                    CreateTaskPayload(payload),
+                    cancellationToken).ConfigureAwait(false);
+                return JsonSerializer.Serialize(new { taskId = started.Id }, JsonOptions);
+            },
+            cancellationToken,
+            requireWrite: true).ConfigureAwait(false) ?? "";
+
+    /// <summary>Starts a child delegation through the existing bounded delegation service.</summary>
+    [McpServerTool(Name = "start_delegation_task", ReadOnly = false, Idempotent = false, OpenWorld = false)]
+    [Description("Starts an asynchronous general or storyboard delegation with read-only child tools.")]
+    public async Task<string> StartDelegationTaskAsync(
+        [Description("Exact project name")] string projectName,
+        [Description("Delegation purpose: general or storyboard")] string purpose,
+        [Description("Task assigned to the child, at most 32,000 characters")] string task,
+        [Description("Optional prior delegation id to repair in its parent session")] string? repairOf = null,
+        CancellationToken cancellationToken = default) =>
+        await ExecuteAsync(
+            "start_delegation_task",
+            projectName,
+            projectScoped: true,
+            new { projectName, purpose, task, repairOf },
+            async (_, settings, canonicalProjectName) =>
+            {
+                RequireStartCategory(settings, canonicalProjectName, ExternalTaskType.Delegation);
+                var payload = ExternalAgentService.PrepareDelegation(task, purpose, repairOf);
+                var started = await TaskManager.StartAsync(
+                    ExternalTaskType.Delegation,
+                    canonicalProjectName!,
+                    CreateTaskPayload(payload),
+                    cancellationToken).ConfigureAwait(false);
+                return JsonSerializer.Serialize(new { taskId = started.Id }, JsonOptions);
+            },
+            cancellationToken,
+            requireWrite: true).ConfigureAwait(false) ?? "";
+
+    /// <summary>Returns a persisted task after checking its own project category permission.</summary>
+    [McpServerTool(Name = "get_task_status", ReadOnly = true, Idempotent = true, OpenWorld = false)]
+    [Description("Returns the persisted status, output, links, and timestamps for a category-authorized external task.")]
+    public async Task<string> GetTaskStatusAsync(
+        [Description("Exact project name")] string projectName,
+        [Description("External task identifier")] string taskId,
+        CancellationToken cancellationToken = default) =>
+        await ExecuteAsync(
+            "get_task_status",
+            projectName,
+            projectScoped: true,
+            new { projectName, taskId },
+            async (_, settings, canonicalProjectName) =>
+            {
+                var task = await TaskManager.GetAsync(
+                    canonicalProjectName!, taskId, cancellationToken).ConfigureAwait(false);
+                RequireTaskCategory(settings, canonicalProjectName, task.Type);
+                return JsonSerializer.Serialize(task, JsonOptions);
+            },
+            cancellationToken,
+            auditTaskId: taskId).ConfigureAwait(false) ?? "";
+
+    /// <summary>Requests cooperative cancellation after checking the task's own project category permission.</summary>
+    [McpServerTool(Name = "cancel_task", ReadOnly = false, Idempotent = false, OpenWorld = false)]
+    [Description("Requests and awaits cooperative cancellation of an owned, category-authorized external task.")]
+    public async Task<string> CancelTaskAsync(
+        [Description("Exact project name")] string projectName,
+        [Description("External task identifier")] string taskId,
+        CancellationToken cancellationToken = default) =>
+        await ExecuteAsync(
+            "cancel_task",
+            projectName,
+            projectScoped: true,
+            new { projectName, taskId },
+            async (_, settings, canonicalProjectName) =>
+            {
+                var current = await TaskManager.GetAsync(
+                    canonicalProjectName!, taskId, cancellationToken).ConfigureAwait(false);
+                RequireTaskCategory(settings, canonicalProjectName, current.Type);
+                var canceled = await TaskManager.CancelAsync(
+                    canonicalProjectName!, taskId, cancellationToken).ConfigureAwait(false);
+                return JsonSerializer.Serialize(canceled, JsonOptions);
+            },
+            cancellationToken,
+            auditTaskId: taskId).ConfigureAwait(false) ?? "";
+
     private async Task<string?> ExecuteAsync(
         string tool,
         string? projectName,
@@ -203,7 +317,8 @@ public sealed class ExternalMcpTools
         object arguments,
         Func<WorkspaceFiles?, McpServerSettings, string?, Task<string?>> action,
         CancellationToken cancellationToken,
-        bool requireWrite = false)
+        bool requireWrite = false,
+        string? auditTaskId = null)
     {
         var settings = _settingsStore.Get();
         var httpContext = _httpContextAccessor.HttpContext;
@@ -214,6 +329,7 @@ public sealed class ExternalMcpTools
             ClientIp = httpContext?.Items[McpAuthMiddleware.ClientIpKey] as string ?? "",
             ProjectName = projectName ?? "",
             Tool = tool,
+            TaskId = auditTaskId,
             StartedUtc = DateTime.UtcNow,
             ArgumentsPreview = JsonSerializer.Serialize(arguments, JsonOptions),
         };
@@ -225,9 +341,11 @@ public sealed class ExternalMcpTools
         try
         {
             files = Authorize(settings, tool, projectName, projectScoped, requireWrite);
-            if (requireWrite && files is not null)
+            if (files is not null)
                 projectName = CanonicalizeProjectName(files);
             result = await action(files, settings, projectName).ConfigureAwait(false);
+            if (tool is "start_agent_task" or "start_delegation_task")
+                audit.TaskId = ReadStartedTaskId(result);
             audit.Status = ExternalCallAuditStatus.Done;
             audit.ResultPreview = result ?? "";
         }
@@ -262,6 +380,63 @@ public sealed class ExternalMcpTools
         if (cancellation is not null) ExceptionDispatchInfo.Capture(cancellation).Throw();
         if (failure is not null) throw failure;
         return result;
+    }
+
+    private ExternalTaskManager TaskManager =>
+        _taskManager ?? throw new InvalidOperationException("The external task manager is not configured.");
+
+    private ExternalTaskPayload CreateTaskPayload(object payload)
+    {
+        var context = _httpContextAccessor.HttpContext;
+        return new ExternalTaskPayload(
+            payload,
+            context?.Items[McpAuthMiddleware.ClientIdHashKey] as string ?? "",
+            context?.Items[McpAuthMiddleware.ClientIpKey] as string ?? "");
+    }
+
+    private static McpProjectPermission RequireStartCategory(
+        McpServerSettings settings,
+        string? projectName,
+        ExternalTaskType type)
+    {
+        var permission = FindPermission(settings, projectName);
+        var allowed = type switch
+        {
+            ExternalTaskType.Agent => permission.Agent,
+            ExternalTaskType.Delegation => permission.Agent && permission.Delegation,
+            _ => false,
+        };
+        if (!allowed) throw McpToolError.ProjectNotAllowed();
+        return permission;
+    }
+
+    private static void RequireTaskCategory(
+        McpServerSettings settings,
+        string? projectName,
+        ExternalTaskType type)
+    {
+        var permission = FindPermission(settings, projectName);
+        var allowed = type switch
+        {
+            ExternalTaskType.Agent => permission.Agent,
+            ExternalTaskType.Delegation => permission.Delegation,
+            ExternalTaskType.Media => permission.Media,
+            ExternalTaskType.TimelineExport => permission.Timeline,
+            _ => false,
+        };
+        if (!allowed) throw McpToolError.ProjectNotAllowed();
+    }
+
+    private static McpProjectPermission FindPermission(McpServerSettings settings, string? projectName) =>
+        settings.Projects.FirstOrDefault(candidate =>
+            string.Equals(candidate.ProjectName, projectName, StringComparison.OrdinalIgnoreCase))
+        ?? throw McpToolError.ProjectNotAllowed();
+
+    private static string? ReadStartedTaskId(string? result)
+    {
+        if (result is null) return null;
+        using var document = JsonDocument.Parse(result);
+        return document.RootElement.GetProperty("taskId").GetString();
     }
 
     private WorkspaceFiles? Authorize(

@@ -527,7 +527,11 @@ public sealed class McpReadToolsTests
         public static readonly string[] AllReadTools =
             ["get_canvas_summary", "get_timeline", "list_projects", "read_workspace_file", "recall"];
         public static readonly string[] AllTools =
-            ["create_text_node", .. AllReadTools, "update_text_node", "write_workspace_file"];
+        [
+            "cancel_task", "create_text_node", "get_canvas_summary", "get_task_status", "get_timeline",
+            "list_projects", "read_workspace_file", "recall", "start_agent_task", "start_delegation_task",
+            "update_text_node", "write_workspace_file",
+        ];
 
         public ToolHarness()
         {

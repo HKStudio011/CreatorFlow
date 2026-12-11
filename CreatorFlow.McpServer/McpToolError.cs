@@ -1,4 +1,5 @@
 using System.Text.Json;
+using CreatorFlow.Core.ExternalMcp;
 using Microsoft.AspNetCore.Http;
 using ModelContextProtocol;
 
@@ -57,7 +58,9 @@ public sealed class McpToolError : McpException
         return error switch
         {
             McpToolError toolError => toolError,
-            FileNotFoundException or DirectoryNotFoundException => NotFound(),
+            ExternalSkillNotAllowedException => ProjectNotAllowed(),
+            ExternalTaskActiveException => Conflict("task_active"),
+            FileNotFoundException or DirectoryNotFoundException or KeyNotFoundException => NotFound(),
             ArgumentException or JsonException or InvalidDataException => Validation(),
             IOException => Conflict(),
             _ => Internal(),
