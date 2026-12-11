@@ -228,6 +228,29 @@ public class McpServerSettingsTests
         Assert.Throws<ArgumentException>(() => McpServerSettingsValidator.ValidateAndNormalize(settings));
     }
 
+    [Fact]
+    public void ValidateAndNormalize_PrivateNetwork_AcceptsHttpsPort8443()
+    {
+        var settings = Private();
+        settings.Port = 8443;
+
+        McpServerSettingsValidator.ValidateAndNormalize(settings);
+
+        Assert.Equal(8443, settings.Port);
+    }
+
+    [Theory]
+    [InlineData(8765)]
+    [InlineData(1)]
+    [InlineData(65535)]
+    public void ValidateAndNormalize_PrivateNetwork_RejectsNonHttpsProductionPorts(int port)
+    {
+        var settings = Private();
+        settings.Port = port;
+
+        Assert.Throws<ArgumentException>(() => McpServerSettingsValidator.ValidateAndNormalize(settings));
+    }
+
     [Theory]
     [InlineData(-1)]
     [InlineData(0)]

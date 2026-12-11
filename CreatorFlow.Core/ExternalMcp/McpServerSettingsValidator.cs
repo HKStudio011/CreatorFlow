@@ -56,6 +56,9 @@ public static class McpServerSettingsValidator
         var minimumPort = allowEphemeralPort ? 0 : 1;
         if (settings.Port < minimumPort || settings.Port > 65535)
             throw new ArgumentException("MCP port must be between 1 and 65535 (or zero only for an explicit test host).", nameof(settings));
+        if (settings.AllowPrivateNetwork && settings.Port != 8443 &&
+            !(allowEphemeralPort && settings.Port == 0))
+            throw new ArgumentException("Private-network MCP HTTPS requires port 8443.", nameof(settings));
 
         settings.Token = settings.Token?.Trim() ?? "";
         if ((settings.Enabled || settings.Token.Length > 0) &&
