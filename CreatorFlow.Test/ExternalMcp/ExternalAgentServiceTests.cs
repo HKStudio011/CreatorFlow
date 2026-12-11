@@ -175,6 +175,71 @@ public sealed class ExternalAgentServiceTests
         Assert.Equal(0, harness.Chat.CallCount);
     }
 
+    [Fact]
+    public async Task StartDelegationTask_RepairOfEarlierMessageAfterNewerMessage_DeniesBeforeCreatingChild()
+    {
+        await using var harness = new Harness((_, _, ct) => TextStream("must not run", ct));
+        await harness.CreateProjectAsync("project-a");
+        harness.AllowAgent("project-a", delegation: true);
+        var files = harness.Files("project-a");
+        var olderMessageUtc = new DateTime(2026, 12, 12, 8, 0, 0, DateTimeKind.Utc);
+        var parent = new AgentSession
+        {
+            Title = "External parent",
+            Messages =
+            [
+                new AgentMessage
+                {
+                    Role = AgentMessageRole.User,
+                    Content = "Earlier request",
+                    TimestampUtc = olderMessageUtc,
+                },
+                new AgentMessage
+                {
+                    Role = AgentMessageRole.Assistant,
+                    Content = "Earlier answer",
+                },
+                new AgentMessage
+                {
+                    Role = AgentMessageRole.User,
+                    Content = "Newer request",
+                    TimestampUtc = olderMessageUtc.AddMinutes(1),
+                },
+            ],
+        };
+        var sessions = new AgentSessionStore(files);
+        await sessions.SaveAsync(parent);
+        var delegations = new DelegationStore(files);
+        await delegations.SaveAsync(new DelegationRecord
+        {
+            Id = "repair-root",
+            ParentSessionId = parent.Id,
+            ParentMessageUtc = olderMessageUtc,
+            ChildSessionId = "existing-child-1",
+            Task = "first",
+            Status = DelegationStatus.Done,
+        });
+        await delegations.SaveAsync(new DelegationRecord
+        {
+            ParentSessionId = parent.Id,
+            ParentMessageUtc = olderMessageUtc,
+            ChildSessionId = "existing-child-2",
+            Task = "second",
+            Status = DelegationStatus.Done,
+        });
+
+        var startedJson = await harness.Tools.StartDelegationTaskAsync(
+            "project-a", "general", "repair older request", "repair-root",
+            TestContext.Current.CancellationToken);
+        var task = await harness.WaitForTerminalAsync("project-a", ParseTaskId(startedJson));
+
+        Assert.Equal(ExternalTaskStatus.Error, task.Status);
+        Assert.Equal("External task failed.", task.Error);
+        Assert.Equal(2, (await delegations.ListByParentAsync(parent.Id)).Count);
+        Assert.Single(await sessions.ListAsync());
+        Assert.Equal(0, harness.Chat.CallCount);
+    }
+
     [Theory]
     [InlineData(ExternalTaskType.Agent)]
     [InlineData(ExternalTaskType.Delegation)]

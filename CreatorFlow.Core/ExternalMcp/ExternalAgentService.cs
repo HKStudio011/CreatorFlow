@@ -208,6 +208,13 @@ public sealed class ExternalAgentService
         {
             var previous = await delegations.LoadAsync(repairOf).ConfigureAwait(false);
             parent = await sessions.LoadAsync(previous.ParentSessionId).ConfigureAwait(false);
+            var latestParentMessageUtc = parent.Messages
+                .LastOrDefault(message => message.Role == AgentMessageRole.User)?.TimestampUtc;
+            if (latestParentMessageUtc != previous.ParentMessageUtc)
+            {
+                throw new InvalidOperationException(
+                    "A delegation repair must target the parent session's latest user message.");
+            }
         }
         else
         {
