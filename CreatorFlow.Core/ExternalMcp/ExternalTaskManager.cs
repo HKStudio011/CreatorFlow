@@ -1,4 +1,5 @@
 using System.Net;
+using System.Runtime.ExceptionServices;
 using CreatorFlow.Core.Automations;
 using CreatorFlow.Core.Workspace;
 
@@ -85,6 +86,16 @@ public sealed class ExternalTaskPersistenceException : InvalidOperationException
     /// <summary>Creates a sanitized persistence failure without retaining raw storage exception content.</summary>
     public ExternalTaskPersistenceException()
         : base("External task state could not be persisted.")
+    {
+    }
+}
+
+/// <summary>Signals a sanitized lifecycle cleanup failure after owned execution cleanup has been awaited.</summary>
+public sealed class ExternalTaskCleanupException : InvalidOperationException
+{
+    /// <summary>Creates a stable failure without retaining raw callback or startup exception content.</summary>
+    public ExternalTaskCleanupException()
+        : base("External task cleanup could not be completed.")
     {
     }
 }
@@ -256,20 +267,17 @@ public sealed class ExternalTaskManager : IAsyncDisposable
         {
             ct.ThrowIfCancellationRequested();
             if (IsTerminal(state.Record.Status)) return state.Record.Copy();
-            var previousRequest = state.Record.CancellationRequested;
-            var previousReason = state.CancellationReason;
+            var requested = state.Record.Copy();
+            requested.CancellationRequested = true;
+            await SaveTransitionAsync(state, requested).ConfigureAwait(false);
+            state.CancellationReason = "canceled";
             try
             {
-                state.Record.CancellationRequested = true;
-                state.CancellationReason = "canceled";
-                await state.Store.SaveAsync(state.Record, CancellationToken.None).ConfigureAwait(false);
                 state.Cancellation.Cancel();
             }
-            catch
+            catch (Exception error)
             {
-                state.Record.CancellationRequested = previousRequest;
-                state.CancellationReason = previousReason;
-                throw;
+                _ = error; // The durable request stands; contain callbacks and always await owned terminal cleanup.
             }
         }
         finally
@@ -369,30 +377,41 @@ public sealed class ExternalTaskManager : IAsyncDisposable
 
     private async Task DisposeCoreAsync()
     {
-        ExternalTaskExecutionState[] active;
         lock (_sync)
         {
-            active = _activeByProject.Values.ToArray();
-            foreach (var state in active) state.CancellationReason = "manager_disposed";
+            foreach (var state in _activeByProject.Values) state.CancellationReason = "manager_disposed";
         }
 
-        _shutdown.Cancel();
+        Exception? failure = null;
+        try
+        {
+            _shutdown.Cancel();
+        }
+        catch (Exception error)
+        {
+            failure = SanitizeCleanupFailure(error);
+        }
+
         try
         {
             await _startup.ConfigureAwait(false);
         }
-        catch
+        catch (Exception error)
         {
-            // Startup failures remain visible to Start/Get; disposal still observes them and cleans owned work.
+            // Previous-disposal/startup failure takes precedence and must survive an intermediate replacement.
+            failure = SanitizeCleanupFailure(error);
         }
 
-        while (true)
+        Task[] completions;
+        lock (_sync)
+            completions = _owned.Values.Select(state => state.Completion.Task).ToArray();
+        try
         {
-            Task[] completions;
-            lock (_sync)
-                completions = _activeByProject.Values.Select(state => state.Completion.Task).ToArray();
-            if (completions.Length == 0) break;
             await Task.WhenAll(completions).ConfigureAwait(false);
+        }
+        catch (Exception error)
+        {
+            failure ??= SanitizeCleanupFailure(error);
         }
 
         lock (_sync)
@@ -402,12 +421,18 @@ public sealed class ExternalTaskManager : IAsyncDisposable
         }
 
         _shutdown.Dispose();
+        if (failure is not null) ExceptionDispatchInfo.Capture(failure).Throw();
         lock (RegistrySync)
         {
             if (LiveManagers.TryGetValue(_workspaceKey, out var current) && ReferenceEquals(current, this))
                 LiveManagers.Remove(_workspaceKey);
         }
     }
+
+    private static Exception SanitizeCleanupFailure(Exception error) =>
+        error is ExternalTaskPersistenceException or ExternalTaskCleanupException
+            ? error
+            : new ExternalTaskCleanupException();
 
     private void Launch(ExternalTaskExecutionState state)
     {

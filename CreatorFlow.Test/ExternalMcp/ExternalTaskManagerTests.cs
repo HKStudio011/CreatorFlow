@@ -331,6 +331,61 @@ public class ExternalTaskManagerTests
     }
 
     [Fact]
+    public async Task CancelAsync_ThrowingTokenCallback_StillAwaitsCleanupAndReturnsPersistedCanceled()
+    {
+        await using var harness = new TaskHarness();
+        await harness.CreateProjectAsync("alpha");
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var cleanupStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var allowCleanup = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var cleanedUp = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var manager = harness.CreateManager(async (_, _, _, ct) =>
+        {
+            using var registration = ct.Register(() =>
+                throw new InvalidOperationException("raw-callback-secret"));
+            started.TrySetResult();
+            try
+            {
+                await Task.Delay(Timeout.InfiniteTimeSpan, ct);
+                return new ExternalTaskResult();
+            }
+            finally
+            {
+                cleanupStarted.TrySetResult();
+                await allowCleanup.Task;
+                cleanedUp.TrySetResult();
+            }
+        }, () => Now);
+        var task = await manager.StartAsync(
+            ExternalTaskType.Agent, "alpha", null, TestContext.Current.CancellationToken);
+        await started.Task.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+        var cancelCall = manager.CancelAsync("alpha", task.Id, TestContext.Current.CancellationToken);
+        try
+        {
+            await cleanupStarted.Task.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+
+            Assert.False(cancelCall.IsCompleted,
+                "Cancellation returned before the gated owned cleanup completed.");
+            allowCleanup.TrySetResult();
+            var canceled = await cancelCall.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+
+            Assert.True(cleanedUp.Task.IsCompleted);
+            Assert.Equal(ExternalTaskStatus.Canceled, canceled.Status);
+            Assert.Equal(Now, canceled.CompletedUtc);
+            Assert.Equal("canceled", canceled.FailureReason);
+            Assert.True(canceled.CancellationRequested);
+            Assert.Null(canceled.Error);
+            var persisted = await manager.GetAsync("alpha", task.Id, TestContext.Current.CancellationToken);
+            Assert.Equal(ExternalTaskStatus.Canceled, persisted.Status);
+            Assert.Equal(Now, persisted.CompletedUtc);
+        }
+        finally
+        {
+            allowCleanup.TrySetResult();
+        }
+    }
+
+    [Fact]
     public async Task CancelAsync_QueuedTask_NeverStartsRunnerAndPersistsCanceled()
     {
         await using var harness = new TaskHarness();
@@ -469,6 +524,89 @@ public class ExternalTaskManagerTests
         Assert.NotEqual("old-runner-must-not-win", oldPersisted.Output);
         Assert.Equal(1, maximumActiveRunners);
         Assert.Equal(0, activeRunners);
+    }
+
+    [Fact]
+    public async Task ReplacementChain_PreservesCleanupFailureAndAwaitsOldestExecution()
+    {
+        await using var harness = new TaskHarness();
+        await harness.CreateProjectAsync("alpha");
+        var oldStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var oldCleanupStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var allowOldCleanup = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var oldCleanedUp = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var managerA = harness.CreateManager(async (_, _, _, ct) =>
+        {
+            using var registration = ct.Register(() =>
+                throw new InvalidOperationException("raw-replacement-callback-secret"));
+            oldStarted.TrySetResult();
+            try
+            {
+                await Task.Delay(Timeout.InfiniteTimeSpan, ct);
+                return new ExternalTaskResult();
+            }
+            finally
+            {
+                oldCleanupStarted.TrySetResult();
+                await allowOldCleanup.Task;
+                oldCleanedUp.TrySetResult();
+            }
+        }, () => Now);
+        harness.ExpectCleanupFailure(managerA);
+        var oldTask = await managerA.StartAsync(
+            ExternalTaskType.Media, "alpha", null, TestContext.Current.CancellationToken);
+        await oldStarted.Task.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+        var runnerBCalls = 0;
+        var runnerCCalls = 0;
+        var managerB = harness.CreateManager((_, _, _, _) =>
+        {
+            Interlocked.Increment(ref runnerBCalls);
+            return Task.FromResult(new ExternalTaskResult());
+        }, () => Now.AddMinutes(1));
+        harness.ExpectCleanupFailure(managerB);
+        var startB = managerB.StartAsync(
+            ExternalTaskType.Media, "alpha", null, TestContext.Current.CancellationToken);
+        await oldCleanupStarted.Task.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+        var managerC = harness.CreateManager((_, _, _, _) =>
+        {
+            Interlocked.Increment(ref runnerCCalls);
+            return Task.FromResult(new ExternalTaskResult());
+        }, () => Now.AddMinutes(2));
+        harness.ExpectCleanupFailure(managerC);
+        var startC = managerC.StartAsync(
+            ExternalTaskType.Media, "alpha", null, TestContext.Current.CancellationToken);
+
+        try
+        {
+            await Task.Delay(200, TestContext.Current.CancellationToken);
+            var beforeCleanup = await harness.Store("alpha").LoadAsync(
+                oldTask.Id, TestContext.Current.CancellationToken);
+
+            Assert.False(startC.IsCompleted,
+                "C reconciled/admitted before A's gated cleanup completed.");
+            Assert.Equal(ExternalTaskStatus.Running, beforeCleanup.Status);
+            Assert.Equal(0, Volatile.Read(ref runnerBCalls));
+            Assert.Equal(0, Volatile.Read(ref runnerCCalls));
+
+            allowOldCleanup.TrySetResult();
+            var errorB = await Assert.ThrowsAsync<ExternalTaskCleanupException>(() => startB);
+            var errorC = await Assert.ThrowsAsync<ExternalTaskCleanupException>(() => startC);
+
+            Assert.True(oldCleanedUp.Task.IsCompleted);
+            Assert.DoesNotContain("raw-replacement-callback-secret", errorB.Message, StringComparison.Ordinal);
+            Assert.DoesNotContain("raw-replacement-callback-secret", errorC.Message, StringComparison.Ordinal);
+            var persisted = await harness.Store("alpha").LoadAsync(
+                oldTask.Id, TestContext.Current.CancellationToken);
+            Assert.Equal(ExternalTaskStatus.Canceled, persisted.Status);
+            Assert.Equal(Now, persisted.CompletedUtc);
+            Assert.Equal("manager_disposed", persisted.FailureReason);
+            Assert.Single(await harness.Store("alpha").ListAsync(TestContext.Current.CancellationToken));
+        }
+        finally
+        {
+            allowOldCleanup.TrySetResult();
+            await WaitForFailureReasonAsync(harness, "alpha", oldTask.Id, "manager_disposed");
+        }
     }
 
     [Fact]
@@ -712,6 +850,22 @@ public class ExternalTaskManagerTests
         return last;
     }
 
+    private static async Task WaitForFailureReasonAsync(
+        TaskHarness harness, string projectName, string taskId, string expectedReason)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var timeout = DateTime.UtcNow.AddSeconds(5);
+        while (DateTime.UtcNow < timeout)
+        {
+            var task = await harness.Store(projectName).LoadAsync(taskId, ct);
+            if (task.FailureReason == expectedReason && task.CompletedUtc is not null) return;
+            await Task.Delay(20, ct);
+        }
+
+        var last = await harness.Store(projectName).LoadAsync(taskId, ct);
+        Assert.Fail($"Task {taskId} did not persist {expectedReason}; last state={last.Status}, reason={last.FailureReason}");
+    }
+
     private sealed class SynchronousTaskStore(ConcurrentDictionary<string, ExternalTask> records) : IExternalTaskStore
     {
         public Task SaveAsync(ExternalTask task, CancellationToken ct = default)
@@ -774,6 +928,7 @@ public class ExternalTaskManagerTests
         public AutomationManager Automation { get; }
         private List<ExternalTaskManager> Managers { get; } = [];
         private HashSet<ExternalTaskManager> ExpectedPersistenceFailures { get; } = [];
+        private HashSet<ExternalTaskManager> ExpectedCleanupFailures { get; } = [];
 
         public string ProjectDirectory(string projectName) => Path.Combine(Projects.RootDirectory, projectName);
 
@@ -796,6 +951,9 @@ public class ExternalTaskManagerTests
         public void ExpectPersistenceFailure(ExternalTaskManager manager) =>
             ExpectedPersistenceFailures.Add(manager);
 
+        public void ExpectCleanupFailure(ExternalTaskManager manager) =>
+            ExpectedCleanupFailures.Add(manager);
+
         public async ValueTask DisposeAsync()
         {
             for (var index = Managers.Count - 1; index >= 0; index--)
@@ -807,6 +965,10 @@ public class ExternalTaskManagerTests
                 catch (ExternalTaskPersistenceException) when (ExpectedPersistenceFailures.Contains(Managers[index]))
                 {
                     // Fault-injection tests assert the propagated failure before harness cleanup.
+                }
+                catch (Exception) when (ExpectedCleanupFailures.Contains(Managers[index]))
+                {
+                    // Replacement-chain tests assert sanitized failures before harness cleanup.
                 }
             }
 
