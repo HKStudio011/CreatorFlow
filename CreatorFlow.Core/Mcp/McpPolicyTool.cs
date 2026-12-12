@@ -14,6 +14,8 @@ public sealed class McpPolicyTool : DelegatingAIFunction
     private readonly TimeSpan _callTimeout;
     private readonly McpCallAuditStore _audits;
     private readonly McpCallAuditContext _context;
+    private readonly bool _sanitizeErrorCategory;
+    private readonly bool _useDedicatedPolicyException;
 
     /// <summary>Wraps an SDK tool without changing the original protocol identity used for invocation.</summary>
     public McpPolicyTool(
@@ -22,7 +24,9 @@ public sealed class McpPolicyTool : DelegatingAIFunction
         Func<bool> isInvocationAllowed,
         TimeSpan callTimeout,
         McpCallAuditStore auditStore,
-        McpCallAuditContext context)
+        McpCallAuditContext context,
+        bool sanitizeErrorCategory = false,
+        bool useDedicatedPolicyException = false)
         : base(Rename(inner, exposedId))
     {
         ArgumentNullException.ThrowIfNull(isInvocationAllowed);
@@ -37,6 +41,8 @@ public sealed class McpPolicyTool : DelegatingAIFunction
         _callTimeout = callTimeout;
         _audits = auditStore;
         _context = context;
+        _sanitizeErrorCategory = sanitizeErrorCategory;
+        _useDedicatedPolicyException = useDedicatedPolicyException;
     }
 
     /// <inheritdoc />
@@ -63,8 +69,9 @@ public sealed class McpPolicyTool : DelegatingAIFunction
             {
                 audit.Status = McpCallAuditStatus.Denied;
                 audit.ErrorCategory = "PolicyDenied";
-                throw new InvalidOperationException(
-                    $"MCP tool '{_exposedId}' is disabled or no longer available.");
+                var message = $"MCP tool '{_exposedId}' is disabled or no longer available.";
+                if (_useDedicatedPolicyException) throw new McpPolicyDeniedException(message);
+                throw new InvalidOperationException(message);
             }
 
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
@@ -100,7 +107,7 @@ public sealed class McpPolicyTool : DelegatingAIFunction
                 NotSupportedException => "UnsupportedContent",
                 InvalidDataException => "ResultTooLarge",
                 OperationCanceledException => "Cancelled",
-                _ => error.GetType().Name,
+                _ => _sanitizeErrorCategory ? "InvocationError" : error.GetType().Name,
             };
             var safeMessage = _audits.RedactMessage(error.Message) ?? "MCP tool invocation failed.";
             audit.ErrorMessage = safeMessage;
@@ -127,6 +134,7 @@ public sealed class McpPolicyTool : DelegatingAIFunction
         TimeoutException => new TimeoutException(message),
         NotSupportedException => new NotSupportedException(message),
         InvalidDataException => new InvalidDataException(message),
+        McpPolicyDeniedException => new McpPolicyDeniedException(message),
         InvalidOperationException => new InvalidOperationException(message),
         OperationCanceledException => new OperationCanceledException(message),
         _ => new InvalidOperationException(message),
@@ -139,4 +147,8 @@ public sealed class McpPolicyTool : DelegatingAIFunction
             throw new ArgumentException("The exposed MCP tool id is invalid.", nameof(exposedId));
         return inner.WithName(exposedId);
     }
+}
+
+internal sealed class McpPolicyDeniedException(string message) : InvalidOperationException(message)
+{
 }

@@ -29,6 +29,8 @@ public sealed class ExternalMcpTools
     private readonly ExternalMediaService _mediaService;
     private readonly ExternalTimelineService _timelineService;
     private readonly ExternalTaskManager? _taskManager;
+    private readonly ExternalMcpToolService? _externalToolService;
+    private readonly AppSettings? _appSettings;
 
     /// <summary>Creates tools backed by shared project, automation, task, and authenticated HTTP services.</summary>
     public ExternalMcpTools(
@@ -38,7 +40,9 @@ public sealed class ExternalMcpTools
         AutomationManager automationManager,
         ExternalTaskManager? taskManager = null,
         ExternalMediaService? mediaService = null,
-        ExternalTimelineService? timelineService = null)
+        ExternalTimelineService? timelineService = null,
+        ExternalMcpToolService? externalToolService = null,
+        AppSettings? appSettings = null)
     {
         ArgumentNullException.ThrowIfNull(settingsStore);
         ArgumentNullException.ThrowIfNull(projects);
@@ -51,6 +55,8 @@ public sealed class ExternalMcpTools
         _mediaService = mediaService ?? new ExternalMediaService(new AppSettings());
         _timelineService = timelineService ?? new ExternalTimelineService(new AppSettings(), automationManager);
         _taskManager = taskManager;
+        _externalToolService = externalToolService;
+        _appSettings = appSettings;
     }
 
     /// <summary>Lists only existing projects explicitly granted read permission.</summary>
@@ -414,6 +420,43 @@ public sealed class ExternalMcpTools
             cancellationToken,
             auditTaskId: taskId).ConfigureAwait(false) ?? "";
 
+    /// <summary>Lists discovered external MCP tools allowed by all client and project policies.</summary>
+    [McpServerTool(Name = "list_external_mcp_tools", ReadOnly = true, Idempotent = true, OpenWorld = true)]
+    [Description("Lists at most 100 discovered tools that are enabled for this project and external MCP access.")]
+    public async Task<string> ListExternalMcpToolsAsync(
+        [Description("Exact project name")] string projectName,
+        CancellationToken cancellationToken = default) =>
+        await ExecuteAsync(
+            "list_external_mcp_tools",
+            projectName,
+            projectScoped: true,
+            new { projectName },
+            async (files, _, canonicalProjectName) =>
+                await ExternalToolService.ListAsync(files!, canonicalProjectName!, cancellationToken).ConfigureAwait(false),
+            cancellationToken,
+            requireExternalMcp: true).ConfigureAwait(false) ?? "";
+
+    /// <summary>Validates and invokes one explicitly approved external MCP tool without argument rewriting.</summary>
+    [McpServerTool(Name = "call_external_mcp_tool", ReadOnly = false, Idempotent = false, OpenWorld = true)]
+    [Description("Calls an allowlisted tool by client server id and original tool name; process execution is always denied.")]
+    public async Task<string> CallExternalMcpToolAsync(
+        [Description("Exact project name")] string projectName,
+        [Description("Configured client MCP server id")] string serverId,
+        [Description("Original discovered MCP tool name")] string toolName,
+        [Description("JSON object validated against the discovered tool input schema")] JsonElement arguments,
+        CancellationToken cancellationToken = default) =>
+        await ExecuteAsync(
+            "call_external_mcp_tool",
+            projectName,
+            projectScoped: true,
+            new { projectName, serverId, toolName, arguments },
+            async (files, _, canonicalProjectName) => await ExternalToolService.CallAsync(
+                files!, canonicalProjectName!, serverId, toolName, arguments, cancellationToken).ConfigureAwait(false),
+            cancellationToken,
+            requireExternalMcp: true,
+            auditExternalServerId: serverId,
+            auditExternalToolName: toolName).ConfigureAwait(false) ?? "";
+
     private async Task<string?> ExecuteAsync(
         string tool,
         string? projectName,
@@ -422,7 +465,10 @@ public sealed class ExternalMcpTools
         Func<WorkspaceFiles?, McpServerSettings, string?, Task<string?>> action,
         CancellationToken cancellationToken,
         bool requireWrite = false,
-        string? auditTaskId = null)
+        string? auditTaskId = null,
+        bool requireExternalMcp = false,
+        string? auditExternalServerId = null,
+        string? auditExternalToolName = null)
     {
         var settings = _settingsStore.Get();
         var httpContext = _httpContextAccessor.HttpContext;
@@ -434,6 +480,8 @@ public sealed class ExternalMcpTools
             ProjectName = projectName ?? "",
             Tool = tool,
             TaskId = auditTaskId,
+            ExternalServerId = auditExternalServerId,
+            ExternalToolName = auditExternalToolName,
             StartedUtc = DateTime.UtcNow,
             ArgumentsPreview = JsonSerializer.Serialize(arguments, JsonOptions),
         };
@@ -444,7 +492,7 @@ public sealed class ExternalMcpTools
         WorkspaceFiles? files = null;
         try
         {
-            files = Authorize(settings, tool, projectName, projectScoped, requireWrite);
+            files = Authorize(settings, tool, projectName, projectScoped, requireWrite, requireExternalMcp);
             if (files is not null)
                 projectName = CanonicalizeProjectName(files);
             result = await action(files, settings, projectName).ConfigureAwait(false);
@@ -489,6 +537,9 @@ public sealed class ExternalMcpTools
 
     private ExternalTaskManager TaskManager =>
         _taskManager ?? throw new InvalidOperationException("The external task manager is not configured.");
+
+    private ExternalMcpToolService ExternalToolService =>
+        _externalToolService ?? throw new InvalidOperationException("The external MCP tool service is not configured.");
 
     private ExternalTaskPayload CreateTaskPayload(object? payload)
     {
@@ -551,7 +602,8 @@ public sealed class ExternalMcpTools
         string tool,
         string? projectName,
         bool projectScoped,
-        bool requireWrite)
+        bool requireWrite,
+        bool requireExternalMcp)
     {
         if (!settings.Enabled || !settings.EnabledTools.Contains(tool, StringComparer.Ordinal))
             throw McpToolError.ToolDisabled();
@@ -564,7 +616,8 @@ public sealed class ExternalMcpTools
         if (string.IsNullOrWhiteSpace(projectName)) throw McpToolError.ProjectNotAllowed();
         var permission = settings.Projects.FirstOrDefault(candidate =>
             string.Equals(candidate.ProjectName, projectName, StringComparison.OrdinalIgnoreCase));
-        if (permission is null || !permission.Read || (requireWrite && !permission.Write))
+        if (permission is null || !permission.Read || (requireWrite && !permission.Write) ||
+            (requireExternalMcp && !permission.ExternalMcp))
             throw McpToolError.ProjectNotAllowed();
         return OpenProjectGuarded(permission.ProjectName);
     }
@@ -599,8 +652,14 @@ public sealed class ExternalMcpTools
             auditFiles = new WorkspaceFiles(auditRoot);
         }
 
-        return new ExternalCallAuditStore(
-            auditFiles, [settings.Token, settings.TlsCertificatePassword ?? ""]);
+        var secrets = new List<string> { settings.Token, settings.TlsCertificatePassword ?? "" };
+        foreach (var server in _appSettings?.McpServers ?? [])
+        {
+            if (server.Environment is not null) secrets.AddRange(server.Environment.Values);
+            if (server.Headers is not null) secrets.AddRange(server.Headers.Values);
+        }
+
+        return new ExternalCallAuditStore(auditFiles, secrets);
     }
 
     private WorkspaceFiles OpenProjectGuarded(string projectName)

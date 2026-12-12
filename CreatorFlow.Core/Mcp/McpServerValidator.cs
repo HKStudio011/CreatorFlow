@@ -25,7 +25,9 @@ public static class McpServerValidator
         if (server.CallTimeoutSeconds is < 1 or > MaximumCallTimeoutSeconds)
             throw new ArgumentException("MCP call timeout must be between 1 and 3600 seconds.", nameof(server));
 
-        ValidateEnabledTools(server);
+        server.EnabledTools = ValidateToolList(server, server.EnabledTools, "Enabled");
+        server.ExternalAllowedTools = ValidateToolList(server, server.ExternalAllowedTools, "External allowed");
+        server.DestructiveAllowedTools = ValidateToolList(server, server.DestructiveAllowedTools, "Destructive allowed");
         switch (server.Transport)
         {
             case McpTransportType.Stdio:
@@ -41,21 +43,26 @@ public static class McpServerValidator
         return server;
     }
 
-    private static void ValidateEnabledTools(McpServerDefinition server)
+    private static List<string> ValidateToolList(
+        McpServerDefinition server,
+        List<string>? tools,
+        string category)
     {
-        server.EnabledTools ??= [];
-        if (server.EnabledTools.Count > MaximumEnabledToolsPerServer)
+        tools ??= [];
+        if (tools.Count > MaximumEnabledToolsPerServer)
             throw new ArgumentException("An MCP server cannot have more than 128 enabled tool preferences.", nameof(server));
 
         var unique = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var exposedId in server.EnabledTools)
+        foreach (var exposedId in tools)
         {
             if (!McpToolNaming.IsValidExposedId(exposedId) ||
                 !string.Equals(McpToolNaming.TryGetServerId(exposedId), server.Id, StringComparison.Ordinal))
-                throw new ArgumentException($"Enabled MCP tool id '{exposedId}' is invalid for server '{server.Id}'.", nameof(server));
+                throw new ArgumentException($"{category} MCP tool id '{exposedId}' is invalid for server '{server.Id}'.", nameof(server));
             if (!unique.Add(exposedId))
-                throw new ArgumentException($"Enabled MCP tool id '{exposedId}' is duplicated.", nameof(server));
+                throw new ArgumentException($"{category} MCP tool id '{exposedId}' is duplicated.", nameof(server));
         }
+
+        return tools;
     }
 
     private static void ValidateStdio(McpServerDefinition server)

@@ -528,8 +528,9 @@ public sealed class McpReadToolsTests
             ["get_canvas_summary", "get_timeline", "list_projects", "read_workspace_file", "recall"];
         public static readonly string[] AllTools =
         [
-            "add_timeline_asset", "cancel_task", "create_text_node", "get_canvas_summary", "get_task_status",
-            "get_timeline", "list_projects", "read_workspace_file", "recall", "set_timeline_audio",
+            "add_timeline_asset", "call_external_mcp_tool", "cancel_task", "create_text_node", "get_canvas_summary",
+            "get_task_status", "get_timeline", "list_external_mcp_tools", "list_projects", "read_workspace_file", "recall",
+            "set_timeline_audio",
             "start_agent_task", "start_delegation_task", "start_media_generation", "start_timeline_export",
             "update_text_node", "write_workspace_file",
         ];

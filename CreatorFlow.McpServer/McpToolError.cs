@@ -47,6 +47,10 @@ public sealed class McpToolError : McpException
     public static McpToolError Conflict(string reason = "conflict") =>
         new(StatusCodes.Status409Conflict, "conflict", reason);
 
+    /// <summary>Creates a sanitized 500 timeout failure.</summary>
+    public static McpToolError Timeout() =>
+        new(StatusCodes.Status500InternalServerError, "internal_error", "timeout");
+
     /// <summary>Creates a 500 failure without exception details.</summary>
     public static McpToolError Internal() =>
         new(StatusCodes.Status500InternalServerError, "internal_error", "internal");
@@ -58,6 +62,10 @@ public sealed class McpToolError : McpException
         return error switch
         {
             McpToolError toolError => toolError,
+            ExternalMcpToolDeniedException denied when denied.Reason == "project_not_allowed" => ProjectNotAllowed(),
+            ExternalMcpToolDeniedException => ToolDisabled(),
+            ExternalMcpToolValidationException => Validation("invalid_tool_arguments"),
+            TimeoutException => Timeout(),
             ExternalSkillNotAllowedException => ProjectNotAllowed(),
             ExternalTaskActiveException => Conflict("task_active"),
             FileNotFoundException or DirectoryNotFoundException or KeyNotFoundException => NotFound(),

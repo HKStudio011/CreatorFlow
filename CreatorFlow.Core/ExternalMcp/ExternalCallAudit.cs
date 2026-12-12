@@ -30,6 +30,12 @@ public sealed class ExternalCallAudit
     /// <summary>Optional external task identifier for task-producing tools.</summary>
     public string? TaskId { get; set; }
 
+    /// <summary>Target client MCP server id for an external tool call.</summary>
+    public string? ExternalServerId { get; set; }
+
+    /// <summary>Target original MCP tool name for an external tool call.</summary>
+    public string? ExternalToolName { get; set; }
+
     /// <summary>Terminal invocation state.</summary>
     public ExternalCallAuditStatus Status { get; set; }
 

@@ -36,6 +36,12 @@ public sealed class McpServerDefinition
     /// <summary>Exposed tool ids explicitly enabled by the user; absent tools default to OFF.</summary>
     public List<string> EnabledTools { get; set; } = [];
 
+    /// <summary>Exposed tool ids explicitly approved for external MCP access; empty by default.</summary>
+    public List<string> ExternalAllowedTools { get; set; } = [];
+
+    /// <summary>Exposed tool ids explicitly approved for destructive external calls; empty by default.</summary>
+    public List<string> DestructiveAllowedTools { get; set; } = [];
+
     /// <summary>Connection timeout in seconds. Defaults to 15 seconds.</summary>
     public int ConnectTimeoutSeconds { get; set; } = 15;
 

@@ -29,6 +29,8 @@ public sealed class ExternalCallAuditStore
         audit.ProjectName = _redactor.RedactAndCap(audit.ProjectName) ?? "";
         audit.Tool = _redactor.RedactAndCap(audit.Tool) ?? "";
         audit.TaskId = _redactor.RedactAndCap(audit.TaskId);
+        audit.ExternalServerId = _redactor.RedactAndCap(audit.ExternalServerId);
+        audit.ExternalToolName = _redactor.RedactAndCap(audit.ExternalToolName);
         audit.ArgumentsPreview = _redactor.RedactAndCap(audit.ArgumentsPreview) ?? "";
         audit.ResultPreview = _redactor.RedactAndCap(audit.ResultPreview) ?? "";
         audit.Error = _redactor.RedactAndCap(audit.Error);

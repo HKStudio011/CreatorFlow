@@ -1,3 +1,5 @@
+using CreatorFlow.Core.ExternalMcp;
+using CreatorFlow.Core.Skills;
 using CreatorFlow.Core.Workspace;
 using Microsoft.Extensions.AI;
 using ModelContextProtocol.Client;
@@ -10,14 +12,25 @@ public sealed class McpToolGateway
     private const string McpPrefix = "mcp__";
     private readonly McpConfigurationStore _store;
     private readonly McpConnectionManager _connections;
+    private readonly McpServerSettingsStore? _externalSettings;
 
     /// <summary>Binds the gateway to global configuration and the shared connection cache.</summary>
     public McpToolGateway(McpConfigurationStore store, McpConnectionManager connections)
+        : this(store, connections, externalSettings: null)
+    {
+    }
+
+    /// <summary>Binds the gateway to global configuration, shared connections, and live external permissions.</summary>
+    public McpToolGateway(
+        McpConfigurationStore store,
+        McpConnectionManager connections,
+        McpServerSettingsStore? externalSettings)
     {
         ArgumentNullException.ThrowIfNull(store);
         ArgumentNullException.ThrowIfNull(connections);
         _store = store;
         _connections = connections;
+        _externalSettings = externalSettings;
     }
 
     /// <summary>Creates a snapshot containing every globally enabled and currently discovered MCP tool.</summary>
@@ -177,6 +190,200 @@ public sealed class McpToolGateway
             displayRedactor);
     }
 
+    /// <summary>Creates a parent-agent snapshot from skill-selected, currently external-allowed tools.</summary>
+    public async Task<McpToolSnapshot> CreateExternalSnapshotAsync(
+        IWorkspaceFiles files,
+        string sessionId,
+        McpProjectPermission projectPermission,
+        CancellationToken ct)
+    {
+        ValidateContext(files, sessionId);
+        ArgumentNullException.ThrowIfNull(projectPermission);
+        var enabledSkillIds = (projectPermission.EnabledSkillIds ?? []).ToHashSet(StringComparer.Ordinal);
+        var selectedSkills = (await new SkillLibrary(files).ListAsync(ct).ConfigureAwait(false))
+            .Where(skill => enabledSkillIds.Contains(skill.Id))
+            .ToArray();
+        var requested = SkillInstructionsBuilder.BuildTools(selectedSkills)
+            .Where(McpToolNaming.IsValidExposedId)
+            .ToArray();
+        var grants = selectedSkills
+            .SelectMany(skill => (skill.Tools ?? [])
+                .Where(McpToolNaming.IsValidExposedId)
+                .Select(tool => (Tool: tool, SkillId: skill.Id)))
+            .GroupBy(entry => entry.Tool, StringComparer.Ordinal)
+            .ToDictionary(
+                group => group.Key,
+                group => group.Select(entry => entry.SkillId).ToArray(),
+                StringComparer.Ordinal);
+
+        McpProjectPermission? ResolvePermission()
+        {
+            if (_externalSettings is null) return projectPermission;
+            return _externalSettings.Get().Projects.FirstOrDefault(candidate =>
+                string.Equals(candidate.ProjectName, projectPermission.ProjectName, StringComparison.OrdinalIgnoreCase));
+        }
+
+        return await CreateExternalSnapshotCoreAsync(
+            files,
+            sessionId,
+            projectPermission,
+            ResolvePermission,
+            requested,
+            grants,
+            ct).ConfigureAwait(false);
+    }
+
+    internal Task<McpToolSnapshot> CreateExternalSnapshotCoreAsync(
+        IWorkspaceFiles files,
+        string sessionId,
+        McpProjectPermission projectPermission,
+        Func<McpProjectPermission?> permissionResolver,
+        IReadOnlyCollection<string>? requestedToolIds,
+        IReadOnlyDictionary<string, string[]>? skillGrants,
+        CancellationToken ct)
+    {
+        ValidateContext(files, sessionId);
+        ArgumentNullException.ThrowIfNull(projectPermission);
+        ArgumentNullException.ThrowIfNull(permissionResolver);
+        return CreateExternalSnapshotCoreImplAsync(
+            files, sessionId, projectPermission, permissionResolver, requestedToolIds, skillGrants, ct);
+    }
+
+    private async Task<McpToolSnapshot> CreateExternalSnapshotCoreImplAsync(
+        IWorkspaceFiles files,
+        string sessionId,
+        McpProjectPermission projectPermission,
+        Func<McpProjectPermission?> permissionResolver,
+        IReadOnlyCollection<string>? requestedToolIds,
+        IReadOnlyDictionary<string, string[]>? skillGrants,
+        CancellationToken ct)
+    {
+        var tools = new List<AITool>();
+        var warnings = new List<string>();
+        var excluded = new List<string>();
+        var servers = _store.List();
+        var displayRedactor = CreateDisplayRedactor(servers);
+        var currentPermission = permissionResolver();
+        if (!projectPermission.Read || !projectPermission.ExternalMcp ||
+            currentPermission is null || !currentPermission.Read || !currentPermission.ExternalMcp ||
+            requestedToolIds?.Count == 0)
+            return CreateSnapshot(tools, warnings, requestedToolIds ?? [], failures: [], displayRedactor);
+
+        bool HasSkillGrant(McpProjectPermission permission, string exposedId)
+        {
+            if (skillGrants is null) return true;
+            return skillGrants.TryGetValue(exposedId, out var grantingSkills) &&
+                grantingSkills.Any((permission.EnabledSkillIds ?? []).Contains);
+        }
+
+        foreach (var server in servers.OrderBy(server => server.Id, StringComparer.Ordinal))
+        {
+            var candidates = (requestedToolIds is null
+                    ? (server.ExternalAllowedTools ?? [])
+                    : requestedToolIds.Where(id => string.Equals(
+                        McpToolNaming.TryGetServerId(id), server.Id, StringComparison.Ordinal)))
+                .Distinct(StringComparer.Ordinal)
+                .ToArray();
+            if (candidates.Length == 0) continue;
+            if (!server.Enabled || !HasExternalPreflight(server, candidates, currentPermission))
+            {
+                excluded.AddRange(candidates);
+                continue;
+            }
+
+            try
+            {
+                var discovery = await DiscoverAsync(server, ct).ConfigureAwait(false);
+                var resolved = new HashSet<string>(StringComparer.Ordinal);
+                foreach (var descriptor in discovery.Descriptors)
+                {
+                    if (!candidates.Contains(descriptor.ExposedId, StringComparer.Ordinal) || !descriptor.Enabled)
+                        continue;
+                    var inner = discovery.RawByOriginalName[descriptor.OriginalName];
+                    var kind = ExternalMcpToolPolicy.Classify(inner);
+                    if (!HasSkillGrant(currentPermission, descriptor.ExposedId) ||
+                        !ExternalMcpToolPolicy.IsAllowed(
+                            server, descriptor.ExposedId, kind, currentPermission))
+                    {
+                        excluded.Add(descriptor.ExposedId);
+                        continue;
+                    }
+
+                    resolved.Add(descriptor.ExposedId);
+                    tools.Add(CreateExternalPolicyTool(
+                        files,
+                        server,
+                        discovery.State,
+                        inner,
+                        descriptor.ExposedId,
+                        kind,
+                        permissionResolver,
+                        HasSkillGrant,
+                        new McpCallAuditContext(sessionId, AutomationRunId: null)));
+                }
+
+                excluded.AddRange(candidates.Where(id => !resolved.Contains(id) &&
+                    !tools.Any(tool => tool.Name == id)));
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception error)
+            {
+                excluded.AddRange(candidates);
+                warnings.Add($"MCP server '{server.Id}' external tools were excluded: {RedactError(server, error)}");
+            }
+        }
+
+        return CreateSnapshot(tools, warnings, excluded, failures: [], displayRedactor);
+    }
+
+    private static bool HasExternalPreflight(
+        McpServerDefinition server,
+        IEnumerable<string> candidates,
+        McpProjectPermission permission) =>
+        candidates.Any(id =>
+            (server.EnabledTools ?? []).Contains(id, StringComparer.Ordinal) &&
+            (server.ExternalAllowedTools ?? []).Contains(id, StringComparer.Ordinal)) &&
+        permission.Read && permission.ExternalMcp;
+
+    private McpPolicyTool CreateExternalPolicyTool(
+        IWorkspaceFiles files,
+        McpServerDefinition server,
+        ConnectionState state,
+        McpClientTool inner,
+        string exposedId,
+        McpExternalExecutionKind kind,
+        Func<McpProjectPermission?> permissionResolver,
+        Func<McpProjectPermission, string, bool> hasSkillGrant,
+        McpCallAuditContext context) =>
+        new(
+            inner,
+            exposedId,
+            () =>
+            {
+                if (!_connections.IsInvocationAllowed(state, exposedId)) return false;
+                McpServerDefinition current;
+                try
+                {
+                    current = _store.GetRequired(server.Id);
+                }
+                catch (KeyNotFoundException)
+                {
+                    return false;
+                }
+
+                var permission = permissionResolver();
+                return permission is not null && hasSkillGrant(permission, exposedId) &&
+                    ExternalMcpToolPolicy.IsAllowed(current, exposedId, kind, permission);
+            },
+            TimeSpan.FromSeconds(Math.Min(server.CallTimeoutSeconds, 60)),
+            new McpCallAuditStore(files, ConfiguredSecrets(server)),
+            context,
+            sanitizeErrorCategory: true,
+            useDedicatedPolicyException: true);
+
     private async Task<ServerDiscovery> DiscoverAsync(McpServerDefinition server, CancellationToken ct)
     {
         var connection = await _connections.ListToolsForPolicyAsync(server, ct).ConfigureAwait(false);
@@ -216,6 +423,8 @@ public sealed class McpToolGateway
             Sorted(excluded.Select(Safe)),
             Sorted(failures.Select(Safe)));
     }
+
+    internal McpRedactor CreateRedactor() => CreateDisplayRedactor(_store.List());
 
     private static McpRedactor CreateDisplayRedactor(IEnumerable<McpServerDefinition> servers) =>
         new(servers.SelectMany(ConfiguredSecrets));

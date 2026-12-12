@@ -3,6 +3,7 @@ using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using CreatorFlow.Core.Automations;
 using CreatorFlow.Core.ExternalMcp;
+using CreatorFlow.Core.Mcp;
 using CreatorFlow.Core.Workspace;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
@@ -23,6 +24,7 @@ public sealed class McpServerHost : IAsyncDisposable
     private readonly ProjectStore _projectStore;
     private readonly AutomationManager _automationManager;
     private readonly AppSettings _appSettings;
+    private readonly McpToolGateway? _mcpToolGateway;
     private readonly McpCertificateManager _certificateManager;
     private readonly bool _allowEphemeralPort;
     private readonly SemaphoreSlim _lifecycleSync = new(1, 1);
@@ -34,14 +36,16 @@ public sealed class McpServerHost : IAsyncDisposable
         McpServerSettingsStore settingsStore,
         ProjectStore projectStore,
         AutomationManager automationManager,
-        AppSettings? appSettings = null)
+        AppSettings? appSettings = null,
+        McpToolGateway? mcpToolGateway = null)
         : this(
             settingsStore,
             projectStore,
             automationManager,
             new McpCertificateManager(),
             allowEphemeralPort: false,
-            appSettings) { }
+            appSettings,
+            mcpToolGateway) { }
 
     internal McpServerHost(
         McpServerSettingsStore settingsStore,
@@ -61,7 +65,8 @@ public sealed class McpServerHost : IAsyncDisposable
         AutomationManager automationManager,
         McpCertificateManager certificateManager,
         bool allowEphemeralPort,
-        AppSettings? appSettings = null)
+        AppSettings? appSettings = null,
+        McpToolGateway? mcpToolGateway = null)
     {
         ArgumentNullException.ThrowIfNull(settingsStore);
         ArgumentNullException.ThrowIfNull(projectStore);
@@ -71,6 +76,7 @@ public sealed class McpServerHost : IAsyncDisposable
         _projectStore = projectStore;
         _automationManager = automationManager;
         _appSettings = appSettings ?? new AppSettings();
+        _mcpToolGateway = mcpToolGateway;
         _certificateManager = certificateManager;
         _allowEphemeralPort = allowEphemeralPort;
     }
@@ -102,6 +108,12 @@ public sealed class McpServerHost : IAsyncDisposable
             builder.Services.AddSingleton(_projectStore);
             builder.Services.AddSingleton(_automationManager);
             builder.Services.AddSingleton(_appSettings);
+            if (_mcpToolGateway is not null)
+            {
+                builder.Services.AddSingleton(_mcpToolGateway);
+                builder.Services.AddSingleton<ExternalMcpToolService>();
+            }
+
             builder.Services.AddSingleton<ExternalAgentService>();
             builder.Services.AddSingleton<ExternalMediaService>();
             builder.Services.AddSingleton<ExternalTimelineService>();
