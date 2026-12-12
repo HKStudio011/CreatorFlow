@@ -377,6 +377,46 @@ public sealed class ExternalMediaServiceTests
     }
 
     [Fact]
+    public async Task CancelMediaTask_ImmediatelyAfterRunnerReturn_CompensatesDoneMediaAndAssets()
+    {
+        var cancellationPersisted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var cancelStarted = new TaskCompletionSource<Task<string>>(TaskCreationOptions.RunContinuationsAsynchronously);
+        ExternalMcpTools? tools = null;
+        string? startedTaskId = null;
+        await using var harness = new Harness(
+            afterRunner: async _ =>
+            {
+                var cancelPending = tools!.CancelTaskAsync(
+                    "project-a", startedTaskId!, TestContext.Current.CancellationToken);
+                cancelStarted.TrySetResult(cancelPending);
+                await cancellationPersisted.Task;
+            },
+            onTaskSaved: task =>
+            {
+                if (task.CancellationRequested) cancellationPersisted.TrySetResult();
+                return Task.CompletedTask;
+            });
+        tools = harness.Tools;
+        harness.CreateProject("project-a");
+        harness.AllowMedia();
+        var started = await harness.Tools.StartMediaGenerationAsync(
+            "project-a", "image", "text2img", "return-race",
+            cancellationToken: TestContext.Current.CancellationToken);
+        startedTaskId = ParseTaskId(started);
+
+        var cancelPending = await cancelStarted.Task.WaitAsync(
+            TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+        var canceled = DeserializeTask(await cancelPending.WaitAsync(
+            TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken));
+
+        Assert.Equal(ExternalTaskStatus.Canceled, canceled.Status);
+        var mediaTask = Assert.Single(await new MediaTaskStore(harness.Files("project-a")).ListAsync());
+        Assert.NotEqual(MediaTaskStatus.Done, mediaTask.Status);
+        Assert.Empty(mediaTask.OutputPaths);
+        Assert.False(File.Exists(Path.Combine(harness.ProjectDirectory("project-a"), "assets", "generated.png")));
+    }
+
+    [Fact]
     public async Task StartMediaGeneration_WithoutMediaCategory_DeniesBeforeTaskOrProvider()
     {
         await using var harness = new Harness();
@@ -401,6 +441,22 @@ public sealed class ExternalMediaServiceTests
 
     private static ExternalTask DeserializeTask(string json) =>
         JsonSerializer.Deserialize<ExternalTask>(json, JsonOptions)!;
+
+    private sealed class NotifyingExternalTaskStore(
+        WorkspaceFiles files,
+        Func<ExternalTask, Task>? onTaskSaved) : IExternalTaskStore
+    {
+        private readonly ExternalTaskStore _inner = new(files);
+
+        public async Task SaveAsync(ExternalTask task, CancellationToken ct = default)
+        {
+            await _inner.SaveAsync(task, ct);
+            if (onTaskSaved is not null) await onTaskSaved(task);
+        }
+
+        public Task<ExternalTask> LoadAsync(string id, CancellationToken ct = default) => _inner.LoadAsync(id, ct);
+        public Task<IReadOnlyList<ExternalTask>> ListAsync(CancellationToken ct = default) => _inner.ListAsync(ct);
+    }
 
     private sealed class FakeMediaProvider : IMediaProvider, IMediaInputProvider
     {
@@ -462,7 +518,9 @@ public sealed class ExternalMediaServiceTests
     {
         public Harness(
             string? comfyUiUrl = "http://127.0.0.1:8188",
-            ExternalMediaProviderFactory? providerFactory = null)
+            ExternalMediaProviderFactory? providerFactory = null,
+            Func<ExternalTaskResult, Task>? afterRunner = null,
+            Func<ExternalTask, Task>? onTaskSaved = null)
         {
             Root = Path.Combine(Path.GetTempPath(), "cf-external-media-" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(Root);
@@ -476,18 +534,25 @@ public sealed class ExternalMediaServiceTests
                 return Provider;
             };
             Media = new ExternalMediaService(AppSettings, providerFactory);
-            Tasks = new ExternalTaskManager(Projects, Automation, async (task, payload, context, ct) =>
-            {
-                try
+            Tasks = new ExternalTaskManager(
+                Projects,
+                Automation,
+                async (task, payload, context, ct) =>
                 {
-                    return await Media.RunAsync(task, payload, context, ct);
-                }
-                catch (Exception error)
-                {
-                    RunnerError = error;
-                    throw;
-                }
-            });
+                    try
+                    {
+                        var result = await Media.RunAsync(task, payload, context, ct);
+                        if (afterRunner is not null) await afterRunner(result);
+                        return result;
+                    }
+                    catch (Exception error)
+                    {
+                        RunnerError = error;
+                        throw;
+                    }
+                },
+                () => DateTime.UtcNow,
+                files => new NotifyingExternalTaskStore(files, onTaskSaved));
             Settings = new McpServerSettings
             {
                 Enabled = true,
@@ -518,6 +583,7 @@ public sealed class ExternalMediaServiceTests
         public McpServerSettings Settings { get; }
         public ExternalMcpTools Tools { get; }
         public Exception? RunnerError { get; private set; }
+        public string? StartedTaskId { get; set; }
 
         public string ProjectDirectory(string name) => Path.Combine(Projects.RootDirectory, name);
         public WorkspaceFiles Files(string name) => new(ProjectDirectory(name));

@@ -175,12 +175,15 @@ public sealed class ExternalMediaService
             }
             if (provider is IMediaProviderListener listener)
                 await listener.WaitForCompletionAsync(mediaTask, CancellationToken.None).ConfigureAwait(false);
-            completed = true;
-            return new ExternalTaskResult
+            var result = new ExternalTaskResult
             {
                 Output = JsonSerializer.Serialize(outputs),
                 MediaTaskId = mediaTask.Id,
             };
+            context.RegisterCancellationFinalizer(
+                _ => CompensateFailedGenerationAsync(context, store, mediaTask));
+            completed = true;
+            return result;
         }
         finally
         {

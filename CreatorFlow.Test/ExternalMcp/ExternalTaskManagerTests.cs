@@ -718,6 +718,122 @@ public class ExternalTaskManagerTests
         Assert.Equal(Now, done.CompletedUtc);
     }
 
+    [Fact]
+    public async Task StartAsync_SuccessfulRunner_DoesNotInvokeRegisteredCancellationFinalizer()
+    {
+        await using var harness = new TaskHarness();
+        await harness.CreateProjectAsync("alpha");
+        var finalizerCalls = 0;
+        var manager = harness.CreateManager((_, _, context, _) =>
+        {
+            context.RegisterCancellationFinalizer(_ =>
+            {
+                Interlocked.Increment(ref finalizerCalls);
+                return Task.CompletedTask;
+            });
+            return Task.FromResult(new ExternalTaskResult { Output = "retained" });
+        }, () => Now);
+
+        var task = await manager.StartAsync(
+            ExternalTaskType.Agent, "alpha", null, TestContext.Current.CancellationToken);
+        var done = await WaitForTerminalAsync(harness, "alpha", task.Id);
+
+        Assert.Equal(ExternalTaskStatus.Done, done.Status);
+        Assert.Equal("retained", done.Output);
+        Assert.Equal(0, finalizerCalls);
+    }
+
+    [Fact]
+    public async Task CancelAsync_RegisteredFinalizerFailure_SanitizesFailsClosedAndRunsOnlyOnce()
+    {
+        await using var harness = new TaskHarness();
+        await harness.CreateProjectAsync("alpha");
+        var finalizerRegistered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var cancellationPersisted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var finalizerCalls = 0;
+        var manager = harness.CreateManager(async (_, _, context, _) =>
+        {
+            context.RegisterCancellationFinalizer(_ =>
+            {
+                Interlocked.Increment(ref finalizerCalls);
+                throw new IOException("raw-finalizer-secret");
+            });
+            finalizerRegistered.TrySetResult();
+            await cancellationPersisted.Task;
+            return new ExternalTaskResult { Output = "must-not-survive" };
+        }, () => Now, files => new NotifyingTaskStore(files, task =>
+        {
+            if (task.CancellationRequested) cancellationPersisted.TrySetResult();
+            return Task.CompletedTask;
+        }));
+        harness.ExpectCleanupFailure(manager);
+        var task = await manager.StartAsync(
+            ExternalTaskType.Agent, "alpha", null, TestContext.Current.CancellationToken);
+        await finalizerRegistered.Task.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+
+        var cancelPending = manager.CancelAsync("alpha", task.Id, TestContext.Current.CancellationToken);
+        var error = await Assert.ThrowsAsync<ExternalTaskCleanupException>(() => cancelPending.WaitAsync(
+            TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken));
+
+        Assert.DoesNotContain("raw-finalizer-secret", error.Message, StringComparison.Ordinal);
+        Assert.Equal(1, finalizerCalls);
+        var conflict = await Assert.ThrowsAsync<ExternalTaskActiveException>(() => manager.StartAsync(
+            ExternalTaskType.Media, "alpha", null, TestContext.Current.CancellationToken));
+        Assert.Equal("task_active", conflict.Reason);
+        var persisted = await harness.Store("alpha").LoadAsync(task.Id, TestContext.Current.CancellationToken);
+        Assert.Equal(ExternalTaskStatus.Running, persisted.Status);
+        Assert.True(persisted.CancellationRequested);
+        Assert.Null(persisted.CompletedUtc);
+        Assert.NotEqual("must-not-survive", persisted.Output);
+
+        await Assert.ThrowsAsync<ExternalTaskCleanupException>(() => manager.DisposeAsync().AsTask());
+        Assert.Equal(1, finalizerCalls);
+    }
+
+    [Fact]
+    public async Task DoneSaveFailure_DuringDispose_DoesNotInvokeRegisteredFinalizer()
+    {
+        await using var harness = new TaskHarness();
+        await harness.CreateProjectAsync("alpha");
+        var failedSave = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var finalizerCalls = 0;
+        ExternalTaskManager? manager = null;
+        Task? disposePending = null;
+        manager = harness.CreateManager((_, _, context, _) =>
+        {
+            context.RegisterCancellationFinalizer(_ =>
+            {
+                Interlocked.Increment(ref finalizerCalls);
+                return Task.CompletedTask;
+            });
+            return Task.FromResult(new ExternalTaskResult { Output = "uncertain-done" });
+        }, () => Now, files => new FaultInjectingTaskStore(
+            files,
+            task => task.Status == ExternalTaskStatus.Done,
+            failedSave,
+            beforeSave: task =>
+            {
+                if (task.Status == ExternalTaskStatus.Done)
+                    disposePending = manager!.DisposeAsync().AsTask();
+                return Task.CompletedTask;
+            }));
+        harness.ExpectPersistenceFailure(manager);
+        var task = await manager.StartAsync(
+            ExternalTaskType.Agent, "alpha", null, TestContext.Current.CancellationToken);
+
+        await failedSave.Task.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+        Assert.NotNull(disposePending);
+        var error = await Assert.ThrowsAsync<ExternalTaskPersistenceException>(() => disposePending.WaitAsync(
+            TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken));
+
+        Assert.DoesNotContain("injected disk failure", error.Message, StringComparison.Ordinal);
+        Assert.Equal(0, finalizerCalls);
+        var persisted = await harness.Store("alpha").LoadAsync(task.Id, TestContext.Current.CancellationToken);
+        Assert.Equal(ExternalTaskStatus.Running, persisted.Status);
+        Assert.Null(persisted.CompletedUtc);
+        Assert.NotEqual("uncertain-done", persisted.Output);
+    }
+
     [Theory]
     [InlineData("queuedCancel")]
     [InlineData("runningCancel")]
@@ -884,24 +1000,43 @@ public class ExternalTaskManagerTests
             Task.FromResult<IReadOnlyList<ExternalTask>>(records.Values.Select(task => task.Copy()).ToList());
     }
 
+    private sealed class NotifyingTaskStore(WorkspaceFiles files, Func<ExternalTask, Task> onTaskSaved) : IExternalTaskStore
+    {
+        private readonly ExternalTaskStore _inner = new(files);
+
+        public async Task SaveAsync(ExternalTask task, CancellationToken ct = default)
+        {
+            await _inner.SaveAsync(task, ct);
+            await onTaskSaved(task);
+        }
+
+        public Task<ExternalTask> LoadAsync(string id, CancellationToken ct = default) => _inner.LoadAsync(id, ct);
+
+        public Task<IReadOnlyList<ExternalTask>> ListAsync(CancellationToken ct = default) => _inner.ListAsync(ct);
+    }
+
     private sealed class FaultInjectingTaskStore : IExternalTaskStore
     {
         private readonly ExternalTaskStore _inner;
         private readonly Func<ExternalTask, bool> _shouldFail;
         private readonly TaskCompletionSource _failedSave;
+        private readonly Func<ExternalTask, Task>? _beforeSave;
 
         public FaultInjectingTaskStore(
             WorkspaceFiles files,
             Func<ExternalTask, bool> shouldFail,
-            TaskCompletionSource failedSave)
+            TaskCompletionSource failedSave,
+            Func<ExternalTask, Task>? beforeSave = null)
         {
             _inner = new ExternalTaskStore(files);
             _shouldFail = shouldFail;
             _failedSave = failedSave;
+            _beforeSave = beforeSave;
         }
 
         public async Task SaveAsync(ExternalTask task, CancellationToken ct = default)
         {
+            if (_beforeSave is not null) await _beforeSave(task);
             if (_shouldFail(task))
             {
                 _failedSave.TrySetResult();

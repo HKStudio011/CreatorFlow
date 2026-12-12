@@ -38,6 +38,8 @@ public sealed class ExternalTaskExecutionContext
 {
     private readonly ExternalTaskManager _manager;
     private readonly ExternalTaskExecutionState _state;
+    private readonly List<Func<CancellationToken, Task>> _cancellationFinalizers = [];
+    private bool _cancellationFinalizersInvoked;
 
     internal ExternalTaskExecutionContext(ExternalTaskManager manager, ExternalTaskExecutionState state)
     {
@@ -59,6 +61,28 @@ public sealed class ExternalTaskExecutionContext
     /// <summary>Persists cumulative progress and optional output while the task is running.</summary>
     public Task ReportProgressAsync(double progress, string? output = null, CancellationToken ct = default) =>
         _manager.ReportProgressAsync(_state, progress, output, ct);
+
+    /// <summary>Registers cleanup that the manager awaits at most once when cancellation wins before durable completion.</summary>
+    public void RegisterCancellationFinalizer(Func<CancellationToken, Task> finalizer)
+    {
+        ArgumentNullException.ThrowIfNull(finalizer);
+        _cancellationFinalizers.Add(finalizer);
+    }
+
+    internal async Task RunCancellationFinalizersAsync()
+    {
+        if (_cancellationFinalizersInvoked) return;
+        _cancellationFinalizersInvoked = true;
+        try
+        {
+            for (var index = _cancellationFinalizers.Count - 1; index >= 0; index--)
+                await _cancellationFinalizers[index](CancellationToken.None).ConfigureAwait(false);
+        }
+        finally
+        {
+            _cancellationFinalizers.Clear();
+        }
+    }
 }
 
 /// <summary>Executes one owned task with cooperative cancellation and lifecycle hooks.</summary>
@@ -482,6 +506,7 @@ public sealed class ExternalTaskManager : IAsyncDisposable
     private async Task ExecuteActiveCoreAsync(ExternalTaskExecutionState state)
     {
         IDisposable? lease = null;
+        ExternalTaskExecutionContext? context = null;
         try
         {
             lease = await _automationManager.AcquireAgentRunLockAsync(state.Cancellation.Token)
@@ -508,20 +533,32 @@ public sealed class ExternalTaskManager : IAsyncDisposable
             }
 
             state.Cancellation.Token.ThrowIfCancellationRequested();
-            var context = new ExternalTaskExecutionContext(this, state);
+            context = new ExternalTaskExecutionContext(this, state);
             var result = await _runner(
                 state.Record.Copy(), state.Payload, context, state.Cancellation.Token).ConfigureAwait(false);
             state.Cancellation.Token.ThrowIfCancellationRequested();
             await CompleteDoneAsync(state, result).ConfigureAwait(false);
         }
-        catch (Exception error) when (state.Cancellation.IsCancellationRequested)
-        {
-            _ = error; // Owned cancellation wins over every runner/cleanup failure type.
-            await CompleteCanceledAsync(state).ConfigureAwait(false);
-        }
         catch (ExternalTaskPersistenceException)
         {
+            // Done may be durable even when the store reports a failure; never compensate uncertain terminal state.
             throw;
+        }
+        catch (Exception error) when (state.Cancellation.IsCancellationRequested)
+        {
+            _ = error; // Owned cancellation wins over runner failures, but not over finalization/persistence failures.
+            if (context is not null)
+            {
+                try
+                {
+                    await context.RunCancellationFinalizersAsync().ConfigureAwait(false);
+                }
+                catch (Exception cleanupError)
+                {
+                    throw SanitizeCleanupFailure(cleanupError);
+                }
+            }
+            await CompleteCanceledAsync(state).ConfigureAwait(false);
         }
         catch (Exception)
         {

@@ -298,6 +298,46 @@ public sealed class ExternalTimelineServiceTests
     }
 
     [Fact]
+    public async Task CancelTimelineExport_ImmediatelyAfterRunnerReturn_DeletesCompletedMp4()
+    {
+        var cancellationPersisted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var cancelStarted = new TaskCompletionSource<Task<string>>(TaskCreationOptions.RunContinuationsAsynchronously);
+        ExternalMcpTools? tools = null;
+        string? startedTaskId = null;
+        await using var harness = new Harness(
+            afterRunner: async _ =>
+            {
+                var cancelPending = tools!.CancelTaskAsync(
+                    "project-a", startedTaskId!, TestContext.Current.CancellationToken);
+                cancelStarted.TrySetResult(cancelPending);
+                await cancellationPersisted.Task;
+            },
+            onTaskSaved: task =>
+            {
+                if (task.CancellationRequested) cancellationPersisted.TrySetResult();
+                return Task.CompletedTask;
+            });
+        tools = harness.Tools;
+        harness.CreateProject("project-a");
+        harness.AllowTimeline();
+        await harness.SeedAssetAsync("project-a", "assets/a.png");
+        await harness.Tools.AddTimelineAssetAsync(
+            "project-a", "assets/a.png", TestContext.Current.CancellationToken);
+        var started = await harness.Tools.StartTimelineExportAsync(
+            "project-a", TestContext.Current.CancellationToken);
+        startedTaskId = ParseTaskId(started);
+
+        var cancelPending = await cancelStarted.Task.WaitAsync(
+            TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+        var canceled = DeserializeTask(await cancelPending.WaitAsync(
+            TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken));
+
+        Assert.Equal(ExternalTaskStatus.Canceled, canceled.Status);
+        var exports = Path.Combine(harness.ProjectDirectory("project-a"), "exports");
+        Assert.False(Directory.Exists(exports) && Directory.GetFiles(exports, "*.mp4").Length != 0);
+    }
+
+    [Fact]
     public async Task StartTimelineExport_RealFFmpeg_CreatesProbed1080p24Mp4WithPaddedAudio()
     {
         await using var harness = new Harness(realFFmpeg: true);
@@ -398,6 +438,22 @@ public sealed class ExternalTimelineServiceTests
     private static ExternalTask DeserializeTask(string json) =>
         JsonSerializer.Deserialize<ExternalTask>(json, JsonOptions)!;
 
+    private sealed class NotifyingExternalTaskStore(
+        WorkspaceFiles files,
+        Func<ExternalTask, Task>? onTaskSaved) : IExternalTaskStore
+    {
+        private readonly ExternalTaskStore _inner = new(files);
+
+        public async Task SaveAsync(ExternalTask task, CancellationToken ct = default)
+        {
+            await _inner.SaveAsync(task, ct);
+            if (onTaskSaved is not null) await onTaskSaved(task);
+        }
+
+        public Task<ExternalTask> LoadAsync(string id, CancellationToken ct = default) => _inner.LoadAsync(id, ct);
+        public Task<IReadOnlyList<ExternalTask>> ListAsync(CancellationToken ct = default) => _inner.ListAsync(ct);
+    }
+
     private sealed class FakeProbe : IMediaProbe
     {
         public double Duration { get; set; } = 5.25;
@@ -436,7 +492,10 @@ public sealed class ExternalTimelineServiceTests
 
     private sealed class Harness : IAsyncDisposable
     {
-        public Harness(bool realFFmpeg = false)
+        public Harness(
+            bool realFFmpeg = false,
+            Func<ExternalTaskResult, Task>? afterRunner = null,
+            Func<ExternalTask, Task>? onTaskSaved = null)
         {
             Root = Path.Combine(Path.GetTempPath(), "cf-external-timeline-" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(Root);
@@ -452,7 +511,17 @@ public sealed class ExternalTimelineServiceTests
             Timeline = realFFmpeg
                 ? new ExternalTimelineService(AppSettings, Automation)
                 : new ExternalTimelineService(AppSettings, Automation, _ => Probe, Runner);
-            Tasks = new ExternalTaskManager(Projects, Automation, Timeline.RunAsync);
+            Tasks = new ExternalTaskManager(
+                Projects,
+                Automation,
+                async (task, payload, context, ct) =>
+                {
+                    var result = await Timeline.RunAsync(task, payload, context, ct);
+                    if (afterRunner is not null) await afterRunner(result);
+                    return result;
+                },
+                () => DateTime.UtcNow,
+                files => new NotifyingExternalTaskStore(files, onTaskSaved));
             Settings = new McpServerSettings
             {
                 Enabled = true,
@@ -487,6 +556,7 @@ public sealed class ExternalTimelineServiceTests
         public ExternalTaskManager Tasks { get; }
         public McpServerSettings Settings { get; }
         public ExternalMcpTools Tools { get; }
+        public string? StartedTaskId { get; set; }
 
         public string ProjectDirectory(string name) => Path.Combine(Projects.RootDirectory, name);
         public WorkspaceFiles Files(string name) => new(ProjectDirectory(name));

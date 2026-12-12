@@ -125,11 +125,25 @@ public sealed class ExternalTimelineService
             files.RootDirectory, result.OutputPath);
         if (!File.Exists(outputAbsolute))
             throw new InvalidOperationException("The completed MP4 was not saved in the project workspace.");
-        return new ExternalTaskResult
+        var externalResult = new ExternalTaskResult
         {
             Output = result.OutputPath,
             ExportPath = result.OutputPath,
         };
+        context.RegisterCancellationFinalizer(
+            _ => CompensateCompletedExportAsync(context, files, result.OutputPath));
+        return externalResult;
+    }
+
+    private static async Task CompensateCompletedExportAsync(
+        ExternalTaskExecutionContext context,
+        IWorkspaceFiles files,
+        string outputPath)
+    {
+        using var lease = await context.AcquireCleanupMutationLeaseAsync(CancellationToken.None)
+            .ConfigureAwait(false);
+        WorkspacePaths.ResolveWithinNoReparsePoints(files.RootDirectory, outputPath);
+        await files.RemoveAsync(outputPath, recursive: false, CancellationToken.None).ConfigureAwait(false);
     }
 
     private static void ValidateAsset(
