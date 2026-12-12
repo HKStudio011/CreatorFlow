@@ -424,6 +424,9 @@ public class ExternalTaskManagerTests
             CreatedUtc = Now,
             StartedUtc = Now,
         };
+        // Drain startup reconciliation before seeding the foreign record this test intends to preserve.
+        await Assert.ThrowsAnyAsync<IOException>(() => manager.GetAsync(
+            "alpha", foreign.Id, TestContext.Current.CancellationToken));
         await harness.Store("alpha").SaveAsync(foreign, TestContext.Current.CancellationToken);
 
         await Assert.ThrowsAsync<KeyNotFoundException>(() => manager.CancelAsync(

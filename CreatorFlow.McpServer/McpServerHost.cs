@@ -22,6 +22,7 @@ public sealed class McpServerHost : IAsyncDisposable
     private readonly McpServerSettingsStore _settingsStore;
     private readonly ProjectStore _projectStore;
     private readonly AutomationManager _automationManager;
+    private readonly AppSettings _appSettings;
     private readonly McpCertificateManager _certificateManager;
     private readonly bool _allowEphemeralPort;
     private readonly SemaphoreSlim _lifecycleSync = new(1, 1);
@@ -32,13 +33,15 @@ public sealed class McpServerHost : IAsyncDisposable
     public McpServerHost(
         McpServerSettingsStore settingsStore,
         ProjectStore projectStore,
-        AutomationManager automationManager)
+        AutomationManager automationManager,
+        AppSettings? appSettings = null)
         : this(
             settingsStore,
             projectStore,
             automationManager,
             new McpCertificateManager(),
-            allowEphemeralPort: false) { }
+            allowEphemeralPort: false,
+            appSettings) { }
 
     internal McpServerHost(
         McpServerSettingsStore settingsStore,
@@ -57,7 +60,8 @@ public sealed class McpServerHost : IAsyncDisposable
         ProjectStore projectStore,
         AutomationManager automationManager,
         McpCertificateManager certificateManager,
-        bool allowEphemeralPort)
+        bool allowEphemeralPort,
+        AppSettings? appSettings = null)
     {
         ArgumentNullException.ThrowIfNull(settingsStore);
         ArgumentNullException.ThrowIfNull(projectStore);
@@ -66,6 +70,7 @@ public sealed class McpServerHost : IAsyncDisposable
         _settingsStore = settingsStore;
         _projectStore = projectStore;
         _automationManager = automationManager;
+        _appSettings = appSettings ?? new AppSettings();
         _certificateManager = certificateManager;
         _allowEphemeralPort = allowEphemeralPort;
     }
@@ -96,11 +101,27 @@ public sealed class McpServerHost : IAsyncDisposable
             builder.Services.AddSingleton(_settingsStore);
             builder.Services.AddSingleton(_projectStore);
             builder.Services.AddSingleton(_automationManager);
+            builder.Services.AddSingleton(_appSettings);
             builder.Services.AddSingleton<ExternalAgentService>();
-            builder.Services.AddSingleton(sp => new ExternalTaskManager(
-                sp.GetRequiredService<ProjectStore>(),
-                sp.GetRequiredService<AutomationManager>(),
-                sp.GetRequiredService<ExternalAgentService>().RunAsync));
+            builder.Services.AddSingleton<ExternalMediaService>();
+            builder.Services.AddSingleton<ExternalTimelineService>();
+            builder.Services.AddSingleton(sp =>
+            {
+                var agent = sp.GetRequiredService<ExternalAgentService>();
+                var media = sp.GetRequiredService<ExternalMediaService>();
+                var timeline = sp.GetRequiredService<ExternalTimelineService>();
+                return new ExternalTaskManager(
+                    sp.GetRequiredService<ProjectStore>(),
+                    sp.GetRequiredService<AutomationManager>(),
+                    (task, payload, context, cancellationToken) => task.Type switch
+                    {
+                        ExternalTaskType.Agent or ExternalTaskType.Delegation =>
+                            agent.RunAsync(task, payload, context, cancellationToken),
+                        ExternalTaskType.Media => media.RunAsync(task, payload, context, cancellationToken),
+                        ExternalTaskType.TimelineExport => timeline.RunAsync(task, payload, context, cancellationToken),
+                        _ => throw new ArgumentException("The external task category is not supported.", nameof(task)),
+                    });
+            });
             builder.Services.AddHttpContextAccessor();
             builder.Services.AddMcpServer()
                 .WithHttpTransport(options => options.Stateless = true)

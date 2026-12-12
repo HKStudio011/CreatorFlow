@@ -26,6 +26,8 @@ public sealed class ExternalMcpTools
     private readonly ProjectStore _projects;
     private readonly IHttpContextAccessor _httpContextAccessor;
     private readonly ExternalWriteService _writeService;
+    private readonly ExternalMediaService _mediaService;
+    private readonly ExternalTimelineService _timelineService;
     private readonly ExternalTaskManager? _taskManager;
 
     /// <summary>Creates tools backed by shared project, automation, task, and authenticated HTTP services.</summary>
@@ -34,7 +36,9 @@ public sealed class ExternalMcpTools
         ProjectStore projects,
         IHttpContextAccessor httpContextAccessor,
         AutomationManager automationManager,
-        ExternalTaskManager? taskManager = null)
+        ExternalTaskManager? taskManager = null,
+        ExternalMediaService? mediaService = null,
+        ExternalTimelineService? timelineService = null)
     {
         ArgumentNullException.ThrowIfNull(settingsStore);
         ArgumentNullException.ThrowIfNull(projects);
@@ -44,6 +48,8 @@ public sealed class ExternalMcpTools
         _projects = projects;
         _httpContextAccessor = httpContextAccessor;
         _writeService = new ExternalWriteService(automationManager);
+        _mediaService = mediaService ?? new ExternalMediaService(new AppSettings());
+        _timelineService = timelineService ?? new ExternalTimelineService(new AppSettings(), automationManager);
         _taskManager = taskManager;
     }
 
@@ -264,6 +270,104 @@ public sealed class ExternalMcpTools
             cancellationToken,
             requireWrite: true).ConfigureAwait(false) ?? "";
 
+    /// <summary>Starts media generation with a server-allowlisted built-in workflow.</summary>
+    [McpServerTool(Name = "start_media_generation", ReadOnly = false, Idempotent = false, OpenWorld = false)]
+    [Description("Starts asynchronous image or video generation without accepting provider URLs or workflow JSON.")]
+    public async Task<string> StartMediaGenerationAsync(
+        [Description("Exact project name")] string projectName,
+        [Description("Media kind: image or video")] string kind,
+        [Description("Server-allowlisted built-in workflow id")] string workflowId,
+        [Description("Generation prompt")] string prompt,
+        [Description("Optional existing project-relative input asset")] string? inputAssetPath = null,
+        CancellationToken cancellationToken = default) =>
+        await ExecuteAsync(
+            "start_media_generation",
+            projectName,
+            projectScoped: true,
+            new { projectName, kind, workflowId, prompt, inputAssetPath },
+            async (files, settings, canonicalProjectName) =>
+            {
+                RequireStartCategory(settings, canonicalProjectName, ExternalTaskType.Media);
+                var payload = _mediaService.Prepare(files!, kind, workflowId, prompt, inputAssetPath);
+                var started = await TaskManager.StartAsync(
+                    ExternalTaskType.Media,
+                    canonicalProjectName!,
+                    CreateTaskPayload(payload),
+                    cancellationToken).ConfigureAwait(false);
+                return JsonSerializer.Serialize(new { taskId = started.Id }, JsonOptions);
+            },
+            cancellationToken,
+            requireWrite: true).ConfigureAwait(false) ?? "";
+
+    /// <summary>Adds an existing image or video to the saved timeline.</summary>
+    [McpServerTool(Name = "add_timeline_asset", ReadOnly = false, Idempotent = false, OpenWorld = false)]
+    [Description("Adds an image or probed-duration video to the saved timeline under the shared mutation lease.")]
+    public async Task<string> AddTimelineAssetAsync(
+        [Description("Exact project name")] string projectName,
+        [Description("Existing project-relative image or video asset")] string assetPath,
+        CancellationToken cancellationToken = default) =>
+        await ExecuteAsync(
+            "add_timeline_asset",
+            projectName,
+            projectScoped: true,
+            new { projectName, assetPath },
+            async (files, settings, canonicalProjectName) =>
+            {
+                RequireTaskCategory(settings, canonicalProjectName, ExternalTaskType.TimelineExport);
+                var document = await _timelineService.AddAssetAsync(files!, assetPath, cancellationToken)
+                    .ConfigureAwait(false);
+                return JsonSerializer.Serialize(document, JsonOptions);
+            },
+            cancellationToken,
+            requireWrite: true).ConfigureAwait(false) ?? "";
+
+    /// <summary>Replaces the saved timeline's optional background audio.</summary>
+    [McpServerTool(Name = "set_timeline_audio", ReadOnly = false, Idempotent = false, OpenWorld = false)]
+    [Description("Replaces background audio on the saved timeline under the shared mutation lease.")]
+    public async Task<string> SetTimelineAudioAsync(
+        [Description("Exact project name")] string projectName,
+        [Description("Existing project-relative audio asset")] string assetPath,
+        CancellationToken cancellationToken = default) =>
+        await ExecuteAsync(
+            "set_timeline_audio",
+            projectName,
+            projectScoped: true,
+            new { projectName, assetPath },
+            async (files, settings, canonicalProjectName) =>
+            {
+                RequireTaskCategory(settings, canonicalProjectName, ExternalTaskType.TimelineExport);
+                var document = await _timelineService.SetAudioAsync(files!, assetPath, cancellationToken)
+                    .ConfigureAwait(false);
+                return JsonSerializer.Serialize(document, JsonOptions);
+            },
+            cancellationToken,
+            requireWrite: true).ConfigureAwait(false) ?? "";
+
+    /// <summary>Starts an MP4 export of the saved timeline using application-owned FFmpeg settings.</summary>
+    [McpServerTool(Name = "start_timeline_export", ReadOnly = false, Idempotent = false, OpenWorld = false)]
+    [Description("Starts an asynchronous saved-timeline MP4 export without caller FFmpeg arguments or output paths.")]
+    public async Task<string> StartTimelineExportAsync(
+        [Description("Exact project name")] string projectName,
+        CancellationToken cancellationToken = default) =>
+        await ExecuteAsync(
+            "start_timeline_export",
+            projectName,
+            projectScoped: true,
+            new { projectName },
+            async (_, settings, canonicalProjectName) =>
+            {
+                RequireStartCategory(settings, canonicalProjectName, ExternalTaskType.TimelineExport);
+                _timelineService.ValidateExportConfiguration();
+                var started = await TaskManager.StartAsync(
+                    ExternalTaskType.TimelineExport,
+                    canonicalProjectName!,
+                    CreateTaskPayload(null),
+                    cancellationToken).ConfigureAwait(false);
+                return JsonSerializer.Serialize(new { taskId = started.Id }, JsonOptions);
+            },
+            cancellationToken,
+            requireWrite: true).ConfigureAwait(false) ?? "";
+
     /// <summary>Returns a persisted task after checking its own project category permission.</summary>
     [McpServerTool(Name = "get_task_status", ReadOnly = true, Idempotent = true, OpenWorld = false)]
     [Description("Returns the persisted status, output, links, and timestamps for a category-authorized external task.")]
@@ -344,7 +448,8 @@ public sealed class ExternalMcpTools
             if (files is not null)
                 projectName = CanonicalizeProjectName(files);
             result = await action(files, settings, projectName).ConfigureAwait(false);
-            if (tool is "start_agent_task" or "start_delegation_task")
+            if (tool is "start_agent_task" or "start_delegation_task" or
+                "start_media_generation" or "start_timeline_export")
                 audit.TaskId = ReadStartedTaskId(result);
             audit.Status = ExternalCallAuditStatus.Done;
             audit.ResultPreview = result ?? "";
@@ -385,7 +490,7 @@ public sealed class ExternalMcpTools
     private ExternalTaskManager TaskManager =>
         _taskManager ?? throw new InvalidOperationException("The external task manager is not configured.");
 
-    private ExternalTaskPayload CreateTaskPayload(object payload)
+    private ExternalTaskPayload CreateTaskPayload(object? payload)
     {
         var context = _httpContextAccessor.HttpContext;
         return new ExternalTaskPayload(
@@ -404,6 +509,8 @@ public sealed class ExternalMcpTools
         {
             ExternalTaskType.Agent => permission.Agent,
             ExternalTaskType.Delegation => permission.Agent && permission.Delegation,
+            ExternalTaskType.Media => permission.Media,
+            ExternalTaskType.TimelineExport => permission.Timeline,
             _ => false,
         };
         if (!allowed) throw McpToolError.ProjectNotAllowed();
