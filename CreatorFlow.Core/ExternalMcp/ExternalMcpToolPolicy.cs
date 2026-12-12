@@ -1,3 +1,5 @@
+using System.Globalization;
+using System.Numerics;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using CreatorFlow.Core.Mcp;
@@ -48,6 +50,9 @@ public sealed class ExternalMcpToolInvocationException : InvalidOperationExcepti
 public static class ExternalMcpToolPolicy
 {
     private const int MaximumSchemaDepth = 32;
+    private const int MaximumNumberCharacters = 1_024;
+    private const int MaximumNumberExponent = 1_024;
+    private const int MaximumArithmeticPower = 2_048;
     private static readonly TimeSpan RegexTimeout = TimeSpan.FromMilliseconds(250);
     private static readonly string[] CompactProcessIdentities =
     [
@@ -295,36 +300,36 @@ public static class ExternalMcpToolPolicy
 
     private static bool MatchesNumber(JsonElement schema, JsonElement value)
     {
-        if (!TryGetExactNumber(value, out var number)) return false;
+        if (!TryGetJsonNumber(value, out var number)) return false;
         if (schema.TryGetProperty("minimum", out var minimum))
         {
-            if (!TryGetExactNumber(minimum, out var min)) throw new ExternalMcpToolValidationException();
-            if (number < min) return false;
+            if (!TryGetJsonNumber(minimum, out var min)) throw new ExternalMcpToolValidationException();
+            if (CompareNumbers(number, min) < 0) return false;
         }
 
         if (schema.TryGetProperty("maximum", out var maximum))
         {
-            if (!TryGetExactNumber(maximum, out var max)) throw new ExternalMcpToolValidationException();
-            if (number > max) return false;
+            if (!TryGetJsonNumber(maximum, out var max)) throw new ExternalMcpToolValidationException();
+            if (CompareNumbers(number, max) > 0) return false;
         }
 
         if (schema.TryGetProperty("exclusiveMinimum", out var exclusiveMinimum))
         {
-            if (!TryGetExactNumber(exclusiveMinimum, out var min)) throw new ExternalMcpToolValidationException();
-            if (number <= min) return false;
+            if (!TryGetJsonNumber(exclusiveMinimum, out var min)) throw new ExternalMcpToolValidationException();
+            if (CompareNumbers(number, min) <= 0) return false;
         }
 
         if (schema.TryGetProperty("exclusiveMaximum", out var exclusiveMaximum))
         {
-            if (!TryGetExactNumber(exclusiveMaximum, out var max)) throw new ExternalMcpToolValidationException();
-            if (number >= max) return false;
+            if (!TryGetJsonNumber(exclusiveMaximum, out var max)) throw new ExternalMcpToolValidationException();
+            if (CompareNumbers(number, max) >= 0) return false;
         }
 
         if (schema.TryGetProperty("multipleOf", out var multiple))
         {
-            if (!TryGetExactNumber(multiple, out var divisor) || divisor <= 0)
+            if (!TryGetJsonNumber(multiple, out var divisor) || CompareNumbers(divisor, default) <= 0)
                 throw new ExternalMcpToolValidationException();
-            if (number % divisor != 0) return false;
+            if (!IsMultipleOf(number, divisor)) return false;
         }
 
         return true;
@@ -349,21 +354,10 @@ public static class ExternalMcpToolPolicy
     }
 
     private static bool IsInteger(JsonElement value) =>
-        TryGetExactNumber(value, out var number) && decimal.Truncate(number) == number;
+        TryGetJsonNumber(value, out var number) && (number.Sign == 0 || number.Exponent >= 0);
 
-    private static bool TryGetExactNumber(JsonElement value, out decimal number)
-    {
-        number = 0;
-        if (value.ValueKind != JsonValueKind.Number) return false;
-        try
-        {
-            return value.TryGetDecimal(out number);
-        }
-        catch (Exception error) when (error is OverflowException or FormatException)
-        {
-            return false;
-        }
-    }
+    private static bool TryGetJsonNumber(JsonElement value, out JsonNumber number) =>
+        JsonNumber.TryParse(value.GetRawText(), out number);
 
     private static bool IsNonNegativeInteger(JsonElement value, out int result)
     {
@@ -376,9 +370,9 @@ public static class ExternalMcpToolPolicy
         if (left.ValueKind == JsonValueKind.Number || right.ValueKind == JsonValueKind.Number)
         {
             if (left.ValueKind != right.ValueKind) return false;
-            if (!TryGetExactNumber(left, out var leftNumber) || !TryGetExactNumber(right, out var rightNumber))
+            if (!TryGetJsonNumber(left, out var leftNumber) || !TryGetJsonNumber(right, out var rightNumber))
                 throw new ExternalMcpToolValidationException();
-            return leftNumber == rightNumber;
+            return leftNumber.Equals(rightNumber);
         }
 
         if (left.ValueKind != right.ValueKind) return false;
@@ -406,6 +400,138 @@ public static class ExternalMcpToolPolicy
                 return string.Equals(left.GetString(), right.GetString(), StringComparison.Ordinal);
             default:
                 return left.GetRawText() == right.GetRawText();
+        }
+    }
+
+    private static int CompareNumbers(JsonNumber left, JsonNumber right)
+    {
+        if (left.Sign != right.Sign) return left.Sign.CompareTo(right.Sign);
+        if (left.Sign == 0) return 0;
+        var comparison = CompareAbsolute(left, right);
+        return left.Sign > 0 ? comparison : -comparison;
+    }
+
+    private static int CompareAbsolute(JsonNumber left, JsonNumber right)
+    {
+        var leftOrder = left.Exponent + DecimalDigits(left.Coefficient);
+        var rightOrder = right.Exponent + DecimalDigits(right.Coefficient);
+        if (leftOrder != rightOrder) return leftOrder.CompareTo(rightOrder);
+        var commonExponent = Math.Min(left.Exponent, right.Exponent);
+        var leftCoefficient = left.Coefficient * PowerOfTen(left.Exponent - commonExponent);
+        var rightCoefficient = right.Coefficient * PowerOfTen(right.Exponent - commonExponent);
+        return leftCoefficient.CompareTo(rightCoefficient);
+    }
+
+    private static int DecimalDigits(BigInteger coefficient) =>
+        coefficient.ToString(CultureInfo.InvariantCulture).Length;
+
+    private static bool IsMultipleOf(JsonNumber number, JsonNumber divisor)
+    {
+        if (number.Sign == 0) return true;
+        var exponentDifference = number.Exponent - divisor.Exponent;
+        if (exponentDifference >= 0)
+        {
+            var numerator = number.Coefficient * PowerOfTen(exponentDifference);
+            return numerator % divisor.Coefficient == 0;
+        }
+
+        var denominator = divisor.Coefficient * PowerOfTen(-exponentDifference);
+        return number.Coefficient % denominator == 0;
+    }
+
+    private static BigInteger PowerOfTen(int exponent)
+    {
+        if (exponent < 0 || exponent > MaximumArithmeticPower)
+            throw new ExternalMcpToolValidationException();
+        return BigInteger.Pow(10, exponent);
+    }
+
+    private readonly record struct JsonNumber(int Sign, BigInteger Coefficient, int Exponent)
+    {
+        public static bool TryParse(string? text, out JsonNumber number)
+        {
+            number = default;
+            if (string.IsNullOrEmpty(text) || text.Length > MaximumNumberCharacters) return false;
+            var position = 0;
+            var negative = false;
+            if (text[position] == '-')
+            {
+                negative = true;
+                position++;
+            }
+
+            if (position >= text.Length) return false;
+            var integerStart = position;
+            if (text[position] == '0')
+            {
+                position++;
+                if (position < text.Length && char.IsAsciiDigit(text[position])) return false;
+            }
+            else if (text[position] is >= '1' and <= '9')
+            {
+                position++;
+                while (position < text.Length && char.IsAsciiDigit(text[position])) position++;
+            }
+            else
+            {
+                return false;
+            }
+
+            var integer = text[integerStart..position];
+            var fraction = "";
+            if (position < text.Length && text[position] == '.')
+            {
+                position++;
+                var fractionStart = position;
+                while (position < text.Length && char.IsAsciiDigit(text[position])) position++;
+                if (fractionStart == position) return false;
+                fraction = text[fractionStart..position];
+            }
+
+            long explicitExponent = 0;
+            if (position < text.Length && text[position] is 'e' or 'E')
+            {
+                position++;
+                var exponentStart = position;
+                if (position < text.Length && text[position] is '+' or '-') position++;
+                var exponentDigits = position;
+                while (position < text.Length && char.IsAsciiDigit(text[position])) position++;
+                if (exponentDigits == position || position != text.Length ||
+                    !long.TryParse(
+                        text[exponentStart..position],
+                        NumberStyles.AllowLeadingSign,
+                        CultureInfo.InvariantCulture,
+                        out explicitExponent) ||
+                    explicitExponent < -MaximumNumberExponent || explicitExponent > MaximumNumberExponent)
+                    return false;
+            }
+
+            if (position != text.Length) return false;
+            var adjustedExponent = explicitExponent - fraction.Length;
+            if (adjustedExponent < -MaximumNumberExponent || adjustedExponent > MaximumNumberExponent)
+                return false;
+            if (!BigInteger.TryParse(
+                    integer + fraction,
+                    NumberStyles.None,
+                    CultureInfo.InvariantCulture,
+                    out var coefficient))
+                return false;
+            if (coefficient.IsZero)
+            {
+                number = new JsonNumber(0, BigInteger.Zero, 0);
+                return true;
+            }
+
+            var exponent = (int)adjustedExponent;
+            while (coefficient % 10 == 0)
+            {
+                coefficient /= 10;
+                exponent++;
+                if (exponent > MaximumNumberExponent) return false;
+            }
+
+            number = new JsonNumber(negative ? -1 : 1, coefficient, exponent);
+            return true;
         }
     }
 

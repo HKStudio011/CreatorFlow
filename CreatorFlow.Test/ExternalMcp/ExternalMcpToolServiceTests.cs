@@ -348,6 +348,54 @@ public sealed class ExternalMcpToolServiceTests
         Assert.Equal(1, harness.Client("alpha").CallCount);
     }
 
+    [Theory]
+    [InlineData("{\"const\":0}", "{\"payload\":1e-29}")]
+    [InlineData("{\"enum\":[0]}", "{\"payload\":1e-29}")]
+    [InlineData("{\"const\":0.10000000000000000000000000001}", "{\"payload\":0.1}")]
+    [InlineData("{\"enum\":[0.10000000000000000000000000001]}", "{\"payload\":0.1}")]
+    [InlineData("{\"type\":\"array\",\"items\":{\"type\":\"number\"},\"uniqueItems\":true}", "{\"payload\":[1e-29,1e-29]}")]
+    [InlineData("{\"type\":\"integer\"}", "{\"payload\":1e-29}")]
+    [InlineData("{\"type\":\"integer\"}", "{\"payload\":1.00000000000000000000000000001}")]
+    [InlineData("{\"minimum\":0}", "{\"payload\":-1e-29}")]
+    [InlineData("{\"maximum\":0}", "{\"payload\":1e-29}")]
+    [InlineData("{\"minimum\":1.00000000000000000000000000001}", "{\"payload\":1}")]
+    [InlineData("{\"maximum\":0.99999999999999999999999999999}", "{\"payload\":1}")]
+    [InlineData("{\"exclusiveMinimum\":0}", "{\"payload\":-1e-29}")]
+    [InlineData("{\"exclusiveMaximum\":0}", "{\"payload\":1e-29}")]
+    [InlineData("{\"multipleOf\":0.10000000000000000000000000001}", "{\"payload\":0.1}")]
+    public async Task CallExternalMcpTool_NumericUnderflowOrRounding_Returns422WithoutOutbound(
+        string propertySchema,
+        string arguments)
+    {
+        await using var harness = new ExternalToolHarness();
+        AddNumericTool(harness, propertySchema);
+
+        var error = await Assert.ThrowsAsync<McpToolError>(() => harness.Tools.CallExternalMcpToolAsync(
+            ProjectName, "alpha", "read_item", Args(arguments), TestContext.Current.CancellationToken));
+
+        Assert.Equal(StatusCodes.Status422UnprocessableEntity, error.StatusCode);
+        Assert.Equal(0, harness.Client("alpha").CallCount);
+    }
+
+    [Theory]
+    [InlineData("{\"type\":\"array\",\"items\":{\"type\":\"number\"},\"uniqueItems\":true}", "{\"payload\":[0,1e-29]}")]
+    [InlineData("{\"type\":\"array\",\"items\":{\"type\":\"number\"},\"uniqueItems\":true}", "{\"payload\":[0.1,0.10000000000000000000000000001]}")]
+    [InlineData("{\"multipleOf\":1e-29}", "{\"payload\":2e-29}")]
+    [InlineData("{\"exclusiveMinimum\":0}", "{\"payload\":1e-29}")]
+    [InlineData("{\"exclusiveMaximum\":0}", "{\"payload\":-1e-29}")]
+    public async Task CallExternalMcpTool_NumericPrecision_PreservesExactValidValues(
+        string propertySchema,
+        string arguments)
+    {
+        await using var harness = new ExternalToolHarness();
+        AddNumericTool(harness, propertySchema);
+
+        _ = await harness.Tools.CallExternalMcpToolAsync(
+            ProjectName, "alpha", "read_item", Args(arguments), TestContext.Current.CancellationToken);
+
+        Assert.Equal(1, harness.Client("alpha").CallCount);
+    }
+
     [Fact]
     public async Task CallExternalMcpTool_TimeoutCancelsCooperativelyAndAudits()
     {
@@ -667,6 +715,19 @@ public sealed class ExternalMcpToolServiceTests
             TestContext.Current.CancellationToken);
         Assert.Equal(2, harness.Client("alpha").CallCount);
     }
+
+    private static void AddNumericTool(ExternalToolHarness harness, string propertySchema) =>
+        harness.AddServer(new DiscoveredTool(
+            "read_item",
+            McpExternalExecutionKind.ReadOnly,
+            InputSchemaJson: """
+                {
+                  "type":"object",
+                  "properties":{"payload":__PROPERTY_SCHEMA__},
+                  "required":["payload"],
+                  "additionalProperties":false
+                }
+                """.Replace("__PROPERTY_SCHEMA__", propertySchema)));
 
     private static string Text(CallToolResult result) =>
         Assert.IsType<TextContentBlock>(Assert.Single(result.Content)).Text ?? "";
