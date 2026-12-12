@@ -49,6 +49,12 @@ public static class ExternalMcpToolPolicy
 {
     private const int MaximumSchemaDepth = 32;
     private static readonly TimeSpan RegexTimeout = TimeSpan.FromMilliseconds(250);
+    private static readonly string[] CompactProcessIdentities =
+    [
+        "runshell", "runcommand", "runprocess", "runscript", "spawnprocess", "startprocess",
+        "invokeprocess", "executecommand", "executecode", "executeprocess", "executescript",
+        "shellcommand", "shellexec", "processexec", "codeexec", "pythonexec", "evalcode",
+    ];
     private static readonly HashSet<string> SupportedSchemaKeywords = new(StringComparer.Ordinal)
     {
         "$schema", "$id", "title", "description", "default", "examples", "deprecated",
@@ -68,7 +74,7 @@ public static class ExternalMcpToolPolicy
                 "shell", "bash", "powershell", "pwsh", "terminal", "process", "processes", "subprocess",
                 "exec", "execute", "executes", "execution", "eval", "evaluate", "evaluates", "code",
                 "python", "script", "scripts", "command", "commands", "cmd", "spawn", "run", "runs",
-                "compile", "interpreter"))
+                "compile", "interpreter") || ContainsCompactProcessIdentity(identity))
             return McpExternalExecutionKind.ProcessExecution;
         if (protocol.Annotations?.ReadOnlyHint == true && protocol.Annotations.DestructiveHint == true)
             return McpExternalExecutionKind.ProcessExecution;
@@ -113,6 +119,11 @@ public static class ExternalMcpToolPolicy
     {
         try
         {
+            if (schema.ValueKind != JsonValueKind.Object || arguments.ValueKind != JsonValueKind.Object ||
+                !schema.TryGetProperty("type", out var rootType) ||
+                rootType.ValueKind != JsonValueKind.String || rootType.GetString() != "object")
+                throw new ExternalMcpToolValidationException();
+            PreflightSchema(schema, depth: 0);
             if (!Matches(schema, arguments, depth: 0)) throw new ExternalMcpToolValidationException();
         }
         catch (ExternalMcpToolValidationException)
@@ -122,6 +133,32 @@ public static class ExternalMcpToolPolicy
         catch (Exception)
         {
             throw new ExternalMcpToolValidationException();
+        }
+    }
+
+    private static void PreflightSchema(JsonElement schema, int depth)
+    {
+        if (depth > MaximumSchemaDepth) throw new ExternalMcpToolValidationException();
+        if (schema.ValueKind is JsonValueKind.True or JsonValueKind.False) return;
+        if (schema.ValueKind != JsonValueKind.Object) throw new ExternalMcpToolValidationException();
+        foreach (var keyword in schema.EnumerateObject())
+            if (!SupportedSchemaKeywords.Contains(keyword.Name)) throw new ExternalMcpToolValidationException();
+
+        if (schema.TryGetProperty("properties", out var properties))
+        {
+            if (properties.ValueKind != JsonValueKind.Object) throw new ExternalMcpToolValidationException();
+            foreach (var property in properties.EnumerateObject()) PreflightSchema(property.Value, depth + 1);
+        }
+
+        if (schema.TryGetProperty("additionalProperties", out var additional) &&
+            additional.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
+            PreflightSchema(additional, depth + 1);
+        if (schema.TryGetProperty("items", out var items)) PreflightSchema(items, depth + 1);
+        foreach (var keyword in new[] { "allOf", "anyOf", "oneOf" })
+        {
+            if (!schema.TryGetProperty(keyword, out var branches)) continue;
+            if (branches.ValueKind != JsonValueKind.Array) throw new ExternalMcpToolValidationException();
+            foreach (var branch in branches.EnumerateArray()) PreflightSchema(branch, depth + 1);
         }
     }
 
@@ -228,8 +265,10 @@ public static class ExternalMcpToolPolicy
             throw new ExternalMcpToolValidationException();
         if (unique.ValueKind == JsonValueKind.True)
         {
-            var items = value.EnumerateArray().Select(item => item.GetRawText()).ToArray();
-            if (items.Distinct(StringComparer.Ordinal).Count() != items.Length) return false;
+            var items = value.EnumerateArray().ToArray();
+            for (var left = 0; left < items.Length; left++)
+                for (var right = left + 1; right < items.Length; right++)
+                    if (JsonEquals(items[left], items[right])) return false;
         }
 
         if (schema.TryGetProperty("items", out var itemsSchema))
@@ -256,21 +295,36 @@ public static class ExternalMcpToolPolicy
 
     private static bool MatchesNumber(JsonElement schema, JsonElement value)
     {
-        if (schema.TryGetProperty("type", out var type) && IsIntegerOnly(type) && !IsInteger(value)) return false;
-        if (!value.TryGetDouble(out var number) || !double.IsFinite(number)) return false;
-        if (schema.TryGetProperty("minimum", out var minimum) &&
-            (!minimum.TryGetDouble(out var min) || number < min)) return false;
-        if (schema.TryGetProperty("maximum", out var maximum) &&
-            (!maximum.TryGetDouble(out var max) || number > max)) return false;
-        if (schema.TryGetProperty("exclusiveMinimum", out var exclusiveMinimum) &&
-            (!exclusiveMinimum.TryGetDouble(out var minExclusive) || number <= minExclusive)) return false;
-        if (schema.TryGetProperty("exclusiveMaximum", out var exclusiveMaximum) &&
-            (!exclusiveMaximum.TryGetDouble(out var maxExclusive) || number >= maxExclusive)) return false;
+        if (!TryGetExactNumber(value, out var number)) return false;
+        if (schema.TryGetProperty("minimum", out var minimum))
+        {
+            if (!TryGetExactNumber(minimum, out var min)) throw new ExternalMcpToolValidationException();
+            if (number < min) return false;
+        }
+
+        if (schema.TryGetProperty("maximum", out var maximum))
+        {
+            if (!TryGetExactNumber(maximum, out var max)) throw new ExternalMcpToolValidationException();
+            if (number > max) return false;
+        }
+
+        if (schema.TryGetProperty("exclusiveMinimum", out var exclusiveMinimum))
+        {
+            if (!TryGetExactNumber(exclusiveMinimum, out var min)) throw new ExternalMcpToolValidationException();
+            if (number <= min) return false;
+        }
+
+        if (schema.TryGetProperty("exclusiveMaximum", out var exclusiveMaximum))
+        {
+            if (!TryGetExactNumber(exclusiveMaximum, out var max)) throw new ExternalMcpToolValidationException();
+            if (number >= max) return false;
+        }
+
         if (schema.TryGetProperty("multipleOf", out var multiple))
         {
-            if (!multiple.TryGetDouble(out var divisor) || divisor <= 0) throw new ExternalMcpToolValidationException();
-            var quotient = number / divisor;
-            if (Math.Abs(quotient - Math.Round(quotient)) > 1e-9) return false;
+            if (!TryGetExactNumber(multiple, out var divisor) || divisor <= 0)
+                throw new ExternalMcpToolValidationException();
+            if (number % divisor != 0) return false;
         }
 
         return true;
@@ -294,12 +348,22 @@ public static class ExternalMcpToolPolicy
         };
     }
 
-    private static bool IsIntegerOnly(JsonElement type) =>
-        type.ValueKind == JsonValueKind.String && type.GetString() == "integer";
-
     private static bool IsInteger(JsonElement value) =>
-        value.TryGetInt64(out _) ||
-        (value.TryGetDouble(out var number) && double.IsFinite(number) && Math.Abs(number - Math.Truncate(number)) < 1e-9);
+        TryGetExactNumber(value, out var number) && decimal.Truncate(number) == number;
+
+    private static bool TryGetExactNumber(JsonElement value, out decimal number)
+    {
+        number = 0;
+        if (value.ValueKind != JsonValueKind.Number) return false;
+        try
+        {
+            return value.TryGetDecimal(out number);
+        }
+        catch (Exception error) when (error is OverflowException or FormatException)
+        {
+            return false;
+        }
+    }
 
     private static bool IsNonNegativeInteger(JsonElement value, out int result)
     {
@@ -307,8 +371,49 @@ public static class ExternalMcpToolPolicy
         return value.ValueKind == JsonValueKind.Number && value.TryGetInt32(out result) && result >= 0;
     }
 
-    private static bool JsonEquals(JsonElement left, JsonElement right) =>
-        left.ValueKind == right.ValueKind && left.GetRawText() == right.GetRawText();
+    private static bool JsonEquals(JsonElement left, JsonElement right)
+    {
+        if (left.ValueKind == JsonValueKind.Number || right.ValueKind == JsonValueKind.Number)
+        {
+            if (left.ValueKind != right.ValueKind) return false;
+            if (!TryGetExactNumber(left, out var leftNumber) || !TryGetExactNumber(right, out var rightNumber))
+                throw new ExternalMcpToolValidationException();
+            return leftNumber == rightNumber;
+        }
+
+        if (left.ValueKind != right.ValueKind) return false;
+        switch (left.ValueKind)
+        {
+            case JsonValueKind.Object:
+                var leftProperties = left.EnumerateObject().ToArray();
+                var rightProperties = right.EnumerateObject().ToArray();
+                if (leftProperties.Length != rightProperties.Length) return false;
+                foreach (var property in leftProperties)
+                {
+                    if (!right.TryGetProperty(property.Name, out var rightValue) ||
+                        !JsonEquals(property.Value, rightValue)) return false;
+                }
+
+                return true;
+            case JsonValueKind.Array:
+                var leftItems = left.EnumerateArray().ToArray();
+                var rightItems = right.EnumerateArray().ToArray();
+                if (leftItems.Length != rightItems.Length) return false;
+                for (var index = 0; index < leftItems.Length; index++)
+                    if (!JsonEquals(leftItems[index], rightItems[index])) return false;
+                return true;
+            case JsonValueKind.String:
+                return string.Equals(left.GetString(), right.GetString(), StringComparison.Ordinal);
+            default:
+                return left.GetRawText() == right.GetRawText();
+        }
+    }
+
+    private static bool ContainsCompactProcessIdentity(string text)
+    {
+        var compact = new string(text.ToLowerInvariant().Where(char.IsAsciiLetterOrDigit).ToArray());
+        return CompactProcessIdentities.Any(compact.Contains);
+    }
 
     private static bool ContainsToken(string text, params string[] tokens)
     {

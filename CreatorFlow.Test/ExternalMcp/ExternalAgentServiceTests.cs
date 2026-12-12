@@ -6,12 +6,15 @@ using CreatorFlow.Core.Agents;
 using CreatorFlow.Core.Automations;
 using CreatorFlow.Core.Canvas;
 using CreatorFlow.Core.ExternalMcp;
+using CreatorFlow.Core.Mcp;
 using CreatorFlow.Core.Skills;
 using CreatorFlow.Core.Storyboard;
 using CreatorFlow.Core.Workspace;
 using CreatorFlow.McpServer;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.AI;
+using ModelContextProtocol.Client;
+using ModelContextProtocol.Protocol;
 
 namespace CreatorFlow.Test.ExternalMcp;
 
@@ -432,6 +435,115 @@ public sealed class ExternalAgentServiceTests
         }
     }
 
+    [Fact]
+    public async Task StartAgentTask_AllowedExternalSkillTool_ParentInvokesThroughSharedSnapshot()
+    {
+        var parentCalls = 0;
+        await using var harness = new Harness((_, _, ct) => ParentStream(), enableExternalMcp: true);
+        await harness.CreateProjectAsync("project-a");
+        await harness.SeedSkillAsync("project-a", "mcp-skill", ["mcp__alpha__read_item"]);
+        harness.AllowAgent("project-a", enabledSkillIds: ["mcp-skill"], externalMcp: true);
+
+        var startedJson = await harness.Tools.StartAgentTaskAsync(
+            "project-a", "Use the external tool", ["mcp-skill"],
+            cancellationToken: TestContext.Current.CancellationToken);
+        var task = await harness.WaitForTerminalAsync("project-a", ParseTaskId(startedJson));
+
+        Assert.Equal(ExternalTaskStatus.Done, task.Status);
+        Assert.Equal("external parent complete", task.Output);
+        Assert.Equal(1, harness.ExternalClient!.CallCount);
+        Assert.Contains(harness.Chat.Requests[0].Options!.Tools!, tool => tool.Name == "mcp__alpha__read_item");
+        var session = await new AgentSessionStore(harness.Files("project-a")).LoadAsync(task.SessionId!);
+        Assert.Equal("mcp-skill", Assert.Single(session.EnabledSkillIds));
+        var audit = Assert.Single(await new McpCallAuditStore(harness.Files("project-a"))
+            .ListBySessionAsync(task.SessionId!, TestContext.Current.CancellationToken));
+        Assert.Equal("read_item", audit.OriginalName);
+        Assert.Equal(2, parentCalls);
+
+        async IAsyncEnumerable<ChatResponseUpdate> ParentStream(
+            [EnumeratorCancellation] CancellationToken ct = default)
+        {
+            ct.ThrowIfCancellationRequested();
+            if (Interlocked.Increment(ref parentCalls) == 1)
+            {
+                yield return new ChatResponseUpdate(ChatRole.Assistant,
+                    [new FunctionCallContent(
+                        "read-item-call",
+                        "mcp__alpha__read_item",
+                        new Dictionary<string, object?> { ["text"] = "from-parent" })]);
+            }
+            else
+            {
+                yield return new ChatResponseUpdate(ChatRole.Assistant, "external parent complete");
+            }
+
+            await Task.CompletedTask;
+        }
+    }
+
+    [Fact]
+    public async Task StartAgentTask_ProjectExternalMcpOff_ExcludesSkillToolWithoutOutboundCall()
+    {
+        await using var harness = new Harness((_, _, ct) => TextStream("built-ins only", ct), enableExternalMcp: true);
+        await harness.CreateProjectAsync("project-a");
+        await harness.SeedSkillAsync("project-a", "mcp-skill", ["mcp__alpha__read_item"]);
+        harness.AllowAgent("project-a", enabledSkillIds: ["mcp-skill"], externalMcp: false);
+
+        var startedJson = await harness.Tools.StartAgentTaskAsync(
+            "project-a", "Inspect", ["mcp-skill"],
+            cancellationToken: TestContext.Current.CancellationToken);
+        var task = await harness.WaitForTerminalAsync("project-a", ParseTaskId(startedJson));
+
+        Assert.Equal(ExternalTaskStatus.Done, task.Status);
+        Assert.Equal(0, harness.ExternalClient!.CallCount);
+        var request = Assert.Single(harness.Chat.Requests);
+        Assert.DoesNotContain(request.Options!.Tools!, tool => tool.Name.StartsWith("mcp__", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task StartAgentTask_RevocationBeforeFunctionInvocation_ProducesZeroOutboundCall()
+    {
+        var parentCalls = 0;
+        Harness? harness = null;
+        harness = new Harness((_, _, ct) => ParentStream(harness!), enableExternalMcp: true);
+        await using (harness)
+        {
+            await harness.CreateProjectAsync("project-a");
+            await harness.SeedSkillAsync("project-a", "mcp-skill", ["mcp__alpha__read_item"]);
+            harness.AllowAgent("project-a", enabledSkillIds: ["mcp-skill"], externalMcp: true);
+
+            var startedJson = await harness.Tools.StartAgentTaskAsync(
+                "project-a", "Use the external tool", ["mcp-skill"],
+                cancellationToken: TestContext.Current.CancellationToken);
+            _ = await harness.WaitForTerminalAsync("project-a", ParseTaskId(startedJson));
+
+            Assert.Equal(0, harness.ExternalClient!.CallCount);
+            Assert.Contains(harness.Chat.Requests[0].Options!.Tools!, tool => tool.Name == "mcp__alpha__read_item");
+        }
+
+        async IAsyncEnumerable<ChatResponseUpdate> ParentStream(
+            Harness owner,
+            [EnumeratorCancellation] CancellationToken ct = default)
+        {
+            ct.ThrowIfCancellationRequested();
+            if (Interlocked.Increment(ref parentCalls) == 1)
+            {
+                owner.Settings.Projects[0].ExternalMcp = false;
+                yield return new ChatResponseUpdate(ChatRole.Assistant,
+                    [new FunctionCallContent(
+                        "revoked-read-call",
+                        "mcp__alpha__read_item",
+                        new Dictionary<string, object?> { ["text"] = "must-not-send" })]);
+            }
+            else
+            {
+                yield return new ChatResponseUpdate(ChatRole.Assistant, "revoked");
+            }
+
+            await Task.CompletedTask;
+        }
+    }
+
     private static string ParseTaskId(string json)
     {
         using var document = JsonDocument.Parse(json);
@@ -489,15 +601,14 @@ public sealed class ExternalAgentServiceTests
     {
         public Harness(
             Func<IReadOnlyList<ChatMessage>, ChatOptions?, CancellationToken,
-                IAsyncEnumerable<ChatResponseUpdate>> handler)
+                IAsyncEnumerable<ChatResponseUpdate>> handler,
+            bool enableExternalMcp = false)
         {
             Root = Path.Combine(Path.GetTempPath(), "cf-external-agent-" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(Root);
             Projects = new ProjectStore(Path.Combine(Root, "workspaces"));
             Chat = new FakeChatClient(handler);
             Automation = new AutomationManager(Projects, new FunctionInvokingChatClient(Chat));
-            Agent = new ExternalAgentService(Automation);
-            Tasks = new ExternalTaskManager(Projects, Automation, Agent.RunAsync);
             Settings = new McpServerSettings
             {
                 Enabled = true,
@@ -505,12 +616,37 @@ public sealed class ExternalAgentServiceTests
                 Token = ValidToken,
                 EnabledTools = ["start_agent_task", "start_delegation_task", "get_task_status", "cancel_task"],
             };
-            var settingsStore = new McpServerSettingsStore(new AppSettings { McpServer = Settings });
+            var appSettings = new AppSettings { McpServer = Settings };
+            SettingsStore = new McpServerSettingsStore(appSettings);
+            if (enableExternalMcp)
+            {
+                var configuration = new McpConfigurationStore(appSettings);
+                configuration.Save(new McpServerDefinition
+                {
+                    Id = "alpha",
+                    Name = "alpha",
+                    Enabled = true,
+                    Transport = McpTransportType.Stdio,
+                    Command = "unused",
+                    EnabledTools = ["mcp__alpha__read_item"],
+                    ExternalAllowedTools = ["mcp__alpha__read_item"],
+                });
+                ExternalClient = new FakeMcpClient();
+                McpManager = new McpConnectionManager(configuration, new FixedExternalSessionFactory(ExternalClient));
+                var gateway = new McpToolGateway(configuration, McpManager, SettingsStore);
+                Agent = new ExternalAgentService(Automation, gateway, SettingsStore);
+            }
+            else
+            {
+                Agent = new ExternalAgentService(Automation);
+            }
+
+            Tasks = new ExternalTaskManager(Projects, Automation, Agent.RunAsync);
             var httpContext = new DefaultHttpContext();
             httpContext.Items[McpAuthMiddleware.ClientIdHashKey] = new string('a', 64);
             httpContext.Items[McpAuthMiddleware.ClientIpKey] = "127.0.0.1";
             Tools = new ExternalMcpTools(
-                settingsStore,
+                SettingsStore,
                 Projects,
                 new HttpContextAccessor { HttpContext = httpContext },
                 Automation,
@@ -524,6 +660,9 @@ public sealed class ExternalAgentServiceTests
         public ExternalAgentService Agent { get; }
         public ExternalTaskManager Tasks { get; }
         public McpServerSettings Settings { get; }
+        public McpServerSettingsStore SettingsStore { get; }
+        public McpConnectionManager? McpManager { get; }
+        public FakeMcpClient? ExternalClient { get; }
         public ExternalMcpTools Tools { get; }
 
         public string ProjectDirectory(string projectName) => Path.Combine(Projects.RootDirectory, projectName);
@@ -535,7 +674,8 @@ public sealed class ExternalAgentServiceTests
         public void AllowAgent(
             string projectName,
             bool delegation = false,
-            string[]? enabledSkillIds = null) => Settings.Projects =
+            string[]? enabledSkillIds = null,
+            bool externalMcp = false) => Settings.Projects =
         [
             new McpProjectPermission
             {
@@ -544,6 +684,7 @@ public sealed class ExternalAgentServiceTests
                 Write = true,
                 Agent = true,
                 Delegation = delegation,
+                ExternalMcp = externalMcp,
                 EnabledSkillIds = enabledSkillIds?.ToList() ?? [],
             },
         ];
@@ -590,8 +731,41 @@ public sealed class ExternalAgentServiceTests
         public async ValueTask DisposeAsync()
         {
             await Tasks.DisposeAsync();
+            if (McpManager is not null) await McpManager.DisposeAsync();
             await Automation.DisposeAsync();
             if (Directory.Exists(Root)) Directory.Delete(Root, recursive: true);
+        }
+
+        private sealed class FixedExternalSessionFactory(FakeMcpClient client) : IMcpClientSessionFactory
+        {
+            public Task<IMcpClientSession> ConnectAsync(
+                McpServerDefinition server,
+                CancellationToken cancellationToken) =>
+                Task.FromResult<IMcpClientSession>(new FixedExternalSession(client));
+        }
+
+        private sealed class FixedExternalSession(FakeMcpClient client) : IMcpClientSession
+        {
+            public Task<IReadOnlyList<McpClientTool>> ListToolsAsync(CancellationToken cancellationToken) =>
+                Task.FromResult<IReadOnlyList<McpClientTool>>(
+                [
+                    new McpClientTool(client, new Tool
+                    {
+                        Name = "read_item",
+                        Description = "Read one item",
+                        Annotations = new ToolAnnotations { ReadOnlyHint = true, DestructiveHint = false },
+                        InputSchema = JsonDocument.Parse("""
+                            {
+                              "type":"object",
+                              "properties":{"text":{"type":"string"}},
+                              "required":["text"],
+                              "additionalProperties":false
+                            }
+                            """).RootElement.Clone(),
+                    }),
+                ]);
+
+            public ValueTask DisposeAsync() => ValueTask.CompletedTask;
         }
     }
 }

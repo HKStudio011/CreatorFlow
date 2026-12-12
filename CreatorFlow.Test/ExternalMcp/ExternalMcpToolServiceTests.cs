@@ -18,6 +18,7 @@ public sealed class ExternalMcpToolServiceTests
     private const string ProjectName = "project-a";
     private const string ValidToken = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
     private const string DummySecret = "DUMMY-EXTERNAL-MCP-SECRET-8f42";
+    private const string RotatedSecret = "DUMMY-ROTATED-MCP-SECRET-71bc";
 
     [Fact]
     public void Configuration_ExternalListsDefaultEmptyDoNotInheritAndAreDeepCloned()
@@ -102,6 +103,8 @@ public sealed class ExternalMcpToolServiceTests
     [InlineData("process", "spawn_process", "tool_disabled")]
     [InlineData("code", "execute_code", "tool_disabled")]
     [InlineData("ambiguous", "mystery", "tool_disabled")]
+    [InlineData("compact-shell", "runshell", "tool_disabled")]
+    [InlineData("compact-command", "executecommand", "tool_disabled")]
     public async Task CallExternalMcpTool_DenialsReturn403WithoutOutboundCall(
         string mode,
         string toolName,
@@ -196,6 +199,153 @@ public sealed class ExternalMcpToolServiceTests
         Assert.Equal(StatusCodes.Status422UnprocessableEntity, error.StatusCode);
         Assert.Equal("invalid_tool_arguments", error.Reason);
         Assert.Equal(0, harness.Client("alpha").CallCount);
+    }
+
+    [Theory]
+    [InlineData("true")]
+    [InlineData("{\"type\":\"array\"}")]
+    public async Task CallExternalMcpTool_NonObjectRootSchema_Returns422WithoutOutbound(string rootSchema)
+    {
+        await using var harness = new ExternalToolHarness();
+        harness.AddServer(new DiscoveredTool(
+            "read_item",
+            McpExternalExecutionKind.ReadOnly,
+            InputSchemaJson: rootSchema));
+
+        var error = await Assert.ThrowsAsync<McpToolError>(() => harness.Tools.CallExternalMcpToolAsync(
+            ProjectName, "alpha", "read_item", Args("[]"), TestContext.Current.CancellationToken));
+
+        Assert.Equal(StatusCodes.Status422UnprocessableEntity, error.StatusCode);
+        Assert.Equal(0, harness.Client("alpha").CallCount);
+    }
+
+    [Theory]
+    [InlineData("anyOf")]
+    [InlineData("nested")]
+    public async Task CallExternalMcpTool_UnsupportedKeywordAnywhereInSchema_Returns422WithoutOutbound(
+        string unsupportedLocation)
+    {
+        await using var harness = new ExternalToolHarness();
+        var schema = unsupportedLocation == "anyOf"
+            ? """
+              {
+                "type":"object",
+                "anyOf":[
+                  {"type":"object"},
+                  {"type":"object","unsupportedKeyword":true}
+                ]
+              }
+              """
+            : """
+              {
+                "type":"object",
+                "properties":{
+                  "optional":{"type":"array","items":{"type":"string","unsupportedKeyword":true}}
+                }
+              }
+              """;
+        harness.AddServer(new DiscoveredTool(
+            "read_item",
+            McpExternalExecutionKind.ReadOnly,
+            InputSchemaJson: schema));
+
+        var error = await Assert.ThrowsAsync<McpToolError>(() => harness.Tools.CallExternalMcpToolAsync(
+            ProjectName, "alpha", "read_item", Args("{}"), TestContext.Current.CancellationToken));
+
+        Assert.Equal(StatusCodes.Status422UnprocessableEntity, error.StatusCode);
+        Assert.Equal(0, harness.Client("alpha").CallCount);
+    }
+
+    [Theory]
+    [InlineData("numeric", "{\"values\":[1,1.0]}")]
+    [InlineData("object", "{\"values\":[{\"a\":1,\"b\":2},{\"b\":2,\"a\":1}]}")]
+    public async Task CallExternalMcpTool_SemanticDuplicateArrayItems_Returns422WithoutOutbound(
+        string duplicateKind,
+        string arguments)
+    {
+        await using var harness = new ExternalToolHarness();
+        var itemSchema = duplicateKind == "numeric" ? "{\"type\":\"number\"}" : "{\"type\":\"object\"}";
+        harness.AddServer(new DiscoveredTool(
+            "read_item",
+            McpExternalExecutionKind.ReadOnly,
+            InputSchemaJson: """
+                {
+                  "type":"object",
+                  "properties":{"values":{"type":"array","items":__ITEM_SCHEMA__,"uniqueItems":true}},
+                  "required":["values"],
+                  "additionalProperties":false
+                }
+                """.Replace("__ITEM_SCHEMA__", itemSchema)));
+
+        var error = await Assert.ThrowsAsync<McpToolError>(() => harness.Tools.CallExternalMcpToolAsync(
+            ProjectName, "alpha", "read_item", Args(arguments), TestContext.Current.CancellationToken));
+
+        Assert.Equal(StatusCodes.Status422UnprocessableEntity, error.StatusCode);
+        Assert.Equal(0, harness.Client("alpha").CallCount);
+    }
+
+    [Theory]
+    [InlineData("integer", "{\"count\":1.0000000001}")]
+    [InlineData("multiple", "{\"value\":0.25000000001}")]
+    public async Task CallExternalMcpTool_FractionalIntegerOrMultiple_Returns422WithoutOutbound(
+        string numericKind,
+        string arguments)
+    {
+        await using var harness = new ExternalToolHarness();
+        var propertySchema = numericKind == "integer"
+            ? "\"count\":{\"type\":\"integer\"}"
+            : "\"value\":{\"type\":\"number\",\"multipleOf\":0.25}";
+        var required = numericKind == "integer" ? "count" : "value";
+        harness.AddServer(new DiscoveredTool(
+            "read_item",
+            McpExternalExecutionKind.ReadOnly,
+            InputSchemaJson: """
+                {
+                  "type":"object",
+                  "properties":{__PROPERTY_SCHEMA__},
+                  "required":["__REQUIRED__"],
+                  "additionalProperties":false
+                }
+                """.Replace("__PROPERTY_SCHEMA__", propertySchema).Replace("__REQUIRED__", required)));
+
+        var error = await Assert.ThrowsAsync<McpToolError>(() => harness.Tools.CallExternalMcpToolAsync(
+            ProjectName, "alpha", "read_item", Args(arguments), TestContext.Current.CancellationToken));
+
+        Assert.Equal(StatusCodes.Status422UnprocessableEntity, error.StatusCode);
+        Assert.Equal(0, harness.Client("alpha").CallCount);
+    }
+
+    [Theory]
+    [InlineData("const", "{\"payload\":{\"b\":2,\"a\":1}}")]
+    [InlineData("enum", "{\"payload\":{\"b\":2,\"a\":1}}")]
+    [InlineData("numeric-const", "{\"payload\":1}")]
+    public async Task CallExternalMcpTool_ConstAndEnum_UseRecursiveJsonValueEquality(
+        string equalityKind,
+        string arguments)
+    {
+        await using var harness = new ExternalToolHarness();
+        var propertySchema = equalityKind switch
+        {
+            "const" => "{\"const\":{\"a\":1,\"b\":2}}",
+            "enum" => "{\"enum\":[{\"a\":1,\"b\":2},{\"x\":0}]}",
+            _ => "{\"const\":1.0}",
+        };
+        harness.AddServer(new DiscoveredTool(
+            "read_item",
+            McpExternalExecutionKind.ReadOnly,
+            InputSchemaJson: """
+                {
+                  "type":"object",
+                  "properties":{"payload":__PROPERTY_SCHEMA__},
+                  "required":["payload"],
+                  "additionalProperties":false
+                }
+                """.Replace("__PROPERTY_SCHEMA__", propertySchema)));
+
+        _ = await harness.Tools.CallExternalMcpToolAsync(
+            ProjectName, "alpha", "read_item", Args(arguments), TestContext.Current.CancellationToken);
+
+        Assert.Equal(1, harness.Client("alpha").CallCount);
     }
 
     [Fact]
@@ -364,6 +514,74 @@ public sealed class ExternalMcpToolServiceTests
     }
 
     [Fact]
+    public async Task ExternalSnapshot_SecretRotationBeforeInvocation_RedactsOldAndCurrentValuesInRawAudit()
+    {
+        await using var harness = new ExternalToolHarness();
+        harness.AddDefaultServer();
+        await harness.WriteSkillAsync("skill-a", "mcp__alpha__read_item");
+        harness.SetEnabledSkills("skill-a");
+        var snapshot = await harness.Gateway.CreateExternalSnapshotAsync(
+            harness.Files,
+            "parent-session",
+            harness.CurrentPermission(),
+            TestContext.Current.CancellationToken);
+        var tool = Assert.IsType<McpPolicyTool>(Assert.Single(snapshot.Tools));
+        var rotated = harness.Store.GetRequired("alpha");
+        rotated.Environment!["DUMMY_SECRET"] = RotatedSecret;
+        harness.Store.Save(rotated);
+
+        await Assert.ThrowsAnyAsync<InvalidOperationException>(async () => await tool.InvokeAsync(
+            new AIFunctionArguments { ["text"] = $"old={DummySecret}; new={RotatedSecret}" },
+            TestContext.Current.CancellationToken));
+
+        Assert.Equal(0, harness.Client("alpha").CallCount);
+        var directory = Path.Combine(harness.Files.RootDirectory, "mcpCalls");
+        var raw = await File.ReadAllTextAsync(
+            Assert.Single(Directory.GetFiles(directory, "*.json")),
+            TestContext.Current.CancellationToken);
+        Assert.DoesNotContain(DummySecret, raw, StringComparison.Ordinal);
+        Assert.DoesNotContain(RotatedSecret, raw, StringComparison.Ordinal);
+        Assert.Contains("[REDACTED]", raw, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData(false, "project-read-off")]
+    [InlineData(false, "project-off")]
+    [InlineData(false, "skill-off")]
+    [InlineData(true, "project-read-off")]
+    [InlineData(true, "project-off")]
+    [InlineData(true, "skill-off")]
+    public async Task ExternalSnapshot_ProjectAndSkillRevocation_FailsClosedOnBothConstructionPaths(
+        bool useLiveSettings,
+        string mode)
+    {
+        await using var harness = new ExternalToolHarness();
+        harness.AddDefaultServer();
+        await harness.WriteSkillAsync("skill-a", "mcp__alpha__delete_record");
+        harness.SetEnabledSkills("skill-a");
+        var gateway = useLiveSettings
+            ? harness.Gateway
+            : new McpToolGateway(harness.Store, harness.Manager);
+        var snapshot = await gateway.CreateExternalSnapshotAsync(
+            harness.Files,
+            "parent-session",
+            harness.CurrentPermission(),
+            TestContext.Current.CancellationToken);
+        var tool = snapshot.Tools.SingleOrDefault(tool => tool.Name == "mcp__alpha__delete_record");
+        if (useLiveSettings) Assert.NotNull(tool);
+        harness.ApplyDenial(mode);
+
+        if (tool is not null)
+        {
+            await Assert.ThrowsAnyAsync<InvalidOperationException>(async () => await ((AIFunction)tool).InvokeAsync(
+                new AIFunctionArguments { ["text"] = "approved" },
+                TestContext.Current.CancellationToken));
+        }
+
+        Assert.Equal(0, harness.Client("alpha").CallCount);
+    }
+
+    [Fact]
     public async Task CallExternalMcpTool_WaitsForSharedAutomationLease()
     {
         await using var harness = new ExternalToolHarness();
@@ -462,7 +680,8 @@ public sealed class ExternalMcpToolServiceTests
         bool ExternalAllowed = true,
         bool DestructiveAllowed = false,
         bool Annotate = true,
-        string Description = "Test tool");
+        string Description = "Test tool",
+        string? InputSchemaJson = null);
 
     private sealed class ExternalToolHarness : IAsyncDisposable, IDisposable
     {
@@ -558,7 +777,9 @@ public sealed class ExternalMcpToolServiceTests
             new DiscoveredTool("run_shell", McpExternalExecutionKind.ReadOnly, DestructiveAllowed: true),
             new DiscoveredTool("spawn_process", McpExternalExecutionKind.ReadOnly, DestructiveAllowed: true),
             new DiscoveredTool("execute_code", McpExternalExecutionKind.ReadOnly, DestructiveAllowed: true),
-            new DiscoveredTool("mystery", McpExternalExecutionKind.Destructive, DestructiveAllowed: true, Annotate: false));
+            new DiscoveredTool("mystery", McpExternalExecutionKind.Destructive, DestructiveAllowed: true, Annotate: false),
+            new DiscoveredTool("runshell", McpExternalExecutionKind.ReadOnly, DestructiveAllowed: true),
+            new DiscoveredTool("executecommand", McpExternalExecutionKind.ReadOnly, DestructiveAllowed: true));
 
         public FakeMcpClient Client(string id) => _clients[id];
 
@@ -579,7 +800,7 @@ public sealed class ExternalMcpToolServiceTests
                 Name = discovered.Name,
                 Description = discovered.Description,
                 Annotations = annotations,
-                InputSchema = JsonDocument.Parse("""
+                InputSchema = JsonDocument.Parse(discovered.InputSchemaJson ?? """
                     {
                       "type":"object",
                       "properties": {
@@ -595,11 +816,18 @@ public sealed class ExternalMcpToolServiceTests
 
         public void ApplyDenial(string mode)
         {
-            if (mode is "shell" or "process" or "code" or "ambiguous") return;
-            if (mode == "project-off")
+            if (mode is "shell" or "process" or "code" or "ambiguous" or "compact-shell" or "compact-command") return;
+            if (mode == "skill-off")
+            {
+                SetEnabledSkills();
+                return;
+            }
+
+            if (mode is "project-off" or "project-read-off")
             {
                 var settings = SettingsStore.Get();
                 settings.Projects[0].ExternalMcp = false;
+                if (mode == "project-read-off") settings.Projects[0].Read = false;
                 SettingsStore.Save(settings);
                 return;
             }

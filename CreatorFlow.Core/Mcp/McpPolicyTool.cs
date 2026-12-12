@@ -16,6 +16,7 @@ public sealed class McpPolicyTool : DelegatingAIFunction
     private readonly McpCallAuditContext _context;
     private readonly bool _sanitizeErrorCategory;
     private readonly bool _useDedicatedPolicyException;
+    private readonly Func<McpCallAuditStore>? _auditStoreFactory;
 
     /// <summary>Wraps an SDK tool without changing the original protocol identity used for invocation.</summary>
     public McpPolicyTool(
@@ -26,7 +27,8 @@ public sealed class McpPolicyTool : DelegatingAIFunction
         McpCallAuditStore auditStore,
         McpCallAuditContext context,
         bool sanitizeErrorCategory = false,
-        bool useDedicatedPolicyException = false)
+        bool useDedicatedPolicyException = false,
+        Func<McpCallAuditStore>? auditStoreFactory = null)
         : base(Rename(inner, exposedId))
     {
         ArgumentNullException.ThrowIfNull(isInvocationAllowed);
@@ -43,6 +45,7 @@ public sealed class McpPolicyTool : DelegatingAIFunction
         _context = context;
         _sanitizeErrorCategory = sanitizeErrorCategory;
         _useDedicatedPolicyException = useDedicatedPolicyException;
+        _auditStoreFactory = auditStoreFactory;
     }
 
     /// <inheritdoc />
@@ -50,6 +53,7 @@ public sealed class McpPolicyTool : DelegatingAIFunction
         AIFunctionArguments arguments,
         CancellationToken cancellationToken)
     {
+        var audits = _auditStoreFactory?.Invoke() ?? _audits;
         var stopwatch = Stopwatch.StartNew();
         var audit = new McpCallAudit
         {
@@ -60,7 +64,7 @@ public sealed class McpPolicyTool : DelegatingAIFunction
             AutomationRunId = _context.AutomationRunId,
             Status = McpCallAuditStatus.Done,
             StartedUtc = DateTime.UtcNow,
-            ArgumentsPreview = _audits.CreatePreview(arguments),
+            ArgumentsPreview = audits.CreatePreview(arguments),
         };
         object? result = null;
         try
@@ -92,7 +96,7 @@ public sealed class McpPolicyTool : DelegatingAIFunction
             {
                 audit.Status = McpCallAuditStatus.Error;
                 audit.ErrorCategory = "ToolError";
-                audit.ErrorMessage = _audits.CreatePreview(result);
+                audit.ErrorMessage = audits.CreatePreview(result);
             }
 
             return result;
@@ -109,7 +113,7 @@ public sealed class McpPolicyTool : DelegatingAIFunction
                 OperationCanceledException => "Cancelled",
                 _ => _sanitizeErrorCategory ? "InvocationError" : error.GetType().Name,
             };
-            var safeMessage = _audits.RedactMessage(error.Message) ?? "MCP tool invocation failed.";
+            var safeMessage = audits.RedactMessage(error.Message) ?? "MCP tool invocation failed.";
             audit.ErrorMessage = safeMessage;
             throw CreateRedactedException(error, safeMessage, cancellationToken);
         }
@@ -118,9 +122,9 @@ public sealed class McpPolicyTool : DelegatingAIFunction
             stopwatch.Stop();
             audit.CompletedUtc = DateTime.UtcNow;
             audit.DurationMs = stopwatch.ElapsedMilliseconds;
-            audit.ResultPreview = _audits.CreatePreview(result);
-            audit.ErrorMessage = _audits.RedactMessage(audit.ErrorMessage);
-            await _audits.SaveAsync(audit, CancellationToken.None).ConfigureAwait(false);
+            audit.ResultPreview = audits.CreatePreview(result);
+            audit.ErrorMessage = audits.RedactMessage(audit.ErrorMessage);
+            await audits.SaveAsync(audit, CancellationToken.None).ConfigureAwait(false);
         }
     }
 

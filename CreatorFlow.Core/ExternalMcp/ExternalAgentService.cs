@@ -45,13 +45,20 @@ public sealed class ExternalAgentService
     private const int MaximumSelectedSkills = 32;
     private readonly AutomationManager _automationManager;
     private readonly Microsoft.Extensions.AI.IChatClient _chatClient;
+    private readonly McpToolGateway? _mcpToolGateway;
+    private readonly McpServerSettingsStore? _externalSettings;
 
     /// <summary>Binds external runs to the shared chat client and canvas notification service.</summary>
-    public ExternalAgentService(AutomationManager automationManager)
+    public ExternalAgentService(
+        AutomationManager automationManager,
+        McpToolGateway? mcpToolGateway = null,
+        McpServerSettingsStore? externalSettings = null)
     {
         ArgumentNullException.ThrowIfNull(automationManager);
         _automationManager = automationManager;
         _chatClient = automationManager.ChatClient;
+        _mcpToolGateway = mcpToolGateway;
+        _externalSettings = externalSettings;
     }
 
     /// <summary>
@@ -163,12 +170,25 @@ public sealed class ExternalAgentService
             delegateTools = new DelegateTools(delegation, session, cancellationToken);
         }
 
-        var tools = AgentTooling.CreateTools(
+        var builtInTools = AgentTooling.CreateTools(
             new CanvasTools(canvasStore, canvas),
             new WorkspaceTools(files),
             new MemoryTools(files),
             delegateTools,
             requestedTools);
+        var tools = builtInTools;
+        if (_mcpToolGateway is not null && _externalSettings is not null)
+        {
+            var projectPermission = _externalSettings.Get().Projects.FirstOrDefault(permission =>
+                string.Equals(permission.ProjectName, task.ProjectName, StringComparison.OrdinalIgnoreCase))
+                ?? new McpProjectPermission { ProjectName = task.ProjectName };
+            // Restrict discovery to this run's selected skills; live settings still authorize their grants.
+            projectPermission.EnabledSkillIds = payload.Skills.Select(skill => skill.Id).ToList();
+            var snapshot = await _mcpToolGateway.CreateExternalSnapshotAsync(
+                files, session.Id, projectPermission, cancellationToken).ConfigureAwait(false);
+            tools = AgentTooling.MergeTools(builtInTools, snapshot.Tools);
+        }
+
         var instructions = SkillInstructionsBuilder.BuildInstructions(payload.Skills);
         var runtime = new AgentRuntime(_chatClient, sessions);
         var output = new BoundedAutomationOutput();

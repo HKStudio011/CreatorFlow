@@ -199,6 +199,8 @@ public sealed class McpToolGateway
     {
         ValidateContext(files, sessionId);
         ArgumentNullException.ThrowIfNull(projectPermission);
+        if (_externalSettings is null)
+            return new McpToolSnapshot([], [], [], []);
         var enabledSkillIds = (projectPermission.EnabledSkillIds ?? []).ToHashSet(StringComparer.Ordinal);
         var selectedSkills = (await new SkillLibrary(files).ListAsync(ct).ConfigureAwait(false))
             .Where(skill => enabledSkillIds.Contains(skill.Id))
@@ -329,6 +331,10 @@ public sealed class McpToolGateway
             {
                 throw;
             }
+            catch (ArgumentException)
+            {
+                throw new ExternalMcpToolValidationException();
+            }
             catch (Exception error)
             {
                 excluded.AddRange(candidates);
@@ -357,8 +363,24 @@ public sealed class McpToolGateway
         McpExternalExecutionKind kind,
         Func<McpProjectPermission?> permissionResolver,
         Func<McpProjectPermission, string, bool> hasSkillGrant,
-        McpCallAuditContext context) =>
-        new(
+        McpCallAuditContext context)
+    {
+        var snapshotSecrets = ConfiguredSecrets(server);
+        McpCallAuditStore CreateAuditStore()
+        {
+            try
+            {
+                var current = _store.GetRequired(server.Id);
+                return new McpCallAuditStore(
+                    files, snapshotSecrets.Concat(ConfiguredSecrets(current)));
+            }
+            catch (KeyNotFoundException)
+            {
+                return new McpCallAuditStore(files, snapshotSecrets);
+            }
+        }
+
+        return new McpPolicyTool(
             inner,
             exposedId,
             () =>
@@ -379,10 +401,12 @@ public sealed class McpToolGateway
                     ExternalMcpToolPolicy.IsAllowed(current, exposedId, kind, permission);
             },
             TimeSpan.FromSeconds(Math.Min(server.CallTimeoutSeconds, 60)),
-            new McpCallAuditStore(files, ConfiguredSecrets(server)),
+            new McpCallAuditStore(files, snapshotSecrets),
             context,
             sanitizeErrorCategory: true,
-            useDedicatedPolicyException: true);
+            useDedicatedPolicyException: true,
+            auditStoreFactory: CreateAuditStore);
+    }
 
     private async Task<ServerDiscovery> DiscoverAsync(McpServerDefinition server, CancellationToken ct)
     {
