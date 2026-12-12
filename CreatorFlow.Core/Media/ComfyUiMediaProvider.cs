@@ -9,16 +9,24 @@ namespace CreatorFlow.Core.Media;
 /// Coordinates a ComfyUI generation: submit workflow, listen to WebSocket
 /// progress, and download resulting assets into the project's <c>assets/</c>.
 /// </summary>
-public sealed class ComfyUiMediaProvider : IMediaProvider
+public sealed class ComfyUiMediaProvider : IMediaProvider, IMediaInputProvider, IMediaProviderListener
 {
+    private static readonly IDisposable NoopLease = new NoopDisposable();
     private readonly ComfyUiClient _client;
     private readonly MediaTaskStore _store;
     private readonly IWorkspaceFiles _files;
+    private readonly Func<CancellationToken, Task<IDisposable>> _mutationLeaseFactory;
     private readonly string _clientId = Guid.NewGuid().ToString("N");
     private readonly string _wsBaseUrl;
+    private readonly object _listenerSync = new();
+    private readonly Dictionary<string, Task> _listeners = new(StringComparer.Ordinal);
 
     /// <summary>Binds the provider to a REST client, task store, and project file service.</summary>
-    public ComfyUiMediaProvider(ComfyUiClient client, MediaTaskStore store, IWorkspaceFiles files)
+    public ComfyUiMediaProvider(
+        ComfyUiClient client,
+        MediaTaskStore store,
+        IWorkspaceFiles files,
+        Func<CancellationToken, Task<IDisposable>>? mutationLeaseFactory = null)
     {
         ArgumentNullException.ThrowIfNull(client);
         ArgumentNullException.ThrowIfNull(store);
@@ -26,6 +34,7 @@ public sealed class ComfyUiMediaProvider : IMediaProvider
         _client = client;
         _store = store;
         _files = files;
+        _mutationLeaseFactory = mutationLeaseFactory ?? (_ => Task.FromResult(NoopLease));
         _wsBaseUrl = client.BaseUrlForWebSocket;
     }
 
@@ -36,9 +45,10 @@ public sealed class ComfyUiMediaProvider : IMediaProvider
             throw new ArgumentException("Prompt must not be empty.", nameof(prompt));
 
         var task = new MediaTask { Type = type, Prompt = prompt };
-        await _store.SaveAsync(task).ConfigureAwait(false);
+        await SaveTaskAsync(task, ct).ConfigureAwait(false);
 
         ClientWebSocket? socket = null;
+        var listenerCancellation = CancellationTokenSource.CreateLinkedTokenSource(ct);
         try
         {
             // Listen before submitting so a fast generation cannot finish before
@@ -58,20 +68,57 @@ public sealed class ComfyUiMediaProvider : IMediaProvider
 
             task.PromptId = await _client.SubmitPromptAsync(workflow, _clientId, ct).ConfigureAwait(false);
             task.Status = MediaTaskStatus.Running;
-            await _store.SaveAsync(task).ConfigureAwait(false);
+            await SaveTaskAsync(task, ct).ConfigureAwait(false);
 
-            _ = ListenProgressAsync(task, CancellationToken.None, socket);
+            TrackListener(task, listenerCancellation, socket);
             socket = null; // ownership transferred to the listener
+            listenerCancellation = null;
             return task;
         }
         catch (Exception ex)
         {
             socket?.Dispose();
-            task.Status = MediaTaskStatus.Error;
-            task.ErrorMessage = ex.Message;
-            await _store.SaveAsync(task).ConfigureAwait(false);
+            listenerCancellation?.Dispose();
+            if (!ct.IsCancellationRequested)
+            {
+                task.Status = MediaTaskStatus.Error;
+                task.ErrorMessage = ex.Message;
+                await SaveTaskAsync(task, ct).ConfigureAwait(false);
+            }
             throw;
         }
+    }
+
+    /// <inheritdoc />
+    public async Task WaitForCompletionAsync(MediaTask task, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(task);
+        Task? listener;
+        lock (_listenerSync)
+            _listeners.TryGetValue(task.Id, out listener);
+        if (listener is not null)
+            await listener.WaitAsync(ct).ConfigureAwait(false);
+    }
+
+    private void TrackListener(
+        MediaTask task,
+        CancellationTokenSource listenerCancellation,
+        ClientWebSocket? connectedSocket)
+    {
+        var listener = ListenProgressAsync(task, listenerCancellation.Token, connectedSocket);
+        lock (_listenerSync)
+            _listeners[task.Id] = listener;
+        _ = listener.ContinueWith(
+            completed =>
+            {
+                lock (_listenerSync)
+                    _listeners.Remove(task.Id);
+                listenerCancellation.Dispose();
+                if (completed.IsFaulted) _ = completed.Exception;
+            },
+            CancellationToken.None,
+            TaskContinuationOptions.ExecuteSynchronously,
+            TaskScheduler.Default);
     }
 
     private async Task ListenProgressAsync(MediaTask task, CancellationToken ct, ClientWebSocket? connectedSocket = null)
@@ -104,7 +151,7 @@ public sealed class ComfyUiMediaProvider : IMediaProvider
                 if (update == ComfyUiProgressResult.None)
                     continue;
 
-                await _store.SaveAsync(task).ConfigureAwait(false);
+                await SaveTaskAsync(task, ct).ConfigureAwait(false);
                 if (update is ComfyUiProgressResult.Completed or ComfyUiProgressResult.Failed)
                     return;
             }
@@ -113,47 +160,135 @@ public sealed class ComfyUiMediaProvider : IMediaProvider
             {
                 task.Status = MediaTaskStatus.Error;
                 task.ErrorMessage = "Kết nối WebSocket với ComfyUI đã đóng trước khi generation hoàn tất.";
-                await _store.SaveAsync(task).ConfigureAwait(false);
+                await SaveTaskAsync(task, ct).ConfigureAwait(false);
             }
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
-            // The server-side generation may still finish; leave the last persisted state intact.
+            // The server-side generation may still finish; owned local listening/writes stop here.
         }
         catch (Exception ex)
         {
+            if (ct.IsCancellationRequested) return;
             task.Status = MediaTaskStatus.Error;
             task.ErrorMessage = ex.Message;
-            await _store.SaveAsync(task).ConfigureAwait(false);
+            await SaveTaskAsync(task, ct).ConfigureAwait(false);
         }
+    }
+
+    /// <inheritdoc />
+    public async Task<string> UploadInputAsync(string absolutePath, CancellationToken ct = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(absolutePath);
+        await _client.UploadImageAsync(absolutePath, ct).ConfigureAwait(false);
+        return Path.GetFileName(absolutePath);
     }
 
     /// <inheritdoc />
     public async Task<IReadOnlyList<string>> DownloadAsync(MediaTask task, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(task.PromptId);
-
         var paths = await _client.GetOutputPathsAsync(task.PromptId, ct).ConfigureAwait(false);
         if (paths.Count == 0)
             throw new InvalidOperationException("ComfyUI chưa có output cho task này. Generation có thể vẫn đang chạy.");
 
-        var saved = new List<string>();
-        await _files.MkdirAsync("assets").ConfigureAwait(false);
-
-        foreach (var path in paths)
+        var outputNames = paths.Select(OutputFileName).ToArray();
+        if (outputNames.Distinct(PathComparer).Count() != outputNames.Length)
+            throw new InvalidOperationException("ComfyUI returned duplicate output file names.");
+        var workRelative = $"assets/.staging/{task.Id}";
+        var staged = new List<(string Source, string Target)>(outputNames.Length);
+        var published = new List<string>(outputNames.Length);
+        try
         {
-            var bytes = await _client.DownloadAsync(path, ct).ConfigureAwait(false);
-            var separator = path.LastIndexOf(" (", StringComparison.Ordinal);
-            var pathPart = separator >= 0 ? path[..separator] : path;
-            var fileName = Path.GetFileName(pathPart.Replace('\\', '/'));
-            var target = "assets/" + fileName;
-            await _files.WriteBytesAsync(target, bytes, exclusive: true, ct).ConfigureAwait(false);
-            saved.Add(target);
-        }
+            await _files.MkdirAsync("assets", ct).ConfigureAwait(false);
+            await _files.MkdirAsync("assets/.staging", ct).ConfigureAwait(false);
+            await _files.MkdirAsync(workRelative, ct).ConfigureAwait(false);
+            for (var index = 0; index < paths.Count; index++)
+            {
+                ct.ThrowIfCancellationRequested();
+                var bytes = await _client.DownloadAsync(paths[index], ct).ConfigureAwait(false);
+                var stagePath = $"{workRelative}/{index:D4}-{outputNames[index]}";
+                await _files.WriteBytesAsync(stagePath, bytes, exclusive: true, ct).ConfigureAwait(false);
+                staged.Add((stagePath, "assets/" + outputNames[index]));
+            }
 
-        task.OutputPaths = saved;
-        task.Status = MediaTaskStatus.Done;
+            using (await _mutationLeaseFactory(ct).ConfigureAwait(false))
+            {
+                ct.ThrowIfCancellationRequested();
+                foreach (var entry in staged)
+                {
+                    var absolute = WorkspacePaths.ResolveWithinNoReparsePoints(_files.RootDirectory, entry.Target);
+                    if (File.Exists(absolute) || Directory.Exists(absolute))
+                        throw new IOException($"Media output already exists: '{entry.Target}'.");
+                }
+
+                foreach (var entry in staged)
+                {
+                    ct.ThrowIfCancellationRequested();
+                    await _files.RenameAsync(entry.Source, entry.Target, ct).ConfigureAwait(false);
+                    published.Add(entry.Target);
+                }
+
+                ct.ThrowIfCancellationRequested();
+                task.OutputPaths = published;
+                task.Status = MediaTaskStatus.Done;
+                await _store.SaveAsync(task).ConfigureAwait(false);
+            }
+
+            await TryCleanupStagingAsync(workRelative).ConfigureAwait(false);
+            return published;
+        }
+        catch (Exception ex)
+        {
+            task.OutputPaths = [];
+            task.Status = MediaTaskStatus.Error;
+            task.ErrorMessage = ex.Message;
+            await TryCleanupPublishedAsync(published).ConfigureAwait(false);
+            await TryCleanupStagingAsync(workRelative).ConfigureAwait(false);
+            if (!ct.IsCancellationRequested)
+                await SaveTaskAsync(task, ct).ConfigureAwait(false);
+            throw;
+        }
+    }
+
+    private async Task SaveTaskAsync(MediaTask task, CancellationToken ct)
+    {
+        using var lease = await _mutationLeaseFactory(ct).ConfigureAwait(false);
         await _store.SaveAsync(task).ConfigureAwait(false);
-        return saved;
+    }
+
+    private async Task TryCleanupStagingAsync(string workRelative)
+    {
+        try { await _files.RemoveAsync(workRelative, recursive: true, CancellationToken.None).ConfigureAwait(false); }
+        catch (Exception) { }
+        try { await _files.RemoveAsync("assets/.staging", recursive: false, CancellationToken.None).ConfigureAwait(false); }
+        catch (Exception) { }
+    }
+
+    private async Task TryCleanupPublishedAsync(IEnumerable<string> published)
+    {
+        foreach (var path in published)
+        {
+            try { await _files.RemoveAsync(path, recursive: false, CancellationToken.None).ConfigureAwait(false); }
+            catch (Exception) { }
+        }
+    }
+
+    private static string OutputFileName(string path)
+    {
+        var separator = path.LastIndexOf(" (", StringComparison.Ordinal);
+        var pathPart = separator >= 0 ? path[..separator] : path;
+        var fileName = Path.GetFileName(pathPart.Replace('\\', '/'));
+        if (string.IsNullOrWhiteSpace(fileName) || fileName is "." or "..")
+            throw new InvalidOperationException("ComfyUI returned an invalid output file name.");
+        return fileName;
+    }
+
+    private static StringComparer PathComparer =>
+        OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
+
+    private sealed class NoopDisposable : IDisposable
+    {
+        public void Dispose() { }
     }
 }

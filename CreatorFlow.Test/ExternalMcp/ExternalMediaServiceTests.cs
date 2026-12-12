@@ -1,3 +1,5 @@
+using System.Net;
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using CreatorFlow.Core.Automations;
@@ -9,6 +11,7 @@ using Microsoft.AspNetCore.Http;
 
 namespace CreatorFlow.Test.ExternalMcp;
 
+[Collection("Mcp process lifecycle")]
 public sealed class ExternalMediaServiceTests
 {
     private const string ValidToken = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
@@ -19,7 +22,7 @@ public sealed class ExternalMediaServiceTests
     };
 
     [Theory]
-    [InlineData("text2video")]
+    [InlineData("unknown-workflow")]
     [InlineData("../workflow")]
     [InlineData("{\\\"nodes\\\":[]}")]
     public async Task StartMediaGeneration_InvalidWorkflowId_DeniesBeforeTaskOrProvider(string workflowId)
@@ -97,7 +100,7 @@ public sealed class ExternalMediaServiceTests
         harness.AllowMedia();
 
         var error = await Assert.ThrowsAsync<McpToolError>(() => harness.Tools.StartMediaGenerationAsync(
-            "project-a", "image", "text2img", "a cat", inputPath,
+            "project-a", "image", "img2img", "a cat", inputPath,
             TestContext.Current.CancellationToken));
 
         Assert.Equal(StatusCodes.Status422UnprocessableEntity, error.StatusCode);
@@ -143,24 +146,68 @@ public sealed class ExternalMediaServiceTests
         Assert.DoesNotContain(ProviderSecret, terminal.Error ?? "", StringComparison.Ordinal);
     }
 
-    [Fact]
-    public async Task StartMediaGeneration_VideoWithInput_UsesImageToVideoAndSavedOutput()
+    [Theory]
+    [InlineData("image", "img2img", MediaTaskType.ImageToImage, true, "VAEEncode", "assets/generated.png")]
+    [InlineData("video", "text2video", MediaTaskType.TextToVideo, false, "EmptyHunyuanLatentVideo", "assets/generated.mp4")]
+    [InlineData("video", "img2video", MediaTaskType.ImageToVideo, true, "WanImageToVideo", "assets/generated.mp4")]
+    public async Task StartMediaGeneration_BuiltInModes_UploadInputAndInjectMatchingGraph(
+        string kind,
+        string workflowId,
+        MediaTaskType expectedType,
+        bool withInput,
+        string requiredNode,
+        string expectedOutput)
     {
         await using var harness = new Harness();
         harness.CreateProject("project-a");
         harness.AllowMedia();
-        await harness.SeedFileAsync("project-a", "assets/input.png", "image");
+        if (withInput) await harness.SeedFileAsync("project-a", "assets/input.png", "image");
 
         var started = await harness.Tools.StartMediaGenerationAsync(
-            "project-a", "video", "text2img", "make it move", "assets/input.png",
+            "project-a", kind, workflowId, "make it move", withInput ? "assets/input.png" : null,
             TestContext.Current.CancellationToken);
         var terminal = await harness.WaitForTerminalAsync("project-a", ParseTaskId(started));
 
         Assert.Equal(ExternalTaskStatus.Done, terminal.Status);
-        Assert.Equal(MediaTaskType.ImageToVideo, harness.Provider.SubmittedType);
+        Assert.Equal(expectedType, harness.Provider.SubmittedType);
+        Assert.Contains(requiredNode, harness.Provider.WorkflowJson, StringComparison.Ordinal);
+        Assert.Equal(withInput ? 1 : 0, harness.Provider.UploadCalls);
+        if (withInput)
+        {
+            Assert.Equal(["upload:input.png", "submit"], harness.Provider.Events);
+            using var workflow = JsonDocument.Parse(harness.Provider.WorkflowJson);
+            var loadImage = workflow.RootElement.EnumerateObject().Single(node =>
+                node.Value.GetProperty("class_type").GetString() == "LoadImage");
+            Assert.Equal("input.png", loadImage.Value.GetProperty("inputs").GetProperty("image").GetString());
+        }
         var mediaTask = await new MediaTaskStore(harness.Files("project-a")).LoadAsync(terminal.MediaTaskId!);
-        Assert.Equal("assets/generated.mp4", Assert.Single(mediaTask.OutputPaths));
-        Assert.True(File.Exists(Path.Combine(harness.ProjectDirectory("project-a"), "assets", "generated.mp4")));
+        Assert.Equal(expectedOutput, Assert.Single(mediaTask.OutputPaths));
+        Assert.True(File.Exists(Path.Combine(
+            harness.ProjectDirectory("project-a"), expectedOutput.Replace('/', Path.DirectorySeparatorChar))));
+    }
+
+    [Theory]
+    [InlineData("image", "text2video", false)]
+    [InlineData("image", "img2img", false)]
+    [InlineData("image", "text2img", true)]
+    [InlineData("video", "text2img", false)]
+    [InlineData("video", "text2video", true)]
+    public async Task StartMediaGeneration_WorkflowModeMismatch_DeniesBeforeTaskOrProvider(
+        string kind, string workflowId, bool withInput)
+    {
+        await using var harness = new Harness();
+        harness.CreateProject("project-a");
+        harness.AllowMedia();
+        if (withInput) await harness.SeedFileAsync("project-a", "assets/input.png", "image");
+
+        var error = await Assert.ThrowsAsync<McpToolError>(() => harness.Tools.StartMediaGenerationAsync(
+            "project-a", kind, workflowId, "a cat", withInput ? "assets/input.png" : null,
+            TestContext.Current.CancellationToken));
+
+        Assert.Equal(StatusCodes.Status422UnprocessableEntity, error.StatusCode);
+        Assert.Equal(0, harness.Provider.SubmitCalls);
+        Assert.Equal(0, harness.Provider.UploadCalls);
+        Assert.False(Directory.Exists(Path.Combine(harness.ProjectDirectory("project-a"), "externalTasks")));
     }
 
     [Fact]
@@ -225,6 +272,111 @@ public sealed class ExternalMediaServiceTests
     }
 
     [Fact]
+    public async Task CancelMediaTask_RealProviderDuringPoll_AwaitsListenerAndBlocksLateDone()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        await using var server = ControlledWebSocketServer.Start();
+        MediaTaskStore? store = null;
+        var promptSubmitted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var client = new ComfyUiClient(new HttpClient(new AsyncFakeHandler((_, _) =>
+        {
+            promptSubmitted.TrySetResult();
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent("{\"prompt_id\":\"abc-123\"}", Encoding.UTF8, "application/json"),
+            });
+        })), server.BaseUrl);
+        await using var harness = new Harness(providerFactory: (files, leaseFactory) =>
+        {
+            store = new MediaTaskStore(files);
+            return new ComfyUiMediaProvider(client, store, files, leaseFactory);
+        });
+        harness.CreateProject("project-a");
+        harness.AllowMedia();
+        var started = await harness.Tools.StartMediaGenerationAsync(
+            "project-a", "image", "text2img", "wait",
+            cancellationToken: TestContext.Current.CancellationToken);
+        var taskId = ParseTaskId(started);
+        await promptSubmitted.Task.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+        await server.Connected.Task.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+
+        var canceled = DeserializeTask(await harness.Tools.CancelTaskAsync(
+            "project-a", taskId, TestContext.Current.CancellationToken));
+        await server.SendExecutionSuccessAsync("abc-123");
+        await Task.Delay(100, TestContext.Current.CancellationToken);
+
+        Assert.Equal(ExternalTaskStatus.Canceled, canceled.Status);
+        var mediaTask = Assert.Single(await store!.ListAsync());
+        Assert.NotEqual(MediaTaskStatus.Done, mediaTask.Status);
+        Assert.Empty(mediaTask.OutputPaths);
+    }
+
+    [Fact]
+    public async Task CancelMediaTask_ProviderDoneSaveRace_CompensatesMediaAndAssets()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        await using var server = ControlledWebSocketServer.Start();
+        var doneSaveStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseDoneSave = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var promptSubmitted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        MediaTaskStore? store = null;
+        var client = new ComfyUiClient(new HttpClient(new AsyncFakeHandler((request, _) =>
+            Task.FromResult(request.RequestUri!.AbsolutePath switch
+            {
+                "/prompt" => new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent("{\"prompt_id\":\"abc-123\"}", Encoding.UTF8, "application/json"),
+                },
+                "/history/abc-123" => new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent(
+                        "{\"abc-123\":{\"outputs\":{\"9\":{\"images\":[{\"filename\":\"image.png\",\"subfolder\":\"\",\"type\":\"output\"}]}}}}",
+                        Encoding.UTF8, "application/json"),
+                },
+                "/view" => new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent([1, 2, 3]) },
+                _ => new HttpResponseMessage(HttpStatusCode.NotFound),
+            }))), server.BaseUrl);
+        await using var harness = new Harness(providerFactory: (files, leaseFactory) =>
+        {
+            var tracking = new TrackingWorkspaceFiles(files, () => false);
+            tracking.BeforeWriteJson = async (_, data) =>
+            {
+                if (data is MediaTask { PromptId: "abc-123" }) promptSubmitted.TrySetResult();
+                if (data is MediaTask { Status: MediaTaskStatus.Done, OutputPaths.Count: > 0 })
+                {
+                    doneSaveStarted.TrySetResult();
+                    await releaseDoneSave.Task;
+                }
+            };
+            store = new MediaTaskStore(tracking);
+            return new ComfyUiMediaProvider(client, store, tracking, leaseFactory);
+        });
+        harness.CreateProject("project-a");
+        harness.AllowMedia();
+        var started = await harness.Tools.StartMediaGenerationAsync(
+            "project-a", "image", "text2img", "race",
+            cancellationToken: TestContext.Current.CancellationToken);
+        var taskId = ParseTaskId(started);
+        await server.Connected.Task.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+        await promptSubmitted.Task.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+        await server.SendExecutionSuccessAsync("abc-123");
+        await doneSaveStarted.Task.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+
+        var cancelPending = harness.Tools.CancelTaskAsync(
+            "project-a", taskId, TestContext.Current.CancellationToken);
+        await Task.Delay(100, TestContext.Current.CancellationToken);
+        releaseDoneSave.TrySetResult();
+        var canceled = DeserializeTask(await cancelPending.WaitAsync(
+            TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken));
+
+        Assert.Equal(ExternalTaskStatus.Canceled, canceled.Status);
+        var mediaTask = Assert.Single(await store!.ListAsync());
+        Assert.NotEqual(MediaTaskStatus.Done, mediaTask.Status);
+        Assert.Empty(mediaTask.OutputPaths);
+        Assert.False(File.Exists(Path.Combine(harness.ProjectDirectory("project-a"), "assets", "image.png")));
+    }
+
+    [Fact]
     public async Task StartMediaGeneration_WithoutMediaCategory_DeniesBeforeTaskOrProvider()
     {
         await using var harness = new Harness();
@@ -250,20 +402,30 @@ public sealed class ExternalMediaServiceTests
     private static ExternalTask DeserializeTask(string json) =>
         JsonSerializer.Deserialize<ExternalTask>(json, JsonOptions)!;
 
-    private sealed class FakeMediaProvider : IMediaProvider
+    private sealed class FakeMediaProvider : IMediaProvider, IMediaInputProvider
     {
         public int SubmitCalls { get; private set; }
         public int DownloadCalls { get; private set; }
+        public int UploadCalls { get; private set; }
+        public List<string> Events { get; } = [];
         public MediaTaskType SubmittedType { get; private set; }
         public string SubmittedPrompt { get; private set; } = "";
         public string WorkflowJson { get; private set; } = "";
         public TaskCompletionSource DownloadStarted { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public Func<MediaTask, IWorkspaceFiles, CancellationToken, Task<IReadOnlyList<string>>>? DownloadHandler { get; set; }
 
+        public Task<string> UploadInputAsync(string absolutePath, CancellationToken ct = default)
+        {
+            UploadCalls++;
+            Events.Add("upload:" + Path.GetFileName(absolutePath));
+            return Task.FromResult(Path.GetFileName(absolutePath));
+        }
+
         public async Task<MediaTask> SubmitAsync(
             MediaTaskType type, string prompt, JsonDocument workflow, CancellationToken ct = default)
         {
             SubmitCalls++;
+            Events.Add("submit");
             SubmittedType = type;
             SubmittedPrompt = prompt;
             WorkflowJson = workflow.RootElement.GetRawText();
@@ -298,7 +460,9 @@ public sealed class ExternalMediaServiceTests
 
     private sealed class Harness : IAsyncDisposable
     {
-        public Harness(string? comfyUiUrl = "http://127.0.0.1:8188")
+        public Harness(
+            string? comfyUiUrl = "http://127.0.0.1:8188",
+            ExternalMediaProviderFactory? providerFactory = null)
         {
             Root = Path.Combine(Path.GetTempPath(), "cf-external-media-" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(Root);
@@ -306,11 +470,12 @@ public sealed class ExternalMediaServiceTests
             Automation = new AutomationManager(Projects, new ExternalMcpUnusedChatClient());
             AppSettings = new AppSettings { ComfyUiUrl = comfyUiUrl ?? "" };
             Provider = new FakeMediaProvider();
-            Media = new ExternalMediaService(AppSettings, files =>
+            providerFactory ??= (files, _) =>
             {
                 Provider.Files = files;
                 return Provider;
-            });
+            };
+            Media = new ExternalMediaService(AppSettings, providerFactory);
             Tasks = new ExternalTaskManager(Projects, Automation, async (task, payload, context, ct) =>
             {
                 try

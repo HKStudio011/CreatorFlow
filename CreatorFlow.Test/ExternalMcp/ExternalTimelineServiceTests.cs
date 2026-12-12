@@ -187,23 +187,90 @@ public sealed class ExternalTimelineServiceTests
     }
 
     [Fact]
-    public async Task AddTimelineAsset_UsesSharedAutomationLease()
+    public async Task AddTimelineAsset_ProbeBlocked_AllowsLeaseAndCommitsLatestTimeline()
     {
         await using var harness = new Harness();
         harness.CreateProject("project-a");
         harness.AllowTimeline();
+        await harness.SeedAssetAsync("project-a", "assets/existing.png");
+        await harness.SeedAssetAsync("project-a", "assets/concurrent.png");
         await harness.SeedAssetAsync("project-a", "assets/a.mp4");
-        using var lease = await harness.Automation.AcquireAgentRunLockAsync(TestContext.Current.CancellationToken);
+        var store = new TimelineStore(harness.Files("project-a"));
+        var initial = new TimelineDocument();
+        store.AddImage(initial, "assets/existing.png");
+        await store.SaveAsync(initial);
+        var probeStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseProbe = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        harness.Probe.Handler = async (_, ct) =>
+        {
+            probeStarted.TrySetResult();
+            await releaseProbe.Task.WaitAsync(ct);
+            return 5.25;
+        };
 
         var pending = harness.Tools.AddTimelineAssetAsync(
             "project-a", "assets/a.mp4", TestContext.Current.CancellationToken);
-        await Task.Delay(100, TestContext.Current.CancellationToken);
+        await probeStarted.Task.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+        using (var lease = await harness.Automation.AcquireAgentRunLockAsync(TestContext.Current.CancellationToken)
+            .WaitAsync(TimeSpan.FromSeconds(1), TestContext.Current.CancellationToken))
+        {
+            var concurrent = await store.LoadAsync();
+            store.AddImage(concurrent, "assets/concurrent.png");
+            await store.SaveAsync(concurrent);
+        }
 
-        Assert.False(pending.IsCompleted);
-        Assert.Empty(harness.Probe.ProbedPaths);
-        lease.Dispose();
+        releaseProbe.TrySetResult();
         await pending;
-        Assert.Single(harness.Probe.ProbedPaths);
+
+        var document = await store.LoadAsync();
+        Assert.Equal(3, document.VideoClips.Count);
+        Assert.Equal(
+            ["assets/existing.png", "assets/concurrent.png", "assets/a.mp4"],
+            document.VideoClips.Select(clip => clip.AssetPath));
+        Assert.Equal(5.25, document.VideoClips[^1].Duration);
+        Assert.Equal(8, document.VideoClips[^1].Start);
+    }
+
+    [Fact]
+    public async Task AddTimelineAsset_ProbeBlocked_CancellationStopsProbeWithoutSaving()
+    {
+        await using var harness = new Harness();
+        harness.CreateProject("project-a");
+        harness.AllowTimeline();
+        await harness.SeedAssetAsync("project-a", "assets/existing.png");
+        await harness.SeedAssetAsync("project-a", "assets/a.mp4");
+        var store = new TimelineStore(harness.Files("project-a"));
+        var initial = new TimelineDocument();
+        store.AddImage(initial, "assets/existing.png");
+        await store.SaveAsync(initial);
+        var probeStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var probeCanceled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        harness.Probe.Handler = async (_, ct) =>
+        {
+            probeStarted.TrySetResult();
+            try
+            {
+                await Task.Delay(Timeout.InfiniteTimeSpan, ct);
+            }
+            catch (OperationCanceledException)
+            {
+                probeCanceled.TrySetResult();
+                throw;
+            }
+
+            return 5.25;
+        };
+        using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+
+        var pending = harness.Tools.AddTimelineAssetAsync("project-a", "assets/a.mp4", cancellation.Token);
+        await probeStarted.Task.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+        await cancellation.CancelAsync();
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => pending.WaitAsync(
+            TimeSpan.FromSeconds(1), TestContext.Current.CancellationToken));
+        await probeCanceled.Task.WaitAsync(TimeSpan.FromSeconds(1), TestContext.Current.CancellationToken);
+        var document = await store.LoadAsync();
+        Assert.Equal("assets/existing.png", Assert.Single(document.VideoClips).AssetPath);
     }
 
     [Fact]
@@ -335,11 +402,12 @@ public sealed class ExternalTimelineServiceTests
     {
         public double Duration { get; set; } = 5.25;
         public List<string> ProbedPaths { get; } = [];
+        public Func<string, CancellationToken, Task<double>>? Handler { get; set; }
 
         public Task<double> GetDurationAsync(string absolutePath, CancellationToken cancellationToken = default)
         {
             ProbedPaths.Add(absolutePath);
-            return Task.FromResult(Duration);
+            return Handler?.Invoke(absolutePath, cancellationToken) ?? Task.FromResult(Duration);
         }
     }
 

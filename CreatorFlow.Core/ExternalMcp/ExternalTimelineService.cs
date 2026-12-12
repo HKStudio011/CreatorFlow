@@ -54,13 +54,14 @@ public sealed class ExternalTimelineService
             throw new ArgumentException("The media probe is not configured.");
         }
 
+        var store = new TimelineStore(files);
+        var editor = new TimelineEditor(store, _probeFactory(files));
+        var preparation = await editor.PrepareAssetAsync(assetPath, cancellationToken).ConfigureAwait(false);
         using var lease = await _automationManager.AcquireAgentRunLockAsync(cancellationToken)
             .ConfigureAwait(false);
         ValidateAsset(files, assetPath, MediaAssetKind.Image, MediaAssetKind.Video);
-        var store = new TimelineStore(files);
         var document = await store.LoadAsync().ConfigureAwait(false);
-        await new TimelineEditor(store, _probeFactory(files))
-            .AddAssetAsync(document, assetPath).ConfigureAwait(false);
+        editor.CommitAsset(document, preparation);
         await store.SaveAsync(document).ConfigureAwait(false);
         return document;
     }

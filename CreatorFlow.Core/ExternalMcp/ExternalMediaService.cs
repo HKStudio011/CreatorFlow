@@ -15,29 +15,37 @@ public sealed record ExternalMediaTaskPayload(
     string Prompt,
     string? InputAssetPath);
 
+internal delegate IMediaProvider ExternalMediaProviderFactory(
+    IWorkspaceFiles files,
+    Func<CancellationToken, Task<IDisposable>> mutationLeaseFactory);
+
 /// <summary>Runs bounded media generation through the configured media provider.</summary>
 public sealed class ExternalMediaService
 {
-    private const string BuiltInWorkflowId = "text2img";
+    private static readonly HashSet<string> InputImageExtensions = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ".png", ".jpg", ".jpeg", ".webp", ".bmp",
+    };
     private static readonly TimeSpan PollInterval = TimeSpan.FromMilliseconds(200);
     private static readonly HttpClient ProviderHttpClient = new();
     private readonly AppSettings _settings;
-    private readonly Func<IWorkspaceFiles, IMediaProvider> _providerFactory;
+    private readonly ExternalMediaProviderFactory _providerFactory;
 
     /// <summary>Binds external generation to application-owned provider configuration.</summary>
     public ExternalMediaService(AppSettings settings)
     {
         ArgumentNullException.ThrowIfNull(settings);
         _settings = settings;
-        _providerFactory = files => new ComfyUiMediaProvider(
+        _providerFactory = (files, mutationLeaseFactory) => new ComfyUiMediaProvider(
             new ComfyUiClient(ProviderHttpClient, _settings.ComfyUiUrl),
             new MediaTaskStore(files),
-            files);
+            files,
+            mutationLeaseFactory);
     }
 
     internal ExternalMediaService(
         AppSettings settings,
-        Func<IWorkspaceFiles, IMediaProvider> providerFactory)
+        ExternalMediaProviderFactory providerFactory)
     {
         ArgumentNullException.ThrowIfNull(settings);
         ArgumentNullException.ThrowIfNull(providerFactory);
@@ -61,13 +69,12 @@ public sealed class ExternalMediaService
             "video" => "video",
             _ => throw new ArgumentException("Media kind must be 'image' or 'video'.", nameof(kind)),
         };
-        if (!string.Equals(workflowId, BuiltInWorkflowId, StringComparison.OrdinalIgnoreCase))
-            throw new ArgumentException("Workflow id is not an allowed built-in workflow.", nameof(workflowId));
+        var canonicalWorkflow = ResolveWorkflowId(canonicalKind, workflowId, inputAssetPath is not null);
         ArgumentException.ThrowIfNullOrWhiteSpace(prompt);
-        ValidateBuiltInWorkflowAbsent(files);
+        ValidateBuiltInWorkflowAbsent(files, canonicalWorkflow);
         if (inputAssetPath is not null) ValidateInputAsset(files, inputAssetPath);
         return new ExternalMediaTaskPayload(
-            canonicalKind, BuiltInWorkflowId, prompt.Trim(), inputAssetPath);
+            canonicalKind, canonicalWorkflow, prompt.Trim(), inputAssetPath);
     }
 
     /// <summary>Executes one owned media generation task with cooperative cancellation.</summary>
@@ -84,81 +91,149 @@ public sealed class ExternalMediaService
         cancellationToken.ThrowIfCancellationRequested();
         ValidateProviderConfiguration();
         var files = context.Files;
-        JsonDocument workflow;
-        using (await context.AcquireMutationLeaseAsync(cancellationToken).ConfigureAwait(false))
+        IMediaProvider? provider = null;
+        MediaTaskStore? store = null;
+        MediaTask? mediaTask = null;
+        var completed = false;
+        try
         {
-            ValidateBuiltInWorkflowAbsent(files);
-            if (request.InputAssetPath is not null) ValidateInputAsset(files, request.InputAssetPath);
-            workflow = await WorkflowTemplates.LoadAsync(files, request.WorkflowId, request.Prompt)
-                .ConfigureAwait(false);
-        }
+            using (await context.AcquireMutationLeaseAsync(cancellationToken).ConfigureAwait(false))
+            {
+                ValidateBuiltInWorkflowAbsent(files, request.WorkflowId);
+                if (request.InputAssetPath is not null) ValidateInputAsset(files, request.InputAssetPath);
+            }
 
-        var provider = _providerFactory(files)
-            ?? throw new InvalidOperationException("The configured media provider is unavailable.");
-        var type = (request.Kind, request.InputAssetPath is null) switch
-        {
-            ("image", true) => MediaTaskType.TextToImage,
-            ("image", false) => MediaTaskType.ImageToImage,
-            ("video", true) => MediaTaskType.TextToVideo,
-            ("video", false) => MediaTaskType.ImageToVideo,
-            _ => throw new ArgumentException("The media task kind is invalid.", nameof(payload)),
-        };
-        MediaTask mediaTask;
-        using (workflow)
-        {
+            provider = _providerFactory(files, context.AcquireMutationLeaseAsync)
+                ?? throw new InvalidOperationException("The configured media provider is unavailable.");
+            string? uploadedImageName = null;
+            if (request.InputAssetPath is not null)
+            {
+                if (provider is not IMediaInputProvider inputProvider)
+                    throw new InvalidOperationException("The media provider does not accept input images.");
+                var absoluteInput = ValidateInputAsset(files, request.InputAssetPath);
+                uploadedImageName = await inputProvider.UploadInputAsync(absoluteInput, cancellationToken)
+                    .ConfigureAwait(false);
+            }
+
+            var type = (request.Kind, request.InputAssetPath is null) switch
+            {
+                ("image", true) => MediaTaskType.TextToImage,
+                ("image", false) => MediaTaskType.ImageToImage,
+                ("video", true) => MediaTaskType.TextToVideo,
+                ("video", false) => MediaTaskType.ImageToVideo,
+                _ => throw new ArgumentException("The media task kind is invalid.", nameof(payload)),
+            };
+            using var workflow = WorkflowTemplates.CreateBuiltIn(
+                request.WorkflowId, request.Prompt, uploadedImageName);
             mediaTask = await provider.SubmitAsync(type, request.Prompt, workflow, cancellationToken)
                 .ConfigureAwait(false);
-        }
-
-        mediaTask.Workflow = request.WorkflowId;
-        if (request.InputAssetPath is not null)
-            mediaTask.Params["inputAssetPath"] = request.InputAssetPath;
-        var store = new MediaTaskStore(files);
-        using (await context.AcquireMutationLeaseAsync(cancellationToken).ConfigureAwait(false))
-        {
-            await store.SaveAsync(mediaTask).ConfigureAwait(false);
-        }
-        await context.ReportProgressAsync(0.1, ct: cancellationToken).ConfigureAwait(false);
-
-        while (mediaTask.Status is MediaTaskStatus.Pending or MediaTaskStatus.Running)
-        {
-            await Task.Delay(PollInterval, cancellationToken).ConfigureAwait(false);
-            mediaTask = await store.LoadAsync(mediaTask.Id).ConfigureAwait(false);
-            if (mediaTask.ProgressMax is > 0 && mediaTask.ProgressValue is not null)
+            mediaTask.Workflow = request.WorkflowId;
+            if (request.InputAssetPath is not null)
+                mediaTask.Params["inputAssetPath"] = request.InputAssetPath;
+            store = new MediaTaskStore(files);
+            using (await context.AcquireMutationLeaseAsync(cancellationToken).ConfigureAwait(false))
             {
-                var fraction = Math.Clamp(
-                    mediaTask.ProgressValue.Value / (double)mediaTask.ProgressMax.Value, 0, 1);
-                await context.ReportProgressAsync(
-                    0.1 + (fraction * 0.8), ct: cancellationToken).ConfigureAwait(false);
+                await store.SaveAsync(mediaTask).ConfigureAwait(false);
+            }
+            await context.ReportProgressAsync(0.1, ct: cancellationToken).ConfigureAwait(false);
+
+            while (mediaTask.Status is MediaTaskStatus.Pending or MediaTaskStatus.Running)
+            {
+                await Task.Delay(PollInterval, cancellationToken).ConfigureAwait(false);
+                using (await context.AcquireMutationLeaseAsync(cancellationToken).ConfigureAwait(false))
+                {
+                    mediaTask = await store.LoadAsync(mediaTask.Id).ConfigureAwait(false);
+                }
+                if (mediaTask.ProgressMax is > 0 && mediaTask.ProgressValue is not null)
+                {
+                    var fraction = Math.Clamp(
+                        mediaTask.ProgressValue.Value / (double)mediaTask.ProgressMax.Value, 0, 1);
+                    await context.ReportProgressAsync(
+                        0.1 + (fraction * 0.8), ct: cancellationToken).ConfigureAwait(false);
+                }
+            }
+
+            if (mediaTask.Status == MediaTaskStatus.Error)
+                throw new InvalidOperationException("The media provider failed to generate the requested asset.");
+            cancellationToken.ThrowIfCancellationRequested();
+            var outputs = await provider.DownloadAsync(mediaTask, cancellationToken).ConfigureAwait(false);
+            cancellationToken.ThrowIfCancellationRequested();
+            if (outputs is null || outputs.Count == 0)
+                throw new InvalidOperationException("The media provider returned no output assets.");
+            foreach (var output in outputs)
+            {
+                var absolute = WorkspacePaths.ResolveWithinNoReparsePoints(files.RootDirectory, output);
+                if (!File.Exists(absolute))
+                    throw new InvalidOperationException("A media provider output was not saved in the project workspace.");
+            }
+
+            mediaTask.OutputPaths = outputs.ToList();
+            mediaTask.Workflow = request.WorkflowId;
+            using (await context.AcquireMutationLeaseAsync(cancellationToken).ConfigureAwait(false))
+            {
+                await store.SaveAsync(mediaTask).ConfigureAwait(false);
+            }
+            if (provider is IMediaProviderListener listener)
+                await listener.WaitForCompletionAsync(mediaTask, CancellationToken.None).ConfigureAwait(false);
+            completed = true;
+            return new ExternalTaskResult
+            {
+                Output = JsonSerializer.Serialize(outputs),
+                MediaTaskId = mediaTask.Id,
+            };
+        }
+        finally
+        {
+            if (!completed)
+            {
+                try
+                {
+                    if (provider is IMediaProviderListener listener && mediaTask is not null)
+                        await listener.WaitForCompletionAsync(mediaTask, CancellationToken.None).ConfigureAwait(false);
+                }
+                finally
+                {
+                    if (store is not null && mediaTask is not null)
+                        await CompensateFailedGenerationAsync(context, store, mediaTask).ConfigureAwait(false);
+                }
             }
         }
+    }
 
-        if (mediaTask.Status == MediaTaskStatus.Error)
-            throw new InvalidOperationException("The media provider failed to generate the requested asset.");
-        cancellationToken.ThrowIfCancellationRequested();
-        var outputs = await provider.DownloadAsync(mediaTask, cancellationToken).ConfigureAwait(false);
-        cancellationToken.ThrowIfCancellationRequested();
-        if (outputs is null || outputs.Count == 0)
-            throw new InvalidOperationException("The media provider returned no output assets.");
-        foreach (var output in outputs)
+    private static async Task CompensateFailedGenerationAsync(
+        ExternalTaskExecutionContext context,
+        MediaTaskStore store,
+        MediaTask task)
+    {
+        using var lease = await context.AcquireCleanupMutationLeaseAsync(CancellationToken.None)
+            .ConfigureAwait(false);
+        var latest = await store.LoadAsync(task.Id).ConfigureAwait(false);
+        var outputPaths = latest.OutputPaths.Concat(task.OutputPaths)
+            .Distinct(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal)
+            .ToArray();
+        latest.Status = MediaTaskStatus.Error;
+        latest.ErrorMessage = "Media generation did not complete.";
+        latest.OutputPaths = [];
+        await store.SaveAsync(latest).ConfigureAwait(false);
+        task.Status = MediaTaskStatus.Error;
+        task.ErrorMessage = latest.ErrorMessage;
+        task.OutputPaths = [];
+        foreach (var output in outputPaths)
         {
-            var absolute = WorkspacePaths.ResolveWithinNoReparsePoints(files.RootDirectory, output);
-            if (!File.Exists(absolute))
-                throw new InvalidOperationException("A media provider output was not saved in the project workspace.");
+            WorkspacePaths.ResolveWithinNoReparsePoints(context.Files.RootDirectory, output);
+            await context.Files.RemoveAsync(output, recursive: false, CancellationToken.None).ConfigureAwait(false);
         }
-
-        mediaTask.OutputPaths = outputs.ToList();
-        mediaTask.Workflow = request.WorkflowId;
-        using (await context.AcquireMutationLeaseAsync(cancellationToken).ConfigureAwait(false))
+        await context.Files.RemoveAsync(
+            $"assets/.staging/{task.Id}", recursive: true, CancellationToken.None).ConfigureAwait(false);
+        try
         {
-            await store.SaveAsync(mediaTask).ConfigureAwait(false);
+            await context.Files.RemoveAsync(
+                "assets/.staging", recursive: false, CancellationToken.None).ConfigureAwait(false);
         }
-
-        return new ExternalTaskResult
+        catch (IOException)
         {
-            Output = JsonSerializer.Serialize(outputs),
-            MediaTaskId = mediaTask.Id,
-        };
+            // Another task owns remaining staged outputs.
+        }
     }
 
     private void ValidateProviderConfiguration()
@@ -167,10 +242,22 @@ public sealed class ExternalMediaService
             throw new ArgumentException("The media provider is not configured.");
     }
 
-    private static void ValidateBuiltInWorkflowAbsent(IWorkspaceFiles files)
+    private static string ResolveWorkflowId(string kind, string workflowId, bool hasInput) =>
+        (kind, workflowId?.ToLowerInvariant(), hasInput) switch
+        {
+            ("image", "text2img", false) => "text2img",
+            ("image", "img2img", true) => "img2img",
+            ("video", "text2video", false) => "text2video",
+            ("video", "img2video", true) => "img2video",
+            _ => throw new ArgumentException(
+                "Workflow id must match the media kind and whether an input image is supplied.",
+                nameof(workflowId)),
+        };
+
+    private static void ValidateBuiltInWorkflowAbsent(IWorkspaceFiles files, string workflowId)
     {
         var path = WorkspacePaths.ResolveWithinNoReparsePoints(
-            files.RootDirectory, $"assets/workflows/{BuiltInWorkflowId}.json");
+            files.RootDirectory, $"assets/workflows/{workflowId}.json");
         if (File.Exists(path) || Directory.Exists(path))
         {
             throw new ArgumentException(
@@ -179,11 +266,14 @@ public sealed class ExternalMediaService
         }
     }
 
-    private static void ValidateInputAsset(IWorkspaceFiles files, string inputAssetPath)
+    private static string ValidateInputAsset(IWorkspaceFiles files, string inputAssetPath)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(inputAssetPath);
         var absolute = WorkspacePaths.ResolveWithinNoReparsePoints(files.RootDirectory, inputAssetPath);
         if (!File.Exists(absolute))
             throw new FileNotFoundException("The media input asset was not found.", inputAssetPath);
+        if (!InputImageExtensions.Contains(Path.GetExtension(inputAssetPath)))
+            throw new ArgumentException("The input asset must be a supported image.", nameof(inputAssetPath));
+        return absolute;
     }
 }

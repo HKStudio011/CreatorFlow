@@ -52,6 +52,10 @@ public sealed class ExternalTaskExecutionContext
     public Task<IDisposable> AcquireMutationLeaseAsync(CancellationToken ct = default) =>
         _manager.AcquireMutationLeaseAsync(_state, ct);
 
+    /// <summary>Acquires the same shared lease for bounded compensation after task cancellation.</summary>
+    public Task<IDisposable> AcquireCleanupMutationLeaseAsync(CancellationToken ct = default) =>
+        _manager.AcquireCleanupMutationLeaseAsync(_state, ct);
+
     /// <summary>Persists cumulative progress and optional output while the task is running.</summary>
     public Task ReportProgressAsync(double progress, string? output = null, CancellationToken ct = default) =>
         _manager.ReportProgressAsync(_state, progress, output, ct);
@@ -320,6 +324,11 @@ public sealed class ExternalTaskManager : IAsyncDisposable
             throw;
         }
     }
+
+    internal Task<IDisposable> AcquireCleanupMutationLeaseAsync(
+        ExternalTaskExecutionState state,
+        CancellationToken ct) =>
+        _automationManager.AcquireAgentRunLockAsync(ct);
 
     internal async Task ReportProgressAsync(
         ExternalTaskExecutionState state,

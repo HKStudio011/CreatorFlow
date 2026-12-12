@@ -11,3 +11,17 @@ public interface IMediaProvider
     /// <summary>Downloads the task's outputs into the project's assets folder and returns their relative paths.</summary>
     Task<IReadOnlyList<string>> DownloadAsync(MediaTask task, CancellationToken ct = default);
 }
+
+/// <summary>Optional provider capability for uploading a guarded image before an input-driven generation.</summary>
+public interface IMediaInputProvider
+{
+    /// <summary>Uploads one image and returns the provider-side image name used by a built-in graph.</summary>
+    Task<string> UploadInputAsync(string absolutePath, CancellationToken ct = default);
+}
+
+/// <summary>Exposes completion of provider-owned progress listeners for ordered task cleanup.</summary>
+public interface IMediaProviderListener
+{
+    /// <summary>Waits until the listener for the specified media task has stopped all local writes.</summary>
+    Task WaitForCompletionAsync(MediaTask task, CancellationToken ct = default);
+}

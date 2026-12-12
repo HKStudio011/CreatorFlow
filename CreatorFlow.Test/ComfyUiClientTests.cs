@@ -2,11 +2,14 @@ using System.Net;
 using System.Net.WebSockets;
 using System.Text;
 using System.Text.Json;
+using CreatorFlow.Core.Automations;
 using CreatorFlow.Core.Media;
 using CreatorFlow.Core.Workspace;
+using CreatorFlow.Test.ExternalMcp;
 
 namespace CreatorFlow.Test;
 
+[Collection("Mcp process lifecycle")]
 public class ComfyUiClientTests
 {
     private sealed class FakeHandler : HttpMessageHandler
@@ -234,9 +237,12 @@ public class ComfyUiClientTests
             })), baseUrl);
             var provider = new ComfyUiMediaProvider(client, store, files);
 
-            await provider.SubmitAsync(MediaTaskType.TextToImage, "test", JsonDocument.Parse("{}"));
+            var task = await provider.SubmitAsync(MediaTaskType.TextToImage, "test", JsonDocument.Parse("{}"));
 
             Assert.True(acceptedBeforePrompt, "WebSocket must be listening before /prompt is submitted.");
+            releaseServer.TrySetResult();
+            await serverTask.WaitAsync(TimeSpan.FromSeconds(5));
+            await provider.WaitForCompletionAsync(task, TestContext.Current.CancellationToken);
         }
         finally
         {
@@ -273,6 +279,159 @@ public class ComfyUiClientTests
     }
 
     [Fact]
+    public async Task Provider_ExternalPersistence_UsesLeaseForSubmitListenerAndDownload()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        var root = Path.Combine(Path.GetTempPath(), "cf-media-lease-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        await using var server = ControlledWebSocketServer.Start();
+        await using var automation = new AutomationManager(
+            new ProjectStore(Path.Combine(root, "workspaces")), new ExternalMcpUnusedChatClient());
+        var files = new TrackingWorkspaceFiles(new WorkspaceFiles(root), () => LeaseHeld(automation));
+        var store = new MediaTaskStore(files);
+        var client = new ComfyUiClient(new HttpClient(new AsyncFakeHandler((request, _) =>
+            Task.FromResult(request.RequestUri!.AbsolutePath switch
+            {
+                "/prompt" => new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent("{\"prompt_id\":\"abc-123\"}", Encoding.UTF8, "application/json"),
+                },
+                "/history/abc-123" => new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent(
+                        "{\"abc-123\":{\"outputs\":{\"9\":{\"images\":[{\"filename\":\"image.png\",\"subfolder\":\"\",\"type\":\"output\"}]}}}}",
+                        Encoding.UTF8, "application/json"),
+                },
+                "/view" => new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent([1, 2, 3]) },
+                _ => new HttpResponseMessage(HttpStatusCode.NotFound),
+            }))), server.BaseUrl);
+        var provider = new ComfyUiMediaProvider(client, store, files, automation.AcquireAgentRunLockAsync);
+        try
+        {
+            var task = await provider.SubmitAsync(MediaTaskType.TextToImage, "test", JsonDocument.Parse("{}"));
+            await server.Connected.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            await server.SendExecutionSuccessAsync("abc-123");
+            await WaitForListenerAsync(provider, task);
+
+            var saved = await provider.DownloadAsync(task);
+
+            Assert.Equal("assets/image.png", Assert.Single(saved));
+            Assert.NotEmpty(files.Operations);
+            var leasedOperations = files.Operations.Where(operation =>
+                operation.Operation.Contains("mediaTasks/", StringComparison.Ordinal) ||
+                operation.Operation.StartsWith("rename:", StringComparison.Ordinal)).ToArray();
+            Assert.NotEmpty(leasedOperations);
+            Assert.All(leasedOperations, operation => Assert.True(operation.LeaseHeld, operation.Operation));
+        }
+        finally
+        {
+            if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task Provider_DownloadCancel_RemovesStagedAndPublishedOutputs()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "cf-media-staging-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        var files = new WorkspaceFiles(root);
+        var store = new MediaTaskStore(files);
+        var secondStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var client = new ComfyUiClient(new HttpClient(new AsyncFakeHandler(async (request, ct) =>
+        {
+            if (request.RequestUri!.AbsolutePath == "/history/abc-123")
+            {
+                return new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent(
+                        "{\"abc-123\":{\"outputs\":{\"9\":{\"images\":[" +
+                        "{\"filename\":\"first.png\",\"subfolder\":\"\",\"type\":\"output\"}," +
+                        "{\"filename\":\"second.png\",\"subfolder\":\"\",\"type\":\"output\"}]}}}}",
+                        Encoding.UTF8, "application/json"),
+                };
+            }
+            if (request.RequestUri.AbsolutePath == "/view")
+            {
+                if (request.RequestUri.Query.Contains("second.png", StringComparison.Ordinal))
+                {
+                    secondStarted.TrySetResult();
+                    await Task.Delay(Timeout.InfiniteTimeSpan, ct);
+                }
+                return new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent([1, 2, 3]) };
+            }
+            return new HttpResponseMessage(HttpStatusCode.NotFound);
+        })), "http://127.0.0.1:8188");
+        var provider = new ComfyUiMediaProvider(client, store, files);
+        var task = new MediaTask { PromptId = "abc-123", Status = MediaTaskStatus.Done };
+        using var cancellation = new CancellationTokenSource();
+        try
+        {
+            var pending = provider.DownloadAsync(task, cancellation.Token);
+            await secondStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            await cancellation.CancelAsync();
+
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => pending.WaitAsync(TimeSpan.FromSeconds(2)));
+
+            Assert.False(File.Exists(Path.Combine(root, "assets", "first.png")));
+            Assert.False(Directory.Exists(Path.Combine(root, "assets", ".staging")));
+            Assert.Empty(task.OutputPaths);
+            Assert.NotEqual(MediaTaskStatus.Done, task.Status);
+        }
+        finally
+        {
+            if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task Provider_ListenerCancellation_AwaitsAndBlocksLateDone()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        var root = Path.Combine(Path.GetTempPath(), "cf-media-listener-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        await using var server = ControlledWebSocketServer.Start();
+        var files = new WorkspaceFiles(root);
+        var store = new MediaTaskStore(files);
+        var client = new ComfyUiClient(new HttpClient(new AsyncFakeHandler((_, _) =>
+            Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent("{\"prompt_id\":\"abc-123\"}", Encoding.UTF8, "application/json"),
+            }))), server.BaseUrl);
+        var provider = new ComfyUiMediaProvider(client, store, files);
+        using var cancellation = new CancellationTokenSource();
+        try
+        {
+            var task = await provider.SubmitAsync(
+                MediaTaskType.TextToImage, "test", JsonDocument.Parse("{}"), cancellation.Token);
+            await server.Connected.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            await cancellation.CancelAsync();
+            await WaitForListenerAsync(provider, task);
+            await server.SendExecutionSuccessAsync("abc-123");
+            await Task.Delay(100, TestContext.Current.CancellationToken);
+
+            var persisted = await store.LoadAsync(task.Id);
+
+            Assert.NotEqual(MediaTaskStatus.Done, persisted.Status);
+            Assert.Empty(persisted.OutputPaths);
+        }
+        finally
+        {
+            if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
+        }
+    }
+
+    private static bool LeaseHeld(AutomationManager automation)
+    {
+        var semaphore = (SemaphoreSlim)typeof(AutomationManager).GetField(
+            "_agentRunLock", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!
+            .GetValue(automation)!;
+        return semaphore.CurrentCount == 0;
+    }
+
+    private static Task WaitForListenerAsync(ComfyUiMediaProvider provider, MediaTask task) =>
+        provider.WaitForCompletionAsync(task, TestContext.Current.CancellationToken);
+
+    [Fact]
     public async Task MediaTaskStore_SaveLoadListDelete_Works()
     {
         var root = Path.Combine(Path.GetTempPath(), "cf-media-" + Guid.NewGuid().ToString("N"));
@@ -297,5 +456,153 @@ public class ComfyUiClientTests
         {
             if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
         }
+    }
+}
+
+internal sealed class AsyncFakeHandler : HttpMessageHandler
+{
+    private readonly Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>> _responder;
+
+    internal AsyncFakeHandler(Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>> responder) =>
+        _responder = responder;
+
+    protected override Task<HttpResponseMessage> SendAsync(
+        HttpRequestMessage request, CancellationToken cancellationToken) => _responder(request, cancellationToken);
+}
+
+internal sealed class TrackingWorkspaceFiles : IWorkspaceFiles
+{
+    private readonly IWorkspaceFiles _inner;
+    private readonly Func<bool> _leaseHeld;
+
+    internal TrackingWorkspaceFiles(IWorkspaceFiles inner, Func<bool> leaseHeld)
+    {
+        _inner = inner;
+        _leaseHeld = leaseHeld;
+    }
+
+    internal List<(string Operation, bool LeaseHeld)> Operations { get; } = [];
+    internal Func<string, object?, Task>? BeforeWriteJson { get; set; }
+    public string RootDirectory => _inner.RootDirectory;
+
+    private void Track(string operation) => Operations.Add((operation, _leaseHeld()));
+
+    public Task<(string Directory, IReadOnlyList<WorkspaceEntry> Entries)> ListAsync(
+        string path = "", CancellationToken ct = default) => _inner.ListAsync(path, ct);
+    public Task<string> ReadTextAsync(string path, CancellationToken ct = default) => _inner.ReadTextAsync(path, ct);
+    public Task<byte[]> ReadBytesAsync(string path, CancellationToken ct = default) => _inner.ReadBytesAsync(path, ct);
+
+    public async Task WriteBytesAsync(string path, byte[] content, bool exclusive = false, CancellationToken ct = default)
+    {
+        Track("write:" + path);
+        await _inner.WriteBytesAsync(path, content, exclusive, ct);
+    }
+
+    public Task<T> ReadJsonAsync<T>(string path, CancellationToken ct = default)
+    {
+        Track("read:" + path);
+        return _inner.ReadJsonAsync<T>(path, ct);
+    }
+
+    public Task WriteAsync(string path, string content, bool exclusive = false, CancellationToken ct = default)
+    {
+        Track("write:" + path);
+        return _inner.WriteAsync(path, content, exclusive, ct);
+    }
+
+    public async Task WriteJsonAsync<T>(string path, T data, bool exclusive = false, CancellationToken ct = default)
+    {
+        Track("write:" + path);
+        if (BeforeWriteJson is not null) await BeforeWriteJson(path, data);
+        await _inner.WriteJsonAsync(path, data, exclusive, ct);
+    }
+
+    public Task RenameAsync(string path, string target, CancellationToken ct = default)
+    {
+        Track("rename:" + path + "->" + target);
+        return _inner.RenameAsync(path, target, ct);
+    }
+
+    public Task RemoveAsync(string path, bool recursive = false, CancellationToken ct = default) =>
+        _inner.RemoveAsync(path, recursive, ct);
+    public Task MkdirAsync(string path, CancellationToken ct = default) => _inner.MkdirAsync(path, ct);
+}
+
+internal sealed class ControlledWebSocketServer : IAsyncDisposable
+{
+    private readonly HttpListener _listener;
+    private readonly Task _serverTask;
+    private readonly TaskCompletionSource _dispose = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private WebSocket? _socket;
+
+    private ControlledWebSocketServer(string baseUrl)
+    {
+        BaseUrl = baseUrl;
+        _listener = new HttpListener();
+        _listener.Prefixes.Add(baseUrl + "/");
+        _listener.Start();
+        _serverTask = Task.Run(RunAsync);
+    }
+
+    internal string BaseUrl { get; }
+    internal TaskCompletionSource Connected { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    internal static ControlledWebSocketServer Start()
+    {
+        var probe = new System.Net.Sockets.TcpListener(IPAddress.Loopback, 0);
+        probe.Start();
+        var port = ((IPEndPoint)probe.LocalEndpoint).Port;
+        probe.Stop();
+        return new ControlledWebSocketServer($"http://127.0.0.1:{port}");
+    }
+
+    internal async Task SendExecutionSuccessAsync(string promptId)
+    {
+        if (_socket is null || _socket.State != WebSocketState.Open) return;
+        var json = $"{{\"type\":\"execution_success\",\"data\":{{\"prompt_id\":\"{promptId}\"}}}}";
+        try
+        {
+            await _socket.SendAsync(
+                new ArraySegment<byte>(Encoding.UTF8.GetBytes(json)),
+                WebSocketMessageType.Text,
+                endOfMessage: true,
+                CancellationToken.None);
+        }
+        catch (Exception error) when (error is WebSocketException or ObjectDisposedException or IOException)
+        {
+            // A correctly canceled client may already have closed its owned socket.
+        }
+    }
+
+    private async Task RunAsync()
+    {
+        try
+        {
+            var context = await _listener.GetContextAsync();
+            var accepted = await context.AcceptWebSocketAsync(null);
+            _socket = accepted.WebSocket;
+            Connected.TrySetResult();
+            await _dispose.Task;
+        }
+        catch (Exception error) when (error is HttpListenerException or ObjectDisposedException or WebSocketException)
+        {
+            Connected.TrySetException(error);
+        }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        _dispose.TrySetResult();
+        try
+        {
+            if (_socket?.State == WebSocketState.Open)
+                await _socket.CloseOutputAsync(WebSocketCloseStatus.NormalClosure, "test complete", CancellationToken.None);
+        }
+        catch (Exception error) when (error is WebSocketException or ObjectDisposedException or IOException)
+        {
+        }
+        _socket?.Dispose();
+        _listener.Stop();
+        await _serverTask.WaitAsync(TimeSpan.FromSeconds(2));
     }
 }
