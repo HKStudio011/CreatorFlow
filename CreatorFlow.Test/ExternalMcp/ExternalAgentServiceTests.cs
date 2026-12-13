@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Net.Http.Headers;
 using System.Runtime.CompilerServices;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -92,6 +93,67 @@ public sealed class ExternalAgentServiceTests
 
             await Task.CompletedTask;
         }
+    }
+
+    [Fact]
+    public async Task Host_StartAgentTask_SchemaAndOfficialCallPassSelectedSkills()
+    {
+        await using var harness = new Harness((_, _, ct) => TextStream("done", ct));
+        await harness.CreateProjectAsync("project-a");
+        await harness.SeedSkillAsync("project-a", "canvas-skill", ["create_text_node"]);
+        await harness.SeedSkillAsync("project-a", "memory-skill", ["remember"]);
+        harness.AllowAgent("project-a", enabledSkillIds: ["canvas-skill", "memory-skill"]);
+        await using var host = new McpServerHost(
+            harness.SettingsStore, harness.Projects, harness.Automation, new McpCertificateManager(), allowEphemeralPort: true);
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        timeout.CancelAfter(TimeSpan.FromSeconds(15));
+        var endpoint = await host.StartAsync(timeout.Token);
+        Assert.NotNull(endpoint);
+        using var capture = new ToolsListCaptureHandler();
+        using var httpClient = new HttpClient(capture);
+        httpClient.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", ValidToken);
+        var transportOptions = new HttpClientTransportOptions
+        {
+            Endpoint = new Uri(endpoint.Url),
+            TransportMode = HttpTransportMode.StreamableHttp,
+            ConnectionTimeout = TimeSpan.FromSeconds(10),
+        };
+        await using var transport = new HttpClientTransport(
+            transportOptions, httpClient, loggerFactory: null, ownsHttpClient: false);
+        await using var client = await McpClient.CreateAsync(transport, cancellationToken: timeout.Token);
+
+        var tools = await client.ListToolsAsync(cancellationToken: timeout.Token);
+        var agentTool = Assert.Single(tools, tool => tool.Name == "start_agent_task");
+        var rawToolsList = Assert.IsType<string>(capture.RawToolsList);
+        var rawData = Assert.Single(
+            rawToolsList.Split('\n'), line => line.StartsWith("data:", StringComparison.Ordinal));
+        using var rawJson = JsonDocument.Parse(rawData["data:".Length..].TrimStart());
+        var rawTool = rawJson.RootElement.GetProperty("result").GetProperty("tools").EnumerateArray()
+            .Single(tool => tool.GetProperty("name").GetString() == "start_agent_task");
+        var rawSchema = rawTool.GetProperty("inputSchema");
+        TestContext.Current.TestOutputHelper?.WriteLine($"Raw start_agent_task schema: {rawSchema.GetRawText()}");
+        AssertAgentSkillSchema(rawSchema);
+        AssertAgentSkillSchema(agentTool.JsonSchema);
+
+        var called = await client.CallToolAsync(
+            "start_agent_task",
+            new Dictionary<string, object?>
+            {
+                ["projectName"] = "project-a",
+                ["task"] = "inspect",
+                ["skillIds"] = new[] { "canvas-skill" },
+            },
+            cancellationToken: timeout.Token);
+
+        Assert.NotEqual(true, called.IsError);
+        var resultText = Assert.IsType<TextContentBlock>(Assert.Single(called.Content)).Text ?? "";
+        var task = await harness.WaitForTerminalAsync("project-a", ParseTaskId(resultText));
+        Assert.Equal(ExternalTaskStatus.Done, task.Status);
+        var request = Assert.Single(harness.Chat.Requests);
+        Assert.Contains(request.Options!.Tools!, tool => tool.Name == "create_text_node");
+        Assert.DoesNotContain(request.Options.Tools!, tool => tool.Name == "remember");
+        var session = await new AgentSessionStore(harness.Files("project-a")).LoadAsync(task.SessionId!);
+        Assert.Equal("canvas-skill", Assert.Single(session.EnabledSkillIds));
     }
 
     [Fact]
@@ -544,6 +606,27 @@ public sealed class ExternalAgentServiceTests
         }
     }
 
+    private static void AssertAgentSkillSchema(JsonElement schema)
+    {
+        var properties = schema.GetProperty("properties");
+        Assert.True(
+            properties.TryGetProperty("skillIds", out var skillIds),
+            $"start_agent_task schema does not contain skillIds: {schema.GetRawText()}");
+        AssertJsonType(skillIds.GetProperty("type"), "array");
+        AssertJsonType(skillIds.GetProperty("items").GetProperty("type"), "string");
+        Assert.DoesNotContain(
+            schema.GetProperty("required").EnumerateArray(),
+            required => required.GetString() == "skillIds");
+    }
+
+    private static void AssertJsonType(JsonElement type, string expected)
+    {
+        if (type.ValueKind == JsonValueKind.String)
+            Assert.Equal(expected, type.GetString());
+        else
+            Assert.Contains(type.EnumerateArray(), item => item.GetString() == expected);
+    }
+
     private static string ParseTaskId(string json)
     {
         using var document = JsonDocument.Parse(json);
@@ -566,6 +649,31 @@ public sealed class ExternalAgentServiceTests
     }
 
     private sealed record ChatRequest(IReadOnlyList<ChatMessage> Messages, ChatOptions? Options);
+
+    private sealed class ToolsListCaptureHandler : DelegatingHandler
+    {
+        public ToolsListCaptureHandler()
+            : base(new HttpClientHandler()) { }
+
+        public string? RawToolsList { get; private set; }
+
+        protected override async Task<HttpResponseMessage> SendAsync(
+            HttpRequestMessage request,
+            CancellationToken cancellationToken)
+        {
+            var isToolsList = request.Content is not null &&
+                (await request.Content.ReadAsStringAsync(cancellationToken)).Contains(
+                    "\"tools/list\"", StringComparison.Ordinal);
+            var response = await base.SendAsync(request, cancellationToken);
+            if (isToolsList)
+            {
+                await response.Content.LoadIntoBufferAsync(cancellationToken);
+                RawToolsList = await response.Content.ReadAsStringAsync(cancellationToken);
+            }
+
+            return response;
+        }
+    }
 
     private sealed class FakeChatClient(
         Func<IReadOnlyList<ChatMessage>, ChatOptions?, CancellationToken,

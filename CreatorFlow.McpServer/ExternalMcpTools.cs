@@ -221,7 +221,7 @@ public sealed class ExternalMcpTools
     public async Task<string> StartAgentTaskAsync(
         [Description("Exact project name")] string projectName,
         [Description("Direct task, at most 32,000 characters")] string task,
-        [Description("Optional existing skill ids explicitly enabled for this project")] IEnumerable<string>? skillIds = null,
+        [Description("Optional existing skill ids explicitly enabled for this project")] string[]? skillIds = null,
         CancellationToken cancellationToken = default) =>
         await ExecuteAsync(
             "start_agent_task",
