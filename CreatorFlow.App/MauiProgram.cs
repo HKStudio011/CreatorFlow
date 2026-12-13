@@ -40,6 +40,7 @@ namespace CreatorFlow.App
             builder.Services.AddSingleton<McpServerSettingsStore>();
             builder.Services.AddSingleton<McpServerHost>();
             builder.Services.AddSingleton<McpConfigurationStore>();
+            builder.Services.AddSingleton<McpServerSettingsCoordinator>();
             builder.Services.AddSingleton<McpConnectionManager>();
             builder.Services.AddSingleton<McpToolGateway>();
 

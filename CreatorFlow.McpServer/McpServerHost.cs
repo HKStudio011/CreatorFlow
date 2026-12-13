@@ -250,7 +250,7 @@ public sealed class McpServerHost : IAsyncDisposable
     /// <inheritdoc />
     public ValueTask DisposeAsync() => new(StopAsync());
 
-    private void SetObserved(McpServerHostState state, McpEndpoint? endpoint)
+    internal void SetObserved(McpServerHostState state, McpEndpoint? endpoint)
     {
         lock (_observedSync)
         {

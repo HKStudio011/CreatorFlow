@@ -10,6 +10,10 @@ public sealed class McpConfigurationStore
     private readonly AppSettings _settings;
     private readonly object _sync = new();
 
+    internal object SyncRoot => _sync;
+
+    internal AppSettings Settings => _settings;
+
     /// <summary>Binds the store to application settings. Settings with a path are saved after each mutation.</summary>
     public McpConfigurationStore(AppSettings settings)
     {
@@ -108,10 +112,28 @@ public sealed class McpConfigurationStore
 
     private void Commit(List<McpServerDefinition> candidate)
     {
-        if (candidate.Count > MaximumServers)
+        var normalized = PrepareCandidate(candidate);
+        var original = _settings.McpServers;
+        _settings.McpServers = normalized;
+        try
+        {
+            if (!string.IsNullOrEmpty(_settings.SettingsPath)) _settings.Save();
+        }
+        catch
+        {
+            _settings.McpServers = original;
+            throw;
+        }
+    }
+
+    internal List<McpServerDefinition> PrepareCandidate(IEnumerable<McpServerDefinition> candidate)
+    {
+        ArgumentNullException.ThrowIfNull(candidate);
+        var requested = candidate.ToList();
+        if (requested.Count > MaximumServers)
             throw new ArgumentException("CreatorFlow cannot configure more than 16 MCP servers.", nameof(candidate));
 
-        var normalized = candidate.Select(Clone).ToList();
+        var normalized = requested.Select(Clone).ToList();
         var serverIds = new HashSet<string>(StringComparer.Ordinal);
         var enabledToolCount = 0;
         foreach (var server in normalized)
@@ -127,17 +149,7 @@ public sealed class McpConfigurationStore
         if (enabledToolCount > MaximumEnabledTools)
             throw new ArgumentException("CreatorFlow cannot save more than 256 enabled MCP tool preferences.", nameof(candidate));
 
-        var original = _settings.McpServers;
-        _settings.McpServers = normalized;
-        try
-        {
-            if (!string.IsNullOrEmpty(_settings.SettingsPath)) _settings.Save();
-        }
-        catch
-        {
-            _settings.McpServers = original;
-            throw;
-        }
+        return normalized;
     }
 
     private List<McpServerDefinition> Snapshot()

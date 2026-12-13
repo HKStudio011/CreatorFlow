@@ -9,6 +9,7 @@
 @inject AppSettings Settings
 @inject McpServerHost Host
 @inject McpServerSettingsStore SettingsStore
+@inject McpServerSettingsCoordinator SettingsCoordinator
 @inject McpConfigurationStore ConfigurationStore
 @inject McpConnectionManager ConnectionManager
 @inject ProjectStore ProjectStore
@@ -354,7 +355,7 @@
                                 var blocked = kind == McpExternalExecutionKind.ProcessExecution;
                                 var clientEnabled = IsExternalToolEnabled(row.ServerId, tool.ExposedId, ClientPolicy);
                                 var externalEnabled = IsExternalToolEnabled(row.ServerId, tool.ExposedId, ExternalPolicy);
-                                <div class="mcp-external-tool-row" role="row" data-tool-row="@tool.ExposedId" @key="tool.ExposedId">
+                                <div class="mcp-external-tool-row" role="row" data-tool-row="@DomKey(tool.ExposedId)" @key="tool.ExposedId">
                                     <div class="mcp-external-tool-copy" role="cell">
                                         <code>@SafeDisplay(tool.ExposedId)</code>
                                         <span>@SafeDisplay(tool.Description)</span>
@@ -661,18 +662,18 @@
 
     private RenderFragment ExternalPolicyCheckbox(ExternalToolRow row, string policy, bool value, bool disabled) => builder =>
     {
-        var inputId = $"mcp-external-{row.ServerId}-{row.Descriptor.Tool.OriginalName}-{policy}";
+        var inputId = $"mcp-external-{DomKey($"{row.ServerId}\n{row.Descriptor.Tool.ExposedId}\n{policy}")}";
         builder.OpenElement(0, "div");
         builder.AddAttribute(1, "role", "cell");
         builder.AddAttribute(2, "class", "mcp-external-policy-cell");
         builder.OpenElement(3, "input");
         builder.AddAttribute(4, "id", inputId);
         builder.AddAttribute(5, "type", "checkbox");
-        builder.AddAttribute(6, "data-tool-id", row.Descriptor.Tool.ExposedId);
+        builder.AddAttribute(6, "data-tool-key", DomKey(row.Descriptor.Tool.ExposedId));
         builder.AddAttribute(7, "data-policy", policy);
         builder.AddAttribute(8, "checked", value && row.Descriptor.ExecutionKind != McpExternalExecutionKind.ProcessExecution);
         builder.AddAttribute(9, "disabled", disabled);
-        builder.AddAttribute(10, "aria-label", $"{policy} access cho {row.Descriptor.Tool.ExposedId}");
+        builder.AddAttribute(10, "aria-label", $"{policy} access cho {SafeDisplay(row.Descriptor.Tool.ExposedId)}");
         builder.AddAttribute(11, "onchange", EventCallback.Factory.Create<ChangeEventArgs>(
             this, args => SetExternalTool(row.ServerId, row.Descriptor, policy, args)));
         builder.CloseElement();
@@ -773,11 +774,17 @@
         try
         {
             RemoveBlockedExternalGrants();
-            McpServerSettingsValidator.ValidateAndNormalize(_draft);
-            foreach (var server in _externalServers) McpServerValidator.ValidateAndNormalize(server);
+            try
+            {
+                SettingsCoordinator.Save(_draft, _externalServers);
+            }
+            catch
+            {
+                _draft = SettingsStore.Get();
+                _externalServers = ConfigurationStore.List().ToList();
+                throw;
+            }
 
-            foreach (var server in _externalServers) ConfigurationStore.Save(server);
-            SettingsStore.Save(_draft);
             _draft = SettingsStore.Get();
             _externalServers = ConfigurationStore.List().ToList();
             _persistedProjectCount = _draft.Projects.Count;
@@ -1010,6 +1017,9 @@
     private void RebuildRedactor() => _redactor = new McpRedactor(_secretValues);
 
     private string SafeDisplay(string? value) => _redactor.Redact(value) ?? string.Empty;
+
+    private static string DomKey(string value) =>
+        Convert.ToHexString(SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(value))).ToLowerInvariant();
 
     private static bool IsChecked(ChangeEventArgs args) =>
         args.Value is bool value ? value : bool.TryParse(args.Value?.ToString(), out value) && value;

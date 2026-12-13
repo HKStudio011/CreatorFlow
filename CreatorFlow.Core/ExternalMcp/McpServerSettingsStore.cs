@@ -10,6 +10,10 @@ public sealed class McpServerSettingsStore
     private readonly AppSettings _settings;
     private readonly object _sync = new();
 
+    internal object SyncRoot => _sync;
+
+    internal AppSettings Settings => _settings;
+
     /// <summary>Binds the store to application settings. Mutations save settings that have a path.</summary>
     public McpServerSettingsStore(AppSettings settings)
     {
@@ -29,12 +33,16 @@ public sealed class McpServerSettingsStore
     {
         ArgumentNullException.ThrowIfNull(settings);
         lock (_sync)
-        {
-            var candidate = Clone(settings);
-            if (string.IsNullOrWhiteSpace(candidate.Token)) candidate.Token = GenerateToken();
-            McpServerSettingsValidator.ValidateAndNormalize(candidate);
-            Commit(candidate);
-        }
+            Commit(PrepareCandidate(settings));
+    }
+
+    internal McpServerSettings PrepareCandidate(McpServerSettings settings)
+    {
+        ArgumentNullException.ThrowIfNull(settings);
+        var candidate = Clone(settings);
+        if (string.IsNullOrWhiteSpace(candidate.Token)) candidate.Token = GenerateToken();
+        McpServerSettingsValidator.ValidateAndNormalize(candidate);
+        return candidate;
     }
 
     /// <summary>Generates and persists a new 32-byte base64url token, immediately replacing the old token.</summary>
