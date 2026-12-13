@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using CreatorFlow.Core.ExternalMcp;
 using ModelContextProtocol.Client;
 
 namespace CreatorFlow.Core.Mcp;
@@ -103,10 +104,17 @@ public sealed class McpConnectionManager : IAsyncDisposable
             }
 
             var connection = await ConnectAndListAsync(server, cancellationToken).ConfigureAwait(false);
+            var descriptors = CreateDescriptors(server, connection.Tools);
+            var byOriginalName = descriptors.ToDictionary(
+                descriptor => descriptor.OriginalName, StringComparer.Ordinal);
             return new McpDiscoveryResult
             {
                 ServerId = serverId,
-                Tools = CreateDescriptors(server, connection.Tools),
+                Tools = descriptors,
+                ExternalTools = connection.Tools.Select(tool => new McpExternalToolDescriptor(
+                        byOriginalName[tool.ProtocolTool.Name], ExternalMcpToolPolicy.Classify(tool)))
+                    .OrderBy(tool => tool.Tool.ExposedId, StringComparer.Ordinal)
+                    .ToArray(),
             };
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)

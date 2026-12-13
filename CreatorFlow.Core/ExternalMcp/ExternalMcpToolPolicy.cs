@@ -15,6 +15,13 @@ public enum McpExternalExecutionKind
     ProcessExecution,
 }
 
+/// <summary>Pairs a discovered tool with the fail-closed external execution classification.</summary>
+/// <param name="Tool">Stable descriptor exposed by the shared discovery pipeline.</param>
+/// <param name="ExecutionKind">Classification derived from the original protocol tool.</param>
+public sealed record McpExternalToolDescriptor(
+    McpToolDescriptor Tool,
+    McpExternalExecutionKind ExecutionKind);
+
 /// <summary>Signals a sanitized external MCP policy denial.</summary>
 public sealed class ExternalMcpToolDeniedException : UnauthorizedAccessException
 {

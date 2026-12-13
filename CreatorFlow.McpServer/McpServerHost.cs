@@ -28,8 +28,23 @@ public sealed class McpServerHost : IAsyncDisposable
     private readonly McpCertificateManager _certificateManager;
     private readonly bool _allowEphemeralPort;
     private readonly SemaphoreSlim _lifecycleSync = new(1, 1);
+    private readonly object _observedSync = new();
     private WebApplication? _application;
     private X509Certificate2? _certificate;
+    private McpServerHostState _observedState;
+    private McpEndpoint? _observedEndpoint;
+
+    /// <summary>Last observed lifecycle; never inferred from the Enabled setting.</summary>
+    public McpServerHostState ObservedState
+    {
+        get { lock (_observedSync) return _observedState; }
+    }
+
+    /// <summary>Actual bound endpoint, or null until a listener has successfully bound.</summary>
+    public McpEndpoint? ObservedEndpoint
+    {
+        get { lock (_observedSync) return _observedEndpoint; }
+    }
 
     /// <summary>Creates the production host using the application's shared project and automation services.</summary>
     public McpServerHost(
@@ -90,9 +105,15 @@ public sealed class McpServerHost : IAsyncDisposable
         await _lifecycleSync.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
+            SetObserved(McpServerHostState.Starting, endpoint: null);
             await StopCoreAsync().ConfigureAwait(false);
             var settings = _settingsStore.Get();
-            if (!settings.Enabled) return null;
+            if (!settings.Enabled)
+            {
+                SetObserved(McpServerHostState.Stopped, endpoint: null);
+                return null;
+            }
+
             McpServerSettingsValidator.ValidateAndNormalize(settings, _allowEphemeralPort);
             var bindAddress = IPAddress.Parse(settings.BindAddress);
 
@@ -182,8 +203,10 @@ public sealed class McpServerHost : IAsyncDisposable
                     bindAddress.ToString(), boundUri.Port, "/mcp").Uri;
                 _application = application;
                 _certificate = certificate;
-                return new McpEndpoint(
+                var endpoint = new McpEndpoint(
                     endpointUri.AbsoluteUri, settings.AllowPrivateNetwork, fingerprint);
+                SetObserved(McpServerHostState.Listening, endpoint);
+                return endpoint;
             }
             catch
             {
@@ -191,6 +214,11 @@ public sealed class McpServerHost : IAsyncDisposable
                 certificate?.Dispose();
                 throw;
             }
+        }
+        catch
+        {
+            SetObserved(McpServerHostState.Error, endpoint: null);
+            throw;
         }
         finally
         {
@@ -204,7 +232,14 @@ public sealed class McpServerHost : IAsyncDisposable
         await _lifecycleSync.WaitAsync().ConfigureAwait(false);
         try
         {
+            SetObserved(McpServerHostState.Stopping, endpoint: null);
             await StopCoreAsync().ConfigureAwait(false);
+            SetObserved(McpServerHostState.Stopped, endpoint: null);
+        }
+        catch
+        {
+            SetObserved(McpServerHostState.Error, endpoint: null);
+            throw;
         }
         finally
         {
@@ -214,6 +249,15 @@ public sealed class McpServerHost : IAsyncDisposable
 
     /// <inheritdoc />
     public ValueTask DisposeAsync() => new(StopAsync());
+
+    private void SetObserved(McpServerHostState state, McpEndpoint? endpoint)
+    {
+        lock (_observedSync)
+        {
+            _observedState = state;
+            _observedEndpoint = endpoint;
+        }
+    }
 
     private async Task StopCoreAsync()
     {

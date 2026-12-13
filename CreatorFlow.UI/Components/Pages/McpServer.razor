@@ -1,0 +1,1072 @@
+@page "/mcp-server"
+@using System.Globalization
+@using System.Security.Cryptography
+@using CreatorFlow.Core.ExternalMcp
+@using CreatorFlow.Core.Mcp
+@using CreatorFlow.Core.Skills
+@using CreatorFlow.Core.Workspace
+@using CreatorFlow.McpServer
+@inject AppSettings Settings
+@inject McpServerHost Host
+@inject McpServerSettingsStore SettingsStore
+@inject McpConfigurationStore ConfigurationStore
+@inject McpConnectionManager ConnectionManager
+@inject ProjectStore ProjectStore
+@implements IDisposable
+
+<div class="mcp-server-page" aria-busy="@(_busy || _healthBusy)">
+    <header class="mcp-server-header">
+        <div>
+            <h1>MCP server</h1>
+            <p>Quyền truy cập từ agent bên ngoài vào workspace. Mọi quyền mới đều bắt đầu ở trạng thái tắt.</p>
+        </div>
+        <button id="mcp-apply-settings" class="cf-btn-primary" type="button"
+                @onclick="ApplySettingsAsync" disabled="@_busy">
+            Áp dụng thay đổi
+        </button>
+    </header>
+
+    @if (!string.IsNullOrWhiteSpace(_error))
+    {
+        <p class="mcp-server-message mcp-server-error" role="alert">@_error</p>
+    }
+    @if (!string.IsNullOrWhiteSpace(_notice))
+    {
+        <p class="mcp-server-message mcp-server-notice" role="status">@_notice</p>
+    }
+
+    @{
+        var observedState = Host.ObservedState;
+        var observedEndpoint = Host.ObservedEndpoint;
+    }
+    <section class="mcp-trust-rail @ObservedStateClass(observedState)" aria-label="Trạng thái trust boundary">
+        <div class="mcp-observed-state-wrap">
+            <span class="mcp-observed-dot" aria-hidden="true"></span>
+            <strong id="mcp-observed-state">@ObservedStateText(observedState)</strong>
+        </div>
+        <span class="mcp-rail-arrow" aria-hidden="true">→</span>
+        <div class="mcp-observed-endpoint-wrap">
+            <span>Endpoint quan sát</span>
+            <code id="mcp-observed-endpoint">
+                @(observedEndpoint?.Url ?? "Chưa có endpoint — listener chưa bind.")
+            </code>
+        </div>
+        <span class="mcp-rail-arrow" aria-hidden="true">→</span>
+        <div class="mcp-rail-fact">
+            <span>Xác thực</span>
+            <strong>Bearer required</strong>
+        </div>
+        <span class="mcp-rail-arrow" aria-hidden="true">→</span>
+        <div class="mcp-rail-fact">
+            <span>Project access</span>
+            <strong>@_persistedProjectCount project được cấp quyền</strong>
+        </div>
+        <div class="mcp-rail-actions">
+            <button id="mcp-health-test" type="button" class="cf-btn-secondary"
+                    @onclick="RunHealthCheckAsync"
+                    disabled="@(_busy || _healthBusy || observedState != McpServerHostState.Listening || observedEndpoint is null)">
+                @(_healthBusy ? "Đang kiểm tra…" : "Kiểm tra health")
+            </button>
+            <button id="mcp-stop-listener" type="button" class="cf-btn-secondary"
+                    @onclick="StopListenerAsync"
+                    disabled="@(_busy || _healthBusy || observedState != McpServerHostState.Listening)">
+                Dừng listener
+            </button>
+        </div>
+        @if (!string.IsNullOrWhiteSpace(observedEndpoint?.CertificateFingerprint))
+        {
+            <div class="mcp-certificate-pin">
+                <span>SHA-256 certificate pin</span>
+                <code>@observedEndpoint.CertificateFingerprint</code>
+            </div>
+        }
+    </section>
+    <div id="mcp-health-live" class="mcp-health-live" aria-live="polite" aria-atomic="true">
+        @if (!string.IsNullOrWhiteSpace(_healthResult))
+        {
+            <span id="mcp-health-result">@_healthResult</span>
+        }
+    </div>
+
+    <div class="mcp-server-workspace">
+        <aside class="mcp-connection-rail" aria-label="Kết nối, TLS và global tools">
+            <section class="mcp-rail-section" aria-labelledby="mcp-network-title">
+                <div class="mcp-section-heading">
+                    <h2 id="mcp-network-title">Kết nối &amp; TLS</h2>
+                    <p>Loopback HTTP là mặc định. Private network yêu cầu HTTPS, allowlist host/CIDR và chứng chỉ.</p>
+                </div>
+
+                <label class="mcp-toggle-row" for="mcp-server-enabled">
+                    <span>
+                        <strong>Cho phép listener</strong>
+                        <small>Trạng thái hiển thị chỉ đến từ socket đã quan sát.</small>
+                    </span>
+                    <input id="mcp-server-enabled" type="checkbox" checked="@_draft.Enabled"
+                           @onchange="args => _draft.Enabled = IsChecked(args)" disabled="@_busy" />
+                </label>
+
+                <label class="mcp-toggle-row" for="mcp-private-network">
+                    <span>
+                        <strong>Private network</strong>
+                        <small>Chỉ interface private được duyệt; wildcard/public bị từ chối.</small>
+                    </span>
+                    <input id="mcp-private-network" type="checkbox" checked="@_draft.AllowPrivateNetwork"
+                           @onchange="PrivateNetworkChanged" disabled="@_busy" />
+                </label>
+
+                <div class="mcp-field">
+                    <label for="mcp-server-bind">Bind address</label>
+                    <input id="mcp-server-bind" type="text" inputmode="decimal" value="@_draft.BindAddress"
+                           @onchange="args => _draft.BindAddress = args.Value?.ToString() ?? string.Empty"
+                           disabled="@_busy" spellcheck="false" />
+                </div>
+                <div class="mcp-field">
+                    <label for="mcp-server-port">Port</label>
+                    <input id="mcp-server-port" type="number" min="1" max="65535" value="@_draft.Port"
+                           @onchange="PortChanged" disabled="@_busy" />
+                </div>
+
+                @if (_draft.AllowPrivateNetwork)
+                {
+                    <div class="mcp-network-warning">
+                        Private network mở rộng trust boundary. Chỉ cấp host và CIDR của thiết bị bạn kiểm soát.
+                    </div>
+                    <div class="mcp-field">
+                        <label for="mcp-allowed-hosts">Allowed hosts <span>(mỗi dòng một host/IP)</span></label>
+                        <textarea id="mcp-allowed-hosts" rows="3" value="@JoinLines(_draft.AllowedHosts)"
+                                  @onchange="args => _draft.AllowedHosts = SplitLines(args.Value)"
+                                  disabled="@_busy" spellcheck="false"></textarea>
+                    </div>
+                    <div class="mcp-field">
+                        <label for="mcp-allowed-cidrs">Allowed client CIDRs <span>(mỗi dòng một dải)</span></label>
+                        <textarea id="mcp-allowed-cidrs" rows="3" value="@JoinLines(_draft.AllowedClientCidrs)"
+                                  @onchange="args => _draft.AllowedClientCidrs = SplitLines(args.Value)"
+                                  disabled="@_busy" spellcheck="false"></textarea>
+                    </div>
+                    <div class="mcp-field">
+                        <label for="mcp-tls-path">TLS PFX certificate path</label>
+                        <input id="mcp-tls-path" type="text" value="@_draft.TlsCertificatePath"
+                               @onchange="args => _draft.TlsCertificatePath = args.Value?.ToString()"
+                               disabled="@_busy" spellcheck="false" />
+                    </div>
+                    <div class="mcp-field">
+                        <label for="mcp-tls-password">TLS certificate password</label>
+                        <div class="mcp-secret-control">
+                            <input id="mcp-tls-password" type="@(_revealTls ? "text" : "password")"
+                                   value="@(_revealTls ? _draft.TlsCertificatePassword : MaskSecret(_draft.TlsCertificatePassword))"
+                                   readonly="@(!_revealTls)" autocomplete="off"
+                                   @onchange="TlsPasswordChanged" disabled="@_busy" />
+                            <button id="mcp-reveal-tls" type="button" class="cf-btn-secondary"
+                                    @onclick="() => _revealTls = !_revealTls" aria-pressed="@_revealTls">
+                                @(_revealTls ? "Ẩn" : "Hiện")
+                            </button>
+                        </div>
+                        <small>Hiện để xem hoặc sửa. Giá trị không xuất hiện trong thông báo hay audit.</small>
+                    </div>
+                }
+
+                <div class="mcp-field mcp-token-field">
+                    <label for="mcp-server-token">Bearer token</label>
+                    <div class="mcp-secret-control">
+                        <input id="mcp-server-token" type="@(_revealToken ? "text" : "password")"
+                               value="@(_revealToken ? _draft.Token : MaskSecret(_draft.Token))"
+                               readonly="true" autocomplete="off" aria-describedby="mcp-token-help" />
+                        <button id="mcp-reveal-token" type="button" class="cf-btn-secondary"
+                                @onclick="() => _revealToken = !_revealToken" aria-pressed="@_revealToken">
+                            @(_revealToken ? "Ẩn" : "Hiện")
+                        </button>
+                    </div>
+                    <small id="mcp-token-help">Token được sinh ngẫu nhiên. Chỉ hiện khi bạn chủ động yêu cầu.</small>
+                </div>
+                <button id="mcp-rotate-token" type="button" class="cf-btn-danger"
+                        @onclick="RequestRotateToken" disabled="@_busy">
+                    Rotate token
+                </button>
+                @if (_confirmRotate)
+                {
+                    <div class="mcp-rotate-confirmation" role="group" aria-labelledby="mcp-rotate-title">
+                        <strong id="mcp-rotate-title">Thu hồi token hiện tại?</strong>
+                        <p>Token cũ bị từ chối ngay sau rotate. Cập nhật mọi client đang dùng token đó.</p>
+                        <div>
+                            <button id="mcp-confirm-rotate" type="button" class="cf-btn-danger" @onclick="ConfirmRotateToken">
+                                Xác nhận rotate
+                            </button>
+                            <button id="mcp-cancel-rotate" type="button" class="cf-btn-secondary" @onclick="() => _confirmRotate = false">
+                                Hủy
+                            </button>
+                        </div>
+                    </div>
+                }
+            </section>
+
+            <section class="mcp-rail-section" aria-labelledby="mcp-global-tools-title">
+                <div class="mcp-section-heading">
+                    <h2 id="mcp-global-tools-title">Global exposed tools</h2>
+                    <p>Allowlist toàn cục vẫn phải giao với quyền project và policy từng tool.</p>
+                </div>
+                <div class="mcp-global-tool-list">
+                    @foreach (var tool in GlobalToolCatalog)
+                    {
+                        var inputId = $"mcp-global-{tool.Id}";
+                        <div class="mcp-global-tool-row" @key="tool.Id">
+                            <input id="@inputId" type="checkbox" data-global-tool="@tool.Id"
+                                   checked="@IsGlobalToolEnabled(tool.Id)"
+                                   @onchange="args => SetGlobalTool(tool.Id, args)" disabled="@_busy" />
+                            <label for="@inputId">
+                                <code>@tool.Id</code>
+                                <span>@tool.Description</span>
+                                @if (tool.Destructive)
+                                {
+                                    <small class="mcp-destructive-warning"><strong>Destructive:</strong> chỉ bật khi client bên ngoài cần thay đổi dữ liệu.</small>
+                                }
+                            </label>
+                        </div>
+                    }
+                </div>
+            </section>
+        </aside>
+
+        <div class="mcp-server-content">
+            <section class="mcp-server-section" aria-labelledby="mcp-projects-title">
+                <div class="mcp-section-heading">
+                    <h2 id="mcp-projects-title">Project access matrix</h2>
+                    <p>Thêm project chỉ tạo draft deny-all. Quyền chỉ được lưu sau khi bạn chọn và áp dụng.</p>
+                </div>
+                <div class="mcp-add-project">
+                    <div class="mcp-field">
+                        <label for="mcp-add-project-select">Project trong workspace</label>
+                        <select id="mcp-add-project-select" value="@_selectedProjectName"
+                                @onchange="args => _selectedProjectName = args.Value?.ToString() ?? string.Empty"
+                                disabled="@_busy">
+                            <option value="">Chọn project để cấp quyền</option>
+                            @foreach (var project in AvailableProjects)
+                            {
+                                <option value="@project.Name">@project.Name</option>
+                            }
+                        </select>
+                    </div>
+                    <button id="mcp-add-project" type="button" class="cf-btn-secondary"
+                            @onclick="AddProjectAsync" disabled="@(_busy || string.IsNullOrWhiteSpace(_selectedProjectName))">
+                        Thêm project
+                    </button>
+                </div>
+
+                @if (_draft.Projects.Count == 0)
+                {
+                    <div class="mcp-server-empty">
+                        <strong>Chưa có project nào được cấp quyền.</strong>
+                        <p>Chọn một project ở trên, thêm vào matrix rồi bật tối thiểu Read trước khi cấp các quyền khác.</p>
+                    </div>
+                }
+                else
+                {
+                    <div class="mcp-project-list">
+                        @for (var projectIndex = 0; projectIndex < _draft.Projects.Count; projectIndex++)
+                        {
+                            var project = _draft.Projects[projectIndex];
+                            <article class="mcp-project-row" @key="project.ProjectName">
+                                <header>
+                                    <div>
+                                        <h3>@project.ProjectName</h3>
+                                        <p>Read là tiền đề của mọi project tool; Agent và write categories cần Read + Write.</p>
+                                    </div>
+                                    <button type="button" class="mcp-icon-button" aria-label="@($"Gỡ quyền project {project.ProjectName}")"
+                                            @onclick="() => RemoveProject(project.ProjectName)" disabled="@_busy">
+                                        Gỡ quyền
+                                    </button>
+                                </header>
+                                <div class="mcp-permission-grid">
+                                    @ProjectPermissionCheckbox(projectIndex, "read", "Read", project.Read)
+                                    @ProjectPermissionCheckbox(projectIndex, "write", "Write", project.Write)
+                                    @ProjectPermissionCheckbox(projectIndex, "agent", "Agent", project.Agent)
+                                    @ProjectPermissionCheckbox(projectIndex, "delegation", "Delegation", project.Delegation)
+                                    @ProjectPermissionCheckbox(projectIndex, "media", "Media", project.Media)
+                                    @ProjectPermissionCheckbox(projectIndex, "timeline", "Timeline", project.Timeline)
+                                    @ProjectPermissionCheckbox(projectIndex, "external", "External MCP", project.ExternalMcp)
+                                </div>
+                                <fieldset class="mcp-skill-list" disabled="@(_busy || !project.Agent)">
+                                    <legend>Enabled skills <span>(yêu cầu Agent)</span></legend>
+                                    @if (SkillsFor(project.ProjectName).Count == 0)
+                                    {
+                                        <p>Project không có skill hợp lệ để cấp.</p>
+                                    }
+                                    else
+                                    {
+                                        @for (var skillIndex = 0; skillIndex < SkillsFor(project.ProjectName).Count; skillIndex++)
+                                        {
+                                            var skill = SkillsFor(project.ProjectName)[skillIndex];
+                                            var skillId = $"mcp-project-{projectIndex}-skill-{skillIndex}";
+                                            <div>
+                                                <input id="@skillId" type="checkbox"
+                                                       checked="@project.EnabledSkillIds.Contains(skill.Id, StringComparer.Ordinal)"
+                                                       @onchange="args => SetProjectSkill(project, skill.Id, args)" />
+                                                <label for="@skillId" title="@skill.Description">@skill.Name <code>@skill.Id</code></label>
+                                            </div>
+                                        }
+                                    }
+                                </fieldset>
+                            </article>
+                        }
+                    </div>
+                }
+            </section>
+
+            <section class="mcp-server-section" aria-labelledby="mcp-external-tools-title">
+                <div class="mcp-section-heading">
+                    <h2 id="mcp-external-tools-title">External MCP tools</h2>
+                    <p>Client = tool dùng trong CreatorFlow; External = cho phép qua server; Destructive là grant riêng bắt buộc cho tool ghi/xóa.</p>
+                </div>
+                @if (_externalServers.Count == 0)
+                {
+                    <div class="mcp-server-empty">
+                        <strong>Chưa có external MCP server.</strong>
+                        <p>Cấu hình server ở trang MCP trước, sau đó quay lại để cấp từng tool.</p>
+                    </div>
+                }
+                else
+                {
+                    @if (_discoveryErrors.Count > 0)
+                    {
+                        <div class="mcp-discovery-errors" aria-live="polite">
+                            @foreach (var discoveryError in _discoveryErrors)
+                            {
+                                <p>@discoveryError</p>
+                            }
+                        </div>
+                    }
+                    @if (_externalToolRows.Count == 0)
+                    {
+                        <p class="mcp-inline-empty">Không có tool đã khám phá từ server đang enabled.</p>
+                    }
+                    else
+                    {
+                        <div class="mcp-external-table" role="table" aria-label="External MCP tool permissions">
+                            <div class="mcp-external-table-head" role="row">
+                                <span role="columnheader">Tool</span>
+                                <span role="columnheader">Client</span>
+                                <span role="columnheader">External</span>
+                                <span role="columnheader">Destructive</span>
+                            </div>
+                            @foreach (var row in _externalToolRows)
+                            {
+                                var tool = row.Descriptor.Tool;
+                                var kind = row.Descriptor.ExecutionKind;
+                                var blocked = kind == McpExternalExecutionKind.ProcessExecution;
+                                var clientEnabled = IsExternalToolEnabled(row.ServerId, tool.ExposedId, ClientPolicy);
+                                var externalEnabled = IsExternalToolEnabled(row.ServerId, tool.ExposedId, ExternalPolicy);
+                                <div class="mcp-external-tool-row" role="row" data-tool-row="@tool.ExposedId" @key="tool.ExposedId">
+                                    <div class="mcp-external-tool-copy" role="cell">
+                                        <code>@SafeDisplay(tool.ExposedId)</code>
+                                        <span>@SafeDisplay(tool.Description)</span>
+                                        @if (blocked)
+                                        {
+                                            <small class="mcp-process-blocked">Bị chặn process execution — không thể bật bằng bất kỳ grant nào.</small>
+                                        }
+                                        else if (kind == McpExternalExecutionKind.Destructive)
+                                        {
+                                            <small class="mcp-destructive-warning"><strong>Destructive:</strong> tool có thể ghi, xóa hoặc thay đổi dữ liệu bên ngoài.</small>
+                                        }
+                                    </div>
+                                    @ExternalPolicyCheckbox(row, ClientPolicy, clientEnabled, blocked || _busy)
+                                    @ExternalPolicyCheckbox(row, ExternalPolicy, externalEnabled, blocked || !clientEnabled || _busy)
+                                    @ExternalPolicyCheckbox(row, DestructivePolicy,
+                                        IsExternalToolEnabled(row.ServerId, tool.ExposedId, DestructivePolicy),
+                                        blocked || kind != McpExternalExecutionKind.Destructive || !clientEnabled || !externalEnabled || _busy)
+                                </div>
+                            }
+                        </div>
+                    }
+                }
+            </section>
+
+            <section class="mcp-server-section" aria-labelledby="mcp-audit-title">
+                <div class="mcp-section-heading mcp-section-heading-row">
+                    <div>
+                        <h2 id="mcp-audit-title">Recent calls</h2>
+                        <p>20 lần gọi mới nhất trên toàn workspace; mọi preview được redact lại trước khi hiển thị.</p>
+                    </div>
+                    <button type="button" class="cf-btn-secondary" @onclick="LoadRecentCallsAsync" disabled="@_busy">Tải lại</button>
+                </div>
+                @if (!string.IsNullOrWhiteSpace(_auditError))
+                {
+                    <p class="mcp-server-error" role="alert">@_auditError</p>
+                }
+                @if (_audits.Count == 0)
+                {
+                    <p class="mcp-inline-empty">Chưa có external MCP call nào được ghi audit.</p>
+                }
+                else
+                {
+                    <div class="mcp-audit-list">
+                        @foreach (var audit in _audits)
+                        {
+                            <article class="mcp-external-audit-row" @key="audit.Id">
+                                <header>
+                                    <div>
+                                        <code>@SafeDisplay(audit.Tool)</code>
+                                        <span>@SafeDisplay(audit.ProjectName)</span>
+                                    </div>
+                                    <span class="mcp-audit-status @AuditStatusClass(audit.Status)">@AuditStatusText(audit.Status)</span>
+                                </header>
+                                <small>@FormatAuditTime(audit.StartedUtc) · @audit.DurationMs ms</small>
+                                @if (!string.IsNullOrWhiteSpace(audit.ArgumentsPreview))
+                                {
+                                    <details>
+                                        <summary>Arguments</summary>
+                                        <pre>@SafeDisplay(audit.ArgumentsPreview)</pre>
+                                    </details>
+                                }
+                                @if (!string.IsNullOrWhiteSpace(audit.ResultPreview))
+                                {
+                                    <details>
+                                        <summary>Result</summary>
+                                        <pre>@SafeDisplay(audit.ResultPreview)</pre>
+                                    </details>
+                                }
+                                @if (!string.IsNullOrWhiteSpace(audit.Error))
+                                {
+                                    <p class="mcp-audit-error">@SafeDisplay(audit.Error)</p>
+                                }
+                            </article>
+                        }
+                    </div>
+                }
+            </section>
+        </div>
+    </div>
+</div>
+
+@code {
+    private const string ClientPolicy = "client";
+    private const string ExternalPolicy = "external";
+    private const string DestructivePolicy = "destructive";
+    private const string MaskedSecret = "••••••••••••••••";
+    private const int RecentAuditLimit = 20;
+    private static readonly GlobalTool[] GlobalToolCatalog =
+    [
+        new("list_projects", "Liệt kê các project đã được cấp Read.", false),
+        new("get_canvas_summary", "Đọc tóm tắt canvas của project.", false),
+        new("read_workspace_file", "Đọc file trong phạm vi project.", false),
+        new("recall", "Đọc project memory đã lưu.", false),
+        new("get_timeline", "Đọc cấu trúc timeline.", false),
+        new("create_text_node", "Tạo text node trên canvas.", true),
+        new("update_text_node", "Thay đổi text node hiện có.", true),
+        new("write_workspace_file", "Ghi file trong phạm vi project.", true),
+        new("start_agent_task", "Khởi chạy agent task trong project.", true),
+        new("start_delegation_task", "Khởi chạy delegated agent task.", true),
+        new("start_media_generation", "Tạo media bằng provider đã cấu hình.", true),
+        new("add_timeline_asset", "Thêm asset vào timeline.", true),
+        new("set_timeline_audio", "Thay audio của timeline.", true),
+        new("start_timeline_export", "Xuất timeline thành media.", true),
+        new("get_task_status", "Đọc trạng thái task đã tạo.", false),
+        new("cancel_task", "Hủy task đang chạy.", true),
+        new("list_external_mcp_tools", "Liệt kê tool external được phép.", false),
+        new("call_external_mcp_tool", "Gọi tool trên external MCP server.", true),
+    ];
+
+    private readonly CancellationTokenSource _lifecycle = new();
+    private readonly HashSet<string> _secretValues = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, IReadOnlyList<SkillDefinition>> _skillsByProject = new(StringComparer.OrdinalIgnoreCase);
+    private McpRedactor _redactor = new();
+    private McpServerSettings _draft = new();
+    private IReadOnlyList<ProjectInfo> _workspaceProjects = [];
+    private List<McpServerDefinition> _externalServers = [];
+    private List<ExternalToolRow> _externalToolRows = [];
+    private List<ExternalCallAudit> _audits = [];
+    private List<string> _discoveryErrors = [];
+    private string _selectedProjectName = string.Empty;
+    private int _persistedProjectCount;
+    private bool _busy;
+    private bool _healthBusy;
+    private bool _revealToken;
+    private bool _revealTls;
+    private bool _confirmRotate;
+    private string? _error;
+    private string? _notice;
+    private string? _healthResult;
+    private string? _auditError;
+
+    private IEnumerable<ProjectInfo> AvailableProjects => _workspaceProjects.Where(project =>
+        !_draft.Projects.Any(permission => string.Equals(permission.ProjectName, project.Name, StringComparison.OrdinalIgnoreCase)));
+
+    protected override void OnInitialized()
+    {
+        _draft = SettingsStore.Get();
+        _persistedProjectCount = _draft.Projects.Count;
+        _workspaceProjects = ProjectStore.ListProjects();
+        _externalServers = ConfigurationStore.List().ToList();
+        _selectedProjectName = AvailableProjects.FirstOrDefault()?.Name ?? string.Empty;
+        CollectSecrets();
+    }
+
+    protected override async Task OnInitializedAsync()
+    {
+        await Task.WhenAll(LoadSavedProjectSkillsAsync(), DiscoverExternalToolsAsync(), LoadRecentCallsAsync())
+            .ConfigureAwait(false);
+    }
+
+    private async Task LoadSavedProjectSkillsAsync()
+    {
+        foreach (var permission in _draft.Projects)
+        {
+            try
+            {
+                _skillsByProject[permission.ProjectName] = await LoadSkillsAsync(permission.ProjectName)
+                    .ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (_lifecycle.IsCancellationRequested)
+            {
+                return;
+            }
+            catch (Exception error)
+            {
+                _skillsByProject[permission.ProjectName] = [];
+                _error = SafeDisplay(error.Message);
+            }
+        }
+    }
+
+    private async Task<IReadOnlyList<SkillDefinition>> LoadSkillsAsync(string projectName)
+    {
+        var library = new SkillLibrary(ProjectStore.OpenProject(projectName));
+        return await library.ListAsync(_lifecycle.Token).ConfigureAwait(false);
+    }
+
+    private IReadOnlyList<SkillDefinition> SkillsFor(string projectName) =>
+        _skillsByProject.TryGetValue(projectName, out var skills) ? skills : [];
+
+    private async Task AddProjectAsync()
+    {
+        var projectName = _selectedProjectName;
+        if (string.IsNullOrWhiteSpace(projectName) || _draft.Projects.Any(project =>
+            string.Equals(project.ProjectName, projectName, StringComparison.OrdinalIgnoreCase))) return;
+
+        _busy = true;
+        _error = null;
+        try
+        {
+            var skills = await LoadSkillsAsync(projectName).ConfigureAwait(false);
+            _skillsByProject[projectName] = skills;
+            _draft.Projects.Add(new McpProjectPermission { ProjectName = projectName });
+            _selectedProjectName = AvailableProjects.FirstOrDefault()?.Name ?? string.Empty;
+        }
+        catch (OperationCanceledException) when (_lifecycle.IsCancellationRequested)
+        {
+        }
+        catch (Exception error)
+        {
+            _error = SafeDisplay(error.Message);
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    private void RemoveProject(string projectName)
+    {
+        _draft.Projects.RemoveAll(project => string.Equals(project.ProjectName, projectName, StringComparison.OrdinalIgnoreCase));
+        _selectedProjectName = projectName;
+    }
+
+    private RenderFragment ProjectPermissionCheckbox(int projectIndex, string key, string label, bool value) => builder =>
+    {
+        var project = _draft.Projects[projectIndex];
+        var inputId = $"mcp-project-{projectIndex}-{key}";
+        builder.OpenElement(0, "label");
+        builder.AddAttribute(1, "for", inputId);
+        builder.OpenElement(2, "input");
+        builder.AddAttribute(3, "id", inputId);
+        builder.AddAttribute(4, "type", "checkbox");
+        builder.AddAttribute(5, "checked", value);
+        builder.AddAttribute(6, "disabled", _busy);
+        builder.AddAttribute(7, "onchange", EventCallback.Factory.Create<ChangeEventArgs>(
+            this, args => ProjectPermissionChanged(project, key, args)));
+        builder.CloseElement();
+        builder.OpenElement(8, "span");
+        builder.AddContent(9, label);
+        builder.CloseElement();
+        builder.CloseElement();
+    };
+
+    private void ProjectPermissionChanged(McpProjectPermission project, string key, ChangeEventArgs args)
+    {
+        var enabled = IsChecked(args);
+        switch (key)
+        {
+            case "read":
+                project.Read = enabled;
+                if (!enabled)
+                {
+                    project.Write = false;
+                    project.Agent = false;
+                    project.Delegation = false;
+                    project.Media = false;
+                    project.Timeline = false;
+                    project.ExternalMcp = false;
+                    project.EnabledSkillIds.Clear();
+                }
+                break;
+            case "write":
+                project.Write = enabled;
+                if (!enabled)
+                {
+                    project.Agent = false;
+                    project.Delegation = false;
+                    project.Media = false;
+                    project.Timeline = false;
+                    project.EnabledSkillIds.Clear();
+                }
+                break;
+            case "agent":
+                project.Agent = enabled;
+                if (!enabled)
+                {
+                    project.Delegation = false;
+                    project.EnabledSkillIds.Clear();
+                }
+                break;
+            case "delegation": project.Delegation = enabled; break;
+            case "media": project.Media = enabled; break;
+            case "timeline": project.Timeline = enabled; break;
+            case "external": project.ExternalMcp = enabled; break;
+        }
+    }
+
+    private void SetProjectSkill(McpProjectPermission project, string skillId, ChangeEventArgs args)
+    {
+        if (IsChecked(args))
+        {
+            if (!project.EnabledSkillIds.Contains(skillId, StringComparer.Ordinal)) project.EnabledSkillIds.Add(skillId);
+        }
+        else
+        {
+            project.EnabledSkillIds.RemoveAll(id => string.Equals(id, skillId, StringComparison.Ordinal));
+        }
+    }
+
+    private bool IsGlobalToolEnabled(string toolId) => _draft.EnabledTools.Contains(toolId, StringComparer.Ordinal);
+
+    private void SetGlobalTool(string toolId, ChangeEventArgs args)
+    {
+        if (IsChecked(args))
+        {
+            if (!IsGlobalToolEnabled(toolId)) _draft.EnabledTools.Add(toolId);
+        }
+        else
+        {
+            _draft.EnabledTools.RemoveAll(id => string.Equals(id, toolId, StringComparison.Ordinal));
+        }
+    }
+
+    private RenderFragment ExternalPolicyCheckbox(ExternalToolRow row, string policy, bool value, bool disabled) => builder =>
+    {
+        var inputId = $"mcp-external-{row.ServerId}-{row.Descriptor.Tool.OriginalName}-{policy}";
+        builder.OpenElement(0, "div");
+        builder.AddAttribute(1, "role", "cell");
+        builder.AddAttribute(2, "class", "mcp-external-policy-cell");
+        builder.OpenElement(3, "input");
+        builder.AddAttribute(4, "id", inputId);
+        builder.AddAttribute(5, "type", "checkbox");
+        builder.AddAttribute(6, "data-tool-id", row.Descriptor.Tool.ExposedId);
+        builder.AddAttribute(7, "data-policy", policy);
+        builder.AddAttribute(8, "checked", value && row.Descriptor.ExecutionKind != McpExternalExecutionKind.ProcessExecution);
+        builder.AddAttribute(9, "disabled", disabled);
+        builder.AddAttribute(10, "aria-label", $"{policy} access cho {row.Descriptor.Tool.ExposedId}");
+        builder.AddAttribute(11, "onchange", EventCallback.Factory.Create<ChangeEventArgs>(
+            this, args => SetExternalTool(row.ServerId, row.Descriptor, policy, args)));
+        builder.CloseElement();
+        builder.CloseElement();
+    };
+
+    private bool IsExternalToolEnabled(string serverId, string toolId, string policy)
+    {
+        var server = _externalServers.FirstOrDefault(candidate => candidate.Id == serverId);
+        if (server is null) return false;
+        return policy switch
+        {
+            ClientPolicy => server.EnabledTools.Contains(toolId, StringComparer.Ordinal),
+            ExternalPolicy => server.ExternalAllowedTools.Contains(toolId, StringComparer.Ordinal),
+            DestructivePolicy => server.DestructiveAllowedTools.Contains(toolId, StringComparer.Ordinal),
+            _ => false,
+        };
+    }
+
+    private void SetExternalTool(
+        string serverId,
+        McpExternalToolDescriptor descriptor,
+        string policy,
+        ChangeEventArgs args)
+    {
+        if (descriptor.ExecutionKind == McpExternalExecutionKind.ProcessExecution) return;
+        var server = _externalServers.FirstOrDefault(candidate => candidate.Id == serverId);
+        if (server is null) return;
+        var toolId = descriptor.Tool.ExposedId;
+        var enabled = IsChecked(args);
+        switch (policy)
+        {
+            case ClientPolicy:
+                SetListGrant(server.EnabledTools, toolId, enabled);
+                if (!enabled)
+                {
+                    SetListGrant(server.ExternalAllowedTools, toolId, false);
+                    SetListGrant(server.DestructiveAllowedTools, toolId, false);
+                }
+                break;
+            case ExternalPolicy when IsExternalToolEnabled(serverId, toolId, ClientPolicy):
+                SetListGrant(server.ExternalAllowedTools, toolId, enabled);
+                if (!enabled) SetListGrant(server.DestructiveAllowedTools, toolId, false);
+                break;
+            case DestructivePolicy when descriptor.ExecutionKind == McpExternalExecutionKind.Destructive &&
+                IsExternalToolEnabled(serverId, toolId, ClientPolicy) &&
+                IsExternalToolEnabled(serverId, toolId, ExternalPolicy):
+                SetListGrant(server.DestructiveAllowedTools, toolId, enabled);
+                break;
+        }
+    }
+
+    private static void SetListGrant(List<string> tools, string toolId, bool enabled)
+    {
+        tools.RemoveAll(id => string.Equals(id, toolId, StringComparison.Ordinal));
+        if (enabled) tools.Add(toolId);
+    }
+
+    private async Task DiscoverExternalToolsAsync()
+    {
+        var rows = new List<ExternalToolRow>();
+        var errors = new List<string>();
+        foreach (var server in _externalServers.Where(server => server.Enabled))
+        {
+            try
+            {
+                var result = await ConnectionManager.DiscoverAsync(server.Id, _lifecycle.Token).ConfigureAwait(false);
+                if (!string.IsNullOrWhiteSpace(result.Error))
+                {
+                    errors.Add(SafeDisplay(result.Error));
+                    continue;
+                }
+
+                rows.AddRange(result.ExternalTools.Select(descriptor => new ExternalToolRow(server.Id, descriptor)));
+            }
+            catch (OperationCanceledException) when (_lifecycle.IsCancellationRequested)
+            {
+                return;
+            }
+            catch (Exception error)
+            {
+                errors.Add(SafeDisplay(error.Message));
+            }
+        }
+
+        _externalToolRows = rows
+            .OrderBy(row => row.Descriptor.Tool.ExposedId, StringComparer.Ordinal)
+            .ToList();
+        _discoveryErrors = errors;
+    }
+
+    private async Task ApplySettingsAsync()
+    {
+        if (_busy) return;
+        _busy = true;
+        _error = null;
+        _notice = null;
+        try
+        {
+            RemoveBlockedExternalGrants();
+            McpServerSettingsValidator.ValidateAndNormalize(_draft);
+            foreach (var server in _externalServers) McpServerValidator.ValidateAndNormalize(server);
+
+            foreach (var server in _externalServers) ConfigurationStore.Save(server);
+            SettingsStore.Save(_draft);
+            _draft = SettingsStore.Get();
+            _externalServers = ConfigurationStore.List().ToList();
+            _persistedProjectCount = _draft.Projects.Count;
+            CollectSecrets();
+            await Host.StartAsync(_lifecycle.Token).ConfigureAwait(false);
+            _notice = Host.ObservedState == McpServerHostState.Listening
+                ? "Đã lưu policy và listener đang dùng cấu hình mới."
+                : "Đã lưu policy. Listener vẫn OFF.";
+        }
+        catch (OperationCanceledException) when (_lifecycle.IsCancellationRequested)
+        {
+        }
+        catch (Exception error)
+        {
+            _error = SafeDisplay(error.Message);
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    private void RemoveBlockedExternalGrants()
+    {
+        foreach (var row in _externalToolRows.Where(row =>
+            row.Descriptor.ExecutionKind == McpExternalExecutionKind.ProcessExecution))
+        {
+            var server = _externalServers.FirstOrDefault(candidate => candidate.Id == row.ServerId);
+            if (server is null) continue;
+            SetListGrant(server.EnabledTools, row.Descriptor.Tool.ExposedId, false);
+            SetListGrant(server.ExternalAllowedTools, row.Descriptor.Tool.ExposedId, false);
+            SetListGrant(server.DestructiveAllowedTools, row.Descriptor.Tool.ExposedId, false);
+        }
+    }
+
+    private async Task StopListenerAsync()
+    {
+        if (_busy) return;
+        _busy = true;
+        _error = null;
+        _notice = null;
+        try
+        {
+            await Host.StopAsync().ConfigureAwait(false);
+            _notice = "Listener đã dừng. Cấu hình Enabled không thay đổi.";
+        }
+        catch (Exception error)
+        {
+            _error = SafeDisplay(error.Message);
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    private void RequestRotateToken()
+    {
+        _confirmRotate = true;
+        _notice = null;
+        _error = null;
+    }
+
+    private void ConfirmRotateToken()
+    {
+        try
+        {
+            var previous = _draft.Token;
+            var rotated = SettingsStore.RotateToken();
+            _secretValues.Add(previous);
+            _secretValues.Add(rotated);
+            _draft.Token = rotated;
+            _revealToken = false;
+            _confirmRotate = false;
+            RebuildRedactor();
+            _notice = "Đã rotate token. Token cũ không còn hợp lệ; token mới đang được che.";
+            _error = null;
+        }
+        catch (Exception error)
+        {
+            _error = SafeDisplay(error.Message);
+        }
+    }
+
+    private async Task RunHealthCheckAsync()
+    {
+        if (_healthBusy) return;
+        _healthResult = null;
+        _error = null;
+        var endpoint = Host.ObservedEndpoint;
+        if (Host.ObservedState != McpServerHostState.Listening || endpoint is null)
+        {
+            _healthResult = "Health chưa khả dụng: listener chưa ở trạng thái LISTENING.";
+            return;
+        }
+
+        _healthBusy = true;
+        try
+        {
+            using var handler = new HttpClientHandler { AllowAutoRedirect = false };
+            if (endpoint.IsPrivateNetwork)
+            {
+                var fingerprint = endpoint.CertificateFingerprint;
+                if (string.IsNullOrWhiteSpace(fingerprint))
+                    throw new InvalidOperationException("Observed HTTPS endpoint has no certificate fingerprint to pin.");
+                handler.ServerCertificateCustomValidationCallback = (_, certificate, _, _) =>
+                    certificate is not null && CertificateMatches(certificate, fingerprint);
+            }
+
+            using var client = new HttpClient(handler, disposeHandler: true);
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(_lifecycle.Token);
+            timeout.CancelAfter(TimeSpan.FromSeconds(5));
+            var healthUri = new UriBuilder(endpoint.Url)
+            {
+                Path = "/health",
+                Query = string.Empty,
+                Fragment = string.Empty,
+            }.Uri;
+            using var response = await client.GetAsync(healthUri, HttpCompletionOption.ResponseHeadersRead, timeout.Token)
+                .ConfigureAwait(false);
+            _healthResult = response.IsSuccessStatusCode
+                ? "Health OK — endpoint quan sát phản hồi thành công."
+                : $"Health thất bại: HTTP {(int)response.StatusCode} từ endpoint quan sát.";
+        }
+        catch (OperationCanceledException) when (_lifecycle.IsCancellationRequested)
+        {
+        }
+        catch (Exception error)
+        {
+            _healthResult = $"Health lỗi: {SafeDisplay(error.Message)}";
+        }
+        finally
+        {
+            _healthBusy = false;
+        }
+    }
+
+    private static bool CertificateMatches(
+        System.Security.Cryptography.X509Certificates.X509Certificate2 certificate,
+        string expectedFingerprint)
+    {
+        var actual = certificate.GetCertHashString(HashAlgorithmName.SHA256)
+            .Replace(":", string.Empty, StringComparison.Ordinal)
+            .Replace("-", string.Empty, StringComparison.Ordinal);
+        var expected = expectedFingerprint
+            .Replace(":", string.Empty, StringComparison.Ordinal)
+            .Replace("-", string.Empty, StringComparison.Ordinal);
+        return string.Equals(actual, expected, StringComparison.OrdinalIgnoreCase);
+    }
+
+    private async Task LoadRecentCallsAsync()
+    {
+        var audits = new List<ExternalCallAudit>();
+        var errors = new List<string>();
+        var auditRoot = Path.GetDirectoryName(ProjectStore.RootDirectory) ?? ProjectStore.RootDirectory;
+        var roots = new List<(string Name, IWorkspaceFiles Files)>
+        {
+            ("workspace", new WorkspaceFiles(auditRoot)),
+        };
+        roots.AddRange(ProjectStore.ListProjects().Select(project =>
+            (project.Name, (IWorkspaceFiles)ProjectStore.OpenProject(project.Name))));
+
+        foreach (var root in roots)
+        {
+            try
+            {
+                var store = new ExternalCallAuditStore(root.Files, _secretValues);
+                audits.AddRange(await store.ListAsync(_lifecycle.Token).ConfigureAwait(false));
+            }
+            catch (OperationCanceledException) when (_lifecycle.IsCancellationRequested)
+            {
+                return;
+            }
+            catch (Exception error)
+            {
+                errors.Add($"{root.Name}: {SafeDisplay(error.Message)}");
+            }
+        }
+
+        _audits = audits
+            .OrderByDescending(audit => audit.StartedUtc)
+            .ThenByDescending(audit => audit.Id, StringComparer.Ordinal)
+            .Take(RecentAuditLimit)
+            .ToList();
+        _auditError = errors.Count == 0 ? null : string.Join(" ", errors);
+    }
+
+    private void PrivateNetworkChanged(ChangeEventArgs args)
+    {
+        _draft.AllowPrivateNetwork = IsChecked(args);
+        if (!_draft.AllowPrivateNetwork) _revealTls = false;
+    }
+
+    private void PortChanged(ChangeEventArgs args)
+    {
+        if (int.TryParse(args.Value?.ToString(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var port))
+            _draft.Port = port;
+    }
+
+    private void TlsPasswordChanged(ChangeEventArgs args)
+    {
+        _draft.TlsCertificatePassword = args.Value?.ToString();
+        if (!string.IsNullOrEmpty(_draft.TlsCertificatePassword)) _secretValues.Add(_draft.TlsCertificatePassword);
+        RebuildRedactor();
+    }
+
+    private void CollectSecrets()
+    {
+        AddSecret(Settings.LlmApiKey);
+        AddSecret(_draft.Token);
+        AddSecret(_draft.TlsCertificatePassword);
+        var persisted = SettingsStore.Get();
+        AddSecret(persisted.Token);
+        AddSecret(persisted.TlsCertificatePassword);
+        foreach (var server in ConfigurationStore.List())
+        {
+            if (server.Environment is not null)
+                foreach (var value in server.Environment.Values) AddSecret(value);
+            if (server.Headers is not null)
+                foreach (var value in server.Headers.Values) AddSecret(value);
+        }
+        RebuildRedactor();
+    }
+
+    private void AddSecret(string? value)
+    {
+        if (!string.IsNullOrEmpty(value)) _secretValues.Add(value);
+    }
+
+    private void RebuildRedactor() => _redactor = new McpRedactor(_secretValues);
+
+    private string SafeDisplay(string? value) => _redactor.Redact(value) ?? string.Empty;
+
+    private static bool IsChecked(ChangeEventArgs args) =>
+        args.Value is bool value ? value : bool.TryParse(args.Value?.ToString(), out value) && value;
+
+    private static string MaskSecret(string? value) => string.IsNullOrEmpty(value) ? string.Empty : MaskedSecret;
+
+    private static string JoinLines(IEnumerable<string> values) => string.Join(Environment.NewLine, values);
+
+    private static List<string> SplitLines(object? value) => (value?.ToString() ?? string.Empty)
+        .Split(['\r', '\n', ','], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+        .ToList();
+
+    private static string ObservedStateText(McpServerHostState state) => state switch
+    {
+        McpServerHostState.Stopped => "OFF",
+        McpServerHostState.Starting => "STARTING",
+        McpServerHostState.Listening => "LISTENING",
+        McpServerHostState.Stopping => "STOPPING",
+        McpServerHostState.Error => "ERROR",
+        _ => "OFF",
+    };
+
+    private static string ObservedStateClass(McpServerHostState state) => state switch
+    {
+        McpServerHostState.Listening => "is-listening",
+        McpServerHostState.Starting or McpServerHostState.Stopping => "is-transitioning",
+        McpServerHostState.Error => "is-error",
+        _ => "is-stopped",
+    };
+
+    private static string AuditStatusText(ExternalCallAuditStatus status) => status switch
+    {
+        ExternalCallAuditStatus.Done => "Hoàn tất",
+        ExternalCallAuditStatus.Error => "Lỗi",
+        ExternalCallAuditStatus.Denied => "Bị chặn",
+        ExternalCallAuditStatus.Canceled => "Đã hủy",
+        _ => status.ToString(),
+    };
+
+    private static string AuditStatusClass(ExternalCallAuditStatus status) => status switch
+    {
+        ExternalCallAuditStatus.Done => "is-done",
+        ExternalCallAuditStatus.Error => "is-error",
+        ExternalCallAuditStatus.Denied => "is-denied",
+        _ => "is-canceled",
+    };
+
+    private static string FormatAuditTime(DateTime value) =>
+        value.ToLocalTime().ToString("HH:mm:ss dd/MM/yyyy", CultureInfo.InvariantCulture);
+
+    public void Dispose()
+    {
+        _lifecycle.Cancel();
+        _lifecycle.Dispose();
+    }
+
+    private sealed record GlobalTool(string Id, string Description, bool Destructive);
+
+    private sealed record ExternalToolRow(string ServerId, McpExternalToolDescriptor Descriptor);
+}
