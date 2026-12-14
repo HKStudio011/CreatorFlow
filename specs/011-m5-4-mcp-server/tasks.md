@@ -31,8 +31,8 @@
 
 ## Phase 4: Convergence
 
-- [ ] T011 Run full DEFAULT verification, whole-branch OCR Delegate + focused security review, fix/re-review findings and update `specs/011-m5-4-mcp-server/` and `docs/reviews/2026-12-11-m5-4-ocr-delegate-review.md`.
-  - **Rủi ro còn lại — T011 vẫn mở:** `McpServerHost.RotateCertificateAsync` nhả `_lifecycleSync` trước `StartAsync`, nên concurrent Stop/Dispose có thể bị theo sau bởi listener restart ngoài ý muốn. User đã chọn merge local với Important này được công bố, không phải vì nó đã được sửa. Real remote ComfyUI cancellation cũng chưa được exercise. Chi tiết: [final review](../../docs/reviews/2026-12-11-m5-4-ocr-delegate-review.md).
+- [x] T011 Run full DEFAULT verification, whole-branch OCR Delegate + focused security review, fix/re-review findings and update `specs/011-m5-4-mcp-server/` and `docs/reviews/2026-12-11-m5-4-ocr-delegate-review.md`.
+  - **Convergence:** full DEFAULT **857/857 PASS**; certificate lifecycle race đã được sửa tại `6f900c8` bằng cách giữ `_lifecycleSync` xuyên rotation/`StartCoreAsync`, có deterministic regression `RotateCertificateAsync_ConcurrentStop_DoesNotRestartListener` và independent re-review **Approved**. npm và Windows/Linux builds PASS. Real remote ComfyUI cancellation vẫn **not exercised / not claimed**. Chi tiết: [final review](../../docs/reviews/2026-12-11-m5-4-ocr-delegate-review.md).
 
 ## Dependencies & Execution Order
 

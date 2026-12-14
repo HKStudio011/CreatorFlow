@@ -34,6 +34,6 @@
 
 - User đã chọn full workflow C, private network B có toggle, project allowlist B và external allow A.
 - Builder calls được liệt kê tường minh để user rà cùng bản cuối sau builder check.
-- Bằng chứng convergence tại code `5d737726`: full DEFAULT **856/856 PASS**, npm và Windows/Linux builds PASS, Stage D **15/15** với **9 denied calls zero outbound**, secret scan PASS; xem [final review](../../../docs/reviews/2026-12-11-m5-4-ocr-delegate-review.md).
-- Residual **Important**: `McpServerHost.RotateCertificateAsync` nhả `_lifecycleSync` trước `StartAsync`, nên concurrent Stop/Dispose có thể bị theo sau bởi listener restart ngoài ý muốn. User đã chọn merge local với rủi ro được công bố; **T011 chưa hoàn thành** và real remote ComfyUI cancellation vẫn chưa được exercise.
-- Checklist này chỉ đánh giá requirements quality; các ghi chú convergence bổ sung bằng chứng/rủi ro, không đánh dấu implementation hoặc T011 hoàn thành.
+- Bằng chứng convergence tại code `6f900c8`: full DEFAULT **857/857 PASS**, npm và Windows/Linux builds PASS, Stage D **15/15** với **9 denied calls zero outbound**, secret scan PASS; xem [final review](../../../docs/reviews/2026-12-11-m5-4-ocr-delegate-review.md).
+- Certificate lifecycle race đã đóng: `McpServerHost.RotateCertificateAsync` giữ `_lifecycleSync` xuyên rotation và `StartCoreAsync`; deterministic regression `RotateCertificateAsync_ConcurrentStop_DoesNotRestartListener` PASS và independent re-review **Approved**. **T011 đã hoàn thành**; real remote ComfyUI cancellation vẫn **not exercised / not claimed**.
+- Checklist này chỉ đánh giá requirements quality; các ghi chú convergence bổ sung bằng chứng/rủi ro và trạng thái T011, không thay đổi mục đích đánh giá chất lượng spec.
