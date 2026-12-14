@@ -34,4 +34,6 @@
 
 - User đã chọn full workflow C, private network B có toggle, project allowlist B và external allow A.
 - Builder calls được liệt kê tường minh để user rà cùng bản cuối sau builder check.
-- Checklist này chỉ đánh giá requirements quality, không đánh dấu implementation hoàn thành.
+- Bằng chứng convergence tại code `5d737726`: full DEFAULT **856/856 PASS**, npm và Windows/Linux builds PASS, Stage D **15/15** với **9 denied calls zero outbound**, secret scan PASS; xem [final review](../../../docs/reviews/2026-12-11-m5-4-ocr-delegate-review.md).
+- Residual **Important**: `McpServerHost.RotateCertificateAsync` nhả `_lifecycleSync` trước `StartAsync`, nên concurrent Stop/Dispose có thể bị theo sau bởi listener restart ngoài ý muốn. User đã chọn merge local với rủi ro được công bố; **T011 chưa hoàn thành** và real remote ComfyUI cancellation vẫn chưa được exercise.
+- Checklist này chỉ đánh giá requirements quality; các ghi chú convergence bổ sung bằng chứng/rủi ro, không đánh dấu implementation hoặc T011 hoàn thành.

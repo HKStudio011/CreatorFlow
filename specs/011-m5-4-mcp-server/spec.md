@@ -130,10 +130,10 @@ Ràng buộc:
 - `start_delegation_task` dùng `AgentDelegationService` hiện hữu: max 2 delegations/parent message, một active child, 120s timeout, 20k report cap; child chỉ read-only built-ins và không external MCP tools.
 - `start_media_generation` chỉ nhận built-in `workflowId` và parameters được template cho phép; không raw JSON, không đổi provider URL. Input asset phải qua workspace guards.
 - `start_timeline_export` dùng timeline đã lưu và optional audio đã set; không nhận FFmpeg args. Export ghi `exports/<timestamp>.mp4` và trả `ExportPath`.
-- `call_external_mcp_tool` yêu cầu client server/tool ON + tool `AllowExternalCalls` + project `externalMcp`; call timeout tối đa **60 giây** và audit tên server/tool.
-- External arguments chỉ validate theo tool schema, không rewrite. Tool có write/delete/execute side effects cần thêm per-tool `AllowDestructive` (mặc định OFF). **Shell/process/code-execution tools bị chặn tuyệt đối** trong M5.4, kể cả khi `AllowDestructive=true`. UI phải cảnh báo destructive tools có thể thay đổi/xóa dữ liệu ngoài CreatorFlow.
-- `write_workspace_file` mặc định exclusive, `overwrite=false` trừ khi project `Write` được bật và caller truyền `overwrite=true` tường minh. Mọi path đi qua workspace guards/no-reparse checks.
-- Direct agent prompts tối đa **32,000 ký tự**; danh sách tools/results tối đa **100 entries**; tool result previews/audit tối đa **4,000 ký tự**.
+- `call_external_mcp_tool` yêu cầu client server/tool ON + tool `AllowExternalCalls` + project `externalMcp`; call timeout tối đa **60 giây** và audit tên server/tool. Read-only tools còn yêu cầu per-tool `TrustedReadOnlyTools` do user xác nhận sau khi review implementation; `ReadOnlyHint`, name và description của server không phải là bằng chứng an toàn.
+- External arguments chỉ validate theo tool schema, không rewrite. Tool có write/delete/execute side effects cần thêm per-tool `AllowDestructive` (mặc định OFF). **Shell/process/code-execution tools bị chặn tuyệt đối** trong M5.4, kể cả khi `AllowDestructive=true` hoặc metadata khẳng định read-only. UI phải cảnh báo destructive tools có thể thay đổi/xóa dữ liệu ngoài CreatorFlow.
+- `write_workspace_file` mặc định exclusive, `overwrite=false` trừ khi project `Write` được bật và caller truyền `overwrite=true` tường minh. Mọi path đi qua workspace guards/no-reparse checks. Root `canvas.json` chỉ ghi qua validated canvas mutation. Cấm ghi automation/skill/session/delegation/storyboard/task/audit/timeline/workflow control records bằng generic external write hoặc external-agent `WorkspaceTools`; chỉ dedicated tools được thay đổi các records đó.
+- Direct agent prompts tối đa **32,000 ký tự**; danh sách tools/results tối đa **100 entries**; tool result previews/audit tối đa **4,000 ký tự**. `read_workspace_file` và external-agent file reads giới hạn **64 KiB**, reject trước khi buffer oversized content. External schema arrays giới hạn **256 items** và validation có cancellation.
 
 ### Listener restart, app crash và startup reconciliation
 
@@ -143,7 +143,7 @@ Ràng buộc:
 
 ### Audit và errors
 
-- Mỗi call ghi `mcpServerCalls/<id>.json`: `Id`, `ClientIdHash`, `ClientIp`, `ProjectName`, `Tool`, `TaskId`, `Status`, timestamps, redacted `ArgumentsPreview`, `ResultPreview`, `Error`.
+- Mỗi call ghi `mcpServerCalls/<id>.json`: `Id`, `ClientIdHash`, `ClientIp`, `ProjectName`, `Tool`, `TaskId`, `Status`, timestamps, redacted `ArgumentsPreview`, `ResultPreview`, `Error`. Chỉ calls đã authorize project mới được ghi vào project store. Denied calls hoặc calls chưa có authorized `WorkspaceFiles` ghi vào workspace-level audit root; không mở project bị từ chối, không tạo project-existence oracle và không thay denial gốc bằng lỗi audit của project đó.
 - Preview cap **4,000 ký tự**; dùng cùng redaction cho configured secrets, common secret keys và nested/escaped JSON.
 - Error JSON `{ error, reason, details? }` với `401 unauthorized`, `403 forbidden`, `404 not_found`, `409 conflict`, `422 validation_error`, `500 internal_error`; không raw exception, stack trace, command, header/env values hay token.
 

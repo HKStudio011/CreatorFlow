@@ -6,32 +6,33 @@
 
 ## Phase 1: Settings, network và basic tools
 
-- [ ] T001 Implement MCP settings/project permissions/validation in `CreatorFlow.Core/ExternalMcp/`, `CreatorFlow.Core/Workspace/AppSettings.cs` and `CreatorFlow.Test/ExternalMcp/McpServerSettingsTests.cs`.
-- [ ] T002 [US1] Add authenticated Kestrel/MCP host in `CreatorFlow.McpServer/`, both host `MauiProgram.cs` and `CreatorFlow.Test/ExternalMcp/{McpServerHostTests,McpAuthMiddlewareTests}.cs`.
-- [ ] T003 [US2] Implement read-only tools and audit in `CreatorFlow.McpServer/ExternalMcpTools.cs`, `CreatorFlow.Core/ExternalMcp/ExternalCallAuditStore.cs` and `CreatorFlow.Test/ExternalMcp/McpReadToolsTests.cs`.
-- [ ] T004 [US2] Implement synchronized write tools in `CreatorFlow.Core/ExternalMcp/ExternalWriteService.cs` and `CreatorFlow.Test/ExternalMcp/McpWriteToolsTests.cs`.
+- [x] T001 Implement MCP settings/project permissions/validation in `CreatorFlow.Core/ExternalMcp/`, `CreatorFlow.Core/Workspace/AppSettings.cs` and `CreatorFlow.Test/ExternalMcp/McpServerSettingsTests.cs`.
+- [x] T002 [US1] Add authenticated Kestrel/MCP host in `CreatorFlow.McpServer/`, both host `MauiProgram.cs` and `CreatorFlow.Test/ExternalMcp/{McpServerHostTests,McpAuthMiddlewareTests}.cs`.
+- [x] T003 [US2] Implement read-only tools and audit in `CreatorFlow.McpServer/ExternalMcpTools.cs`, `CreatorFlow.Core/ExternalMcp/ExternalCallAuditStore.cs` and `CreatorFlow.Test/ExternalMcp/McpReadToolsTests.cs`.
+- [x] T004 [US2] Implement synchronized write tools in `CreatorFlow.Core/ExternalMcp/ExternalWriteService.cs` and `CreatorFlow.Test/ExternalMcp/McpWriteToolsTests.cs`.
 
 **Checkpoint**: token/private network, project allowlist và read/write đúng scope, không có wildcard/public fallback.
 
 ## Phase 2: Tasks và workflow tools
 
-- [ ] T005 [US3] Add ExternalTask store/scheduler/cancel/reconciliation in `CreatorFlow.Core/ExternalMcp/` and `CreatorFlow.Test/ExternalMcp/ExternalTaskManagerTests.cs`.
-- [ ] T006 [US3] Add agent/delegation task tools in `CreatorFlow.Core/ExternalMcp/ExternalAgentService.cs` and `CreatorFlow.Test/ExternalMcp/ExternalAgentServiceTests.cs`.
-- [ ] T007 [US4] Add media/timeline task tools in `CreatorFlow.Core/ExternalMcp/{ExternalMediaService,ExternalTimelineService}.cs` and focused tests.
-- [ ] T008 [US5] Add external MCP allowlist/destructive gate in `CreatorFlow.Core/ExternalMcp/`, `CreatorFlow.Core/Mcp/McpServerDefinition.cs`, `McpToolGateway.cs` and `ExternalMcpToolServiceTests.cs`.
+- [x] T005 [US3] Add ExternalTask store/scheduler/cancel/reconciliation in `CreatorFlow.Core/ExternalMcp/` and `CreatorFlow.Test/ExternalMcp/ExternalTaskManagerTests.cs`.
+- [x] T006 [US3] Add agent/delegation task tools in `CreatorFlow.Core/ExternalMcp/ExternalAgentService.cs` and `CreatorFlow.Test/ExternalMcp/ExternalAgentServiceTests.cs`.
+- [x] T007 [US4] Add media/timeline task tools in `CreatorFlow.Core/ExternalMcp/{ExternalMediaService,ExternalTimelineService}.cs` and focused tests.
+- [x] T008 [US5] Add external MCP allowlist/destructive gate in `CreatorFlow.Core/ExternalMcp/`, `CreatorFlow.Core/Mcp/McpServerDefinition.cs`, `McpToolGateway.cs` and `ExternalMcpToolServiceTests.cs`.
 
 **Checkpoint**: full task types chạy đúng permission/lease/cancel/reconciliation; child/external MCP không vượt scope.
 
 ## Phase 3: UI và real acceptance
 
-- [ ] T009 [US6] Add `/mcp-server` management UI in `CreatorFlow.UI/Components/Pages/McpServer.razor(.css)`, `NavMenu.razor` and `McpServerPageRenderingTests.cs`.
-- [ ] T010 [US1][US2][US3][US4][US5][US6] Create and run `specs/011-m5-4-mcp-server/run-external-acceptance.ps1` with real loopback/private HTTPS clients, project/agent/delegation/media/timeline/external MCP evidence and sanitized artifacts.
+- [x] T009 [US6] Add `/mcp-server` management UI in `CreatorFlow.UI/Components/Pages/McpServer.razor(.css)`, `NavMenu.razor` and `McpServerPageRenderingTests.cs`.
+- [x] T010 [US1][US2][US3][US4][US5][US6] Create and run `specs/011-m5-4-mcp-server/run-external-acceptance.ps1` with real loopback/private HTTPS clients, project/agent/delegation/media/timeline/external MCP evidence and sanitized artifacts.
 
 **Checkpoint**: full workflow external round-trip với token, project permissions, media/MP4, external MCP và process cleanup.
 
 ## Phase 4: Convergence
 
 - [ ] T011 Run full DEFAULT verification, whole-branch OCR Delegate + focused security review, fix/re-review findings and update `specs/011-m5-4-mcp-server/` and `docs/reviews/2026-12-11-m5-4-ocr-delegate-review.md`.
+  - **Rủi ro còn lại — T011 vẫn mở:** `McpServerHost.RotateCertificateAsync` nhả `_lifecycleSync` trước `StartAsync`, nên concurrent Stop/Dispose có thể bị theo sau bởi listener restart ngoài ý muốn. User đã chọn merge local với Important này được công bố, không phải vì nó đã được sửa. Real remote ComfyUI cancellation cũng chưa được exercise. Chi tiết: [final review](../../docs/reviews/2026-12-11-m5-4-ocr-delegate-review.md).
 
 ## Dependencies & Execution Order
 

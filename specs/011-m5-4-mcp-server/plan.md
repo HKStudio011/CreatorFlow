@@ -18,8 +18,8 @@
 - Approved private ranges: RFC1918, `fd00::/8`, `169.254.0.0/16`, `fe80::/10`, `100.64.0.0/10`; loopback được xử lý riêng. `0.0.0.0/0`, `::/0`, wildcard bind và public ranges bị reject.
 - Default không có project permission nào → mọi data call trả 403 project_not_allowed. Prerequisites: write=read, agent=read+write+agent, delegation thêm delegation, media=read+write+media, timeline=read+write+timeline, externalMcp=read+externalMcp.
 - Tất cả `start_*` là MCP tool results `{ taskId }`; mỗi project một active external task, cross-project concurrent allowed. Global lease bận tạo queued; 409 chỉ khi cùng project còn active.
-- Task output/error cap 20,000 chars; prompt 32,000; list 100 entries; audit previews 4,000; request body 64KiB; external MCP call timeout 60s.
-- External tool cần client ON + `AllowExternalCalls` + project `externalMcp`; destructive cần `AllowDestructive`; shell/process/code execution bị chặn tuyệt đối.
+- Task output/error cap 20,000 chars; prompt 32,000; list 100 entries; audit previews 4,000; request body và `read_workspace_file`/external-agent file reads 64KiB; external MCP call timeout 60s; external schema arrays tối đa 256 items và validation có cancellation.
+- External tool cần client ON + `AllowExternalCalls` + project `externalMcp`; read-only cần thêm user-reviewed `TrustedReadOnlyTools`, destructive cần `AllowDestructive`; shell/process/code execution bị chặn tuyệt đối ngay cả khi metadata khẳng định read-only. Generic external writes/WorkspaceTools không được ghi automation/skill/session/delegation/storyboard/task/audit/timeline/workflow control records. Denied audits chỉ ghi workspace-level root khi chưa có authorized `WorkspaceFiles`.
 - Child giữ read-only built-ins; delegation max 2/parent message, one active child, 120s timeout, 20k report cap; storyboard vẫn cần user Apply.
 - Media chỉ built-in workflow IDs/template parameters; timeline chỉ saved timeline; không raw workflow JSON/provider URLs/FFmpeg args/PID kills/shell.
 - Listener stop/rebind chỉ cancel external calls/tasks và close listener; không dispose shared client gateway. App shutdown mới cleanup toàn bộ.
@@ -167,9 +167,9 @@
 - Test: `CreatorFlow.Test/ExternalMcp/ExternalMcpToolServiceTests.cs`
 
 **Interfaces:**
-- `McpServerDefinition` thêm `ExternalAllowedTools` và `DestructiveAllowedTools`; mặc định empty. ExternalAllowed không kế thừa `EnabledTools`.
-- `list_external_mcp_tools` chỉ external allowed; `call_external_mcp_tool` checks server ON + external allowed + project externalMcp + destructive flag nếu cần + timeout 60s.
-- `McpExternalExecutionKind { ReadOnly, Destructive, ProcessExecution }`: `ProcessExecution` gồm shell/process/code execution và luôn bị reject; `Destructive` cần `AllowDestructive`. `ReadOnly` không cần destructive flag.
+- `McpServerDefinition` thêm `ExternalAllowedTools`, `TrustedReadOnlyTools` và `DestructiveAllowedTools`; mặc định empty. ExternalAllowed không kế thừa `EnabledTools`; TrustedReadOnly là user-reviewed implementation grant, không suy ra từ server metadata.
+- `list_external_mcp_tools` chỉ external allowed; `call_external_mcp_tool` checks server ON + external allowed + project externalMcp + trusted read-only/destructive flag theo classification + timeout 60s.
+- `McpExternalExecutionKind { ReadOnly, Destructive, ProcessExecution }`: `ProcessExecution` gồm shell/process/code execution và luôn bị reject; `Destructive` cần `AllowDestructive`. `ReadOnly` cần `TrustedReadOnlyTools`, không cần destructive flag.
 - Gateway thêm `CreateExternalSnapshotAsync(files,sessionId,projectPermission,ct)` để agent chỉ nhận external allowed tools.
 
 - [ ] **Step 1 — RED:** client OFF/external OFF/project OFF/destructive OFF/shell classification → 403 và zero outbound calls; schema-valid destructive non-shell chỉ pass khi đủ flags; timeout/redaction.
