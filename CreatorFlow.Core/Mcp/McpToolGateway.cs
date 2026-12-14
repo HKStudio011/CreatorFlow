@@ -351,7 +351,9 @@ public sealed class McpToolGateway
         McpProjectPermission permission) =>
         candidates.Any(id =>
             (server.EnabledTools ?? []).Contains(id, StringComparer.Ordinal) &&
-            (server.ExternalAllowedTools ?? []).Contains(id, StringComparer.Ordinal)) &&
+            (server.ExternalAllowedTools ?? []).Contains(id, StringComparer.Ordinal) &&
+            ((server.TrustedReadOnlyTools ?? []).Contains(id, StringComparer.Ordinal) ||
+             (server.DestructiveAllowedTools ?? []).Contains(id, StringComparer.Ordinal))) &&
         permission.Read && permission.ExternalMcp;
 
     private McpPolicyTool CreateExternalPolicyTool(

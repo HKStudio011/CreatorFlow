@@ -144,6 +144,7 @@ public sealed class ExternalTaskManager : IAsyncDisposable
     private readonly CancellationTokenSource _shutdown = new();
     private readonly object _sync = new();
     private readonly Dictionary<string, ExternalTaskExecutionState> _owned = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, string> _terminalOwnership = new(StringComparer.Ordinal);
     private readonly Dictionary<string, ExternalTaskExecutionState> _activeByProject;
     private readonly Task _startup;
     private bool _disposed;
@@ -279,16 +280,27 @@ public sealed class ExternalTaskManager : IAsyncDisposable
         ArgumentException.ThrowIfNullOrWhiteSpace(projectName);
         ArgumentException.ThrowIfNullOrWhiteSpace(id);
         await _startup.WaitAsync(ct).ConfigureAwait(false);
-        ExternalTaskExecutionState state;
+        ExternalTaskExecutionState? state = null;
+        string? terminalProjectName = null;
         lock (_sync)
         {
             var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
-            if (!_owned.TryGetValue(id, out state!) ||
-                !string.Equals(state.Record.ProjectName, projectName.Trim(), comparison))
+            var requestedProjectName = projectName.Trim();
+            if (_terminalOwnership.TryGetValue(id, out terminalProjectName))
+            {
+                if (!string.Equals(terminalProjectName, requestedProjectName, comparison))
+                    throw new KeyNotFoundException("The external task is not owned by this manager.");
+            }
+            else if (!_owned.TryGetValue(id, out state) ||
+                     !string.Equals(state.Record.ProjectName, requestedProjectName, comparison))
             {
                 throw new KeyNotFoundException("The external task is not owned by this manager.");
             }
         }
+
+        if (state is null)
+            return await CreateStore(_projects.OpenProject(terminalProjectName!)).LoadAsync(id, ct)
+                .ConfigureAwait(false);
 
         await state.StateLock.WaitAsync(ct).ConfigureAwait(false);
         try
@@ -451,6 +463,7 @@ public sealed class ExternalTaskManager : IAsyncDisposable
         {
             foreach (var state in _owned.Values) state.Cancellation.Dispose();
             _owned.Clear();
+            _terminalOwnership.Clear();
         }
 
         _shutdown.Dispose();
@@ -493,14 +506,17 @@ public sealed class ExternalTaskManager : IAsyncDisposable
 
         lock (_sync)
         {
+            _owned.Remove(state.Record.Id);
+            _terminalOwnership[state.Record.Id] = state.Record.ProjectName;
             if (_activeByProject.TryGetValue(state.Record.ProjectName, out var current) &&
                 ReferenceEquals(current, state))
             {
                 _activeByProject.Remove(state.Record.ProjectName);
             }
-        }
 
-        state.Completion.TrySetResult();
+            state.Cancellation.Dispose();
+            state.Completion.TrySetResult();
+        }
     }
 
     private async Task ExecuteActiveCoreAsync(ExternalTaskExecutionState state)

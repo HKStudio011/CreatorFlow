@@ -791,6 +791,39 @@ public class ExternalTaskManagerTests
     }
 
     [Fact]
+    public async Task TerminalCompletion_ReleasesPayloadAndCancelLoadsPersistedTerminalRecord()
+    {
+        await using var harness = new TaskHarness();
+        await harness.CreateProjectAsync("alpha");
+        WeakReference? payloadReference = null;
+        var manager = harness.CreateManager((_, payload, _, _) =>
+        {
+            payloadReference = new WeakReference(payload);
+            return Task.FromResult(new ExternalTaskResult { Output = "persisted-terminal" });
+        }, () => Now);
+        var task = await StartWithTransientPayload(manager);
+        var done = await WaitForTerminalAsync(harness, "alpha", task.Id);
+
+        var canceled = await manager.CancelAsync("alpha", task.Id, TestContext.Current.CancellationToken);
+        var repeated = await manager.CancelAsync("alpha", task.Id, TestContext.Current.CancellationToken);
+
+        Assert.Equal(ExternalTaskStatus.Done, canceled.Status);
+        Assert.Equal("persisted-terminal", canceled.Output);
+        Assert.Equal(canceled.CompletedUtc, repeated.CompletedUtc);
+        Assert.NotNull(payloadReference);
+        for (var attempt = 0; attempt < 20 && payloadReference.IsAlive; attempt++)
+        {
+            GC.Collect();
+            GC.WaitForPendingFinalizers();
+            GC.Collect();
+            await Task.Delay(25, TestContext.Current.CancellationToken);
+        }
+
+        Assert.False(payloadReference.IsAlive, "Terminal execution retained its opaque runner payload.");
+        Assert.Equal(ExternalTaskStatus.Done, done.Status);
+    }
+
+    [Fact]
     public async Task DoneSaveFailure_DuringDispose_DoesNotInvokeRegisteredFinalizer()
     {
         await using var harness = new TaskHarness();
@@ -943,6 +976,13 @@ public class ExternalTaskManagerTests
 
         using var lease = await harness.Automation.AcquireAgentRunLockAsync(TestContext.Current.CancellationToken);
     }
+
+    private static async Task<ExternalTask> StartWithTransientPayload(ExternalTaskManager manager) =>
+        await manager.StartAsync(
+            ExternalTaskType.Agent,
+            "alpha",
+            new ExternalTaskPayload(new object()),
+            TestContext.Current.CancellationToken);
 
     private static ExternalTask SeedTask(string projectName, ExternalTaskStatus status, DateTime createdUtc) => new()
     {

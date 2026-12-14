@@ -183,6 +183,45 @@ public sealed class McpWriteToolsTests
         Assert.Equal(new[] { "Project-A" }, changes);
     }
 
+    [Theory]
+    [InlineData("automations/new.json", "automations/new.json", false)]
+    [InlineData("./skills/new-skill/skill.json", "skills/new-skill/skill.json", false)]
+    [InlineData(".//AUTOMATIONS//existing.json", "automations/existing.json", true)]
+    [InlineData("skills/existing-skill/skill.json", "skills/existing-skill/skill.json", true)]
+    [InlineData("agents/session.json", "agents/session.json", true)]
+    [InlineData("delegations/delegation.json", "delegations/delegation.json", true)]
+    [InlineData("storyboards/storyboard.json", "storyboards/storyboard.json", true)]
+    [InlineData("externalTasks/task.json", "externalTasks/task.json", true)]
+    [InlineData("mediaTasks/task.json", "mediaTasks/task.json", true)]
+    [InlineData("mcpCalls/call.json", "mcpCalls/call.json", true)]
+    [InlineData("mcpServerCalls/call.json", "mcpServerCalls/call.json", true)]
+    [InlineData("timeline.json", "timeline.json", true)]
+    [InlineData("assets/workflows/workflow.json", "assets/workflows/workflow.json", true)]
+    [InlineData("assets/.staging/staged.json", "assets/.staging/staged.json", true)]
+    public async Task WriteWorkspaceFileAsync_ControlRecordPaths_CannotCreateOverwriteOrRedirect(
+        string path, string canonicalPath, bool existing)
+    {
+        await using var harness = new ToolHarness();
+        harness.CreateProject("project-a");
+        harness.AllowWrite("project-a");
+        var target = Path.Combine(
+            harness.ProjectDirectory("project-a"), canonicalPath.Replace('/', Path.DirectorySeparatorChar));
+        Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+        if (existing) await File.WriteAllTextAsync(target, "original", TestContext.Current.CancellationToken);
+
+        var error = await Assert.ThrowsAsync<McpToolError>(() => harness.Tools.WriteWorkspaceFileAsync(
+            "project-a", path, "attacker-controlled", overwrite: true,
+            cancellationToken: TestContext.Current.CancellationToken));
+
+        Assert.Equal(StatusCodes.Status422UnprocessableEntity, error.StatusCode);
+        Assert.Equal("validation_error", error.Error);
+        if (existing)
+            Assert.Equal("original", await File.ReadAllTextAsync(target, TestContext.Current.CancellationToken));
+        else
+            Assert.False(File.Exists(target));
+        Assert.False(Directory.Exists(Path.Combine(harness.ProjectDirectory("project-a"), "automationRuns")));
+    }
+
     [Fact]
     public async Task WriteWorkspaceFileAsync_IsExclusiveByDefaultAndPreservesExistingContent()
     {

@@ -5,7 +5,7 @@
   "bearer": "\u003Credacted\u003E",
   "headerSecret": "\u003Credacted\u003E",
   "environmentSecret": "\u003Credacted\u003E",
-  "loopbackPort": 53567,
+  "loopbackPort": 65520,
   "projectName": "stage-d-selected",
   "networkStageRerun": false,
   "projectAgentStageRerun": false,

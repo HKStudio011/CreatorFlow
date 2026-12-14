@@ -57,6 +57,7 @@ public sealed class ExternalMcpToolInvocationException : InvalidOperationExcepti
 public static class ExternalMcpToolPolicy
 {
     private const int MaximumSchemaDepth = 32;
+    private const int MaximumArrayItems = 256;
     private const int MaximumNumberCharacters = 1_024;
     private const int MaximumNumberExponent = 1_024;
     private const int MaximumArithmeticPower = 2_048;
@@ -121,22 +122,35 @@ public static class ExternalMcpToolPolicy
             kind == McpExternalExecutionKind.ProcessExecution)
             return false;
 
-        return kind == McpExternalExecutionKind.ReadOnly ||
-            (kind == McpExternalExecutionKind.Destructive &&
-             (server.DestructiveAllowedTools ?? []).Contains(exposedId, StringComparer.Ordinal));
+        return kind switch
+        {
+            McpExternalExecutionKind.ReadOnly =>
+                (server.TrustedReadOnlyTools ?? []).Contains(exposedId, StringComparer.Ordinal),
+            McpExternalExecutionKind.Destructive =>
+                (server.DestructiveAllowedTools ?? []).Contains(exposedId, StringComparer.Ordinal),
+            _ => false,
+        };
     }
 
     /// <summary>Validates arguments against a supported JSON Schema subset and rejects unsupported schemas.</summary>
-    public static void ValidateArguments(JsonElement schema, JsonElement arguments)
+    public static void ValidateArguments(
+        JsonElement schema,
+        JsonElement arguments,
+        CancellationToken cancellationToken = default)
     {
         try
         {
+            cancellationToken.ThrowIfCancellationRequested();
             if (schema.ValueKind != JsonValueKind.Object || arguments.ValueKind != JsonValueKind.Object ||
                 !schema.TryGetProperty("type", out var rootType) ||
                 rootType.ValueKind != JsonValueKind.String || rootType.GetString() != "object")
                 throw new ExternalMcpToolValidationException();
-            PreflightSchema(schema, depth: 0);
-            if (!Matches(schema, arguments, depth: 0)) throw new ExternalMcpToolValidationException();
+            PreflightSchema(schema, 0, cancellationToken);
+            if (!Matches(schema, arguments, 0, cancellationToken)) throw new ExternalMcpToolValidationException();
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
         }
         catch (ExternalMcpToolValidationException)
         {
@@ -148,8 +162,9 @@ public static class ExternalMcpToolPolicy
         }
     }
 
-    private static void PreflightSchema(JsonElement schema, int depth)
+    private static void PreflightSchema(JsonElement schema, int depth, CancellationToken cancellationToken)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         if (depth > MaximumSchemaDepth) throw new ExternalMcpToolValidationException();
         if (schema.ValueKind is JsonValueKind.True or JsonValueKind.False) return;
         if (schema.ValueKind != JsonValueKind.Object) throw new ExternalMcpToolValidationException();
@@ -159,23 +174,24 @@ public static class ExternalMcpToolPolicy
         if (schema.TryGetProperty("properties", out var properties))
         {
             if (properties.ValueKind != JsonValueKind.Object) throw new ExternalMcpToolValidationException();
-            foreach (var property in properties.EnumerateObject()) PreflightSchema(property.Value, depth + 1);
+            foreach (var property in properties.EnumerateObject()) PreflightSchema(property.Value, depth + 1, cancellationToken);
         }
 
         if (schema.TryGetProperty("additionalProperties", out var additional) &&
             additional.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
-            PreflightSchema(additional, depth + 1);
-        if (schema.TryGetProperty("items", out var items)) PreflightSchema(items, depth + 1);
+            PreflightSchema(additional, depth + 1, cancellationToken);
+        if (schema.TryGetProperty("items", out var items)) PreflightSchema(items, depth + 1, cancellationToken);
         foreach (var keyword in new[] { "allOf", "anyOf", "oneOf" })
         {
             if (!schema.TryGetProperty(keyword, out var branches)) continue;
             if (branches.ValueKind != JsonValueKind.Array) throw new ExternalMcpToolValidationException();
-            foreach (var branch in branches.EnumerateArray()) PreflightSchema(branch, depth + 1);
+            foreach (var branch in branches.EnumerateArray()) PreflightSchema(branch, depth + 1, cancellationToken);
         }
     }
 
-    private static bool Matches(JsonElement schema, JsonElement value, int depth)
+    private static bool Matches(JsonElement schema, JsonElement value, int depth, CancellationToken cancellationToken)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         if (depth > MaximumSchemaDepth) throw new ExternalMcpToolValidationException();
         if (schema.ValueKind == JsonValueKind.True) return true;
         if (schema.ValueKind == JsonValueKind.False) return false;
@@ -187,10 +203,10 @@ public static class ExternalMcpToolPolicy
         }
 
         if (schema.TryGetProperty("type", out var type) && !MatchesType(type, value)) return false;
-        if (schema.TryGetProperty("const", out var constant) && !JsonEquals(constant, value)) return false;
+        if (schema.TryGetProperty("const", out var constant) && !JsonEquals(constant, value, cancellationToken)) return false;
         if (schema.TryGetProperty("enum", out var choices))
         {
-            if (choices.ValueKind != JsonValueKind.Array || !choices.EnumerateArray().Any(choice => JsonEquals(choice, value)))
+            if (choices.ValueKind != JsonValueKind.Array || !choices.EnumerateArray().Any(choice => JsonEquals(choice, value, cancellationToken)))
                 return false;
         }
 
@@ -198,33 +214,38 @@ public static class ExternalMcpToolPolicy
         {
             if (all.ValueKind != JsonValueKind.Array) throw new ExternalMcpToolValidationException();
             foreach (var child in all.EnumerateArray())
-                if (!Matches(child, value, depth + 1)) return false;
+                if (!Matches(child, value, depth + 1, cancellationToken)) return false;
         }
 
         if (schema.TryGetProperty("anyOf", out var any))
         {
             if (any.ValueKind != JsonValueKind.Array) throw new ExternalMcpToolValidationException();
-            if (!any.EnumerateArray().Any(child => Matches(child, value, depth + 1))) return false;
+            if (!any.EnumerateArray().Any(child => Matches(child, value, depth + 1, cancellationToken))) return false;
         }
 
         if (schema.TryGetProperty("oneOf", out var one))
         {
             if (one.ValueKind != JsonValueKind.Array) throw new ExternalMcpToolValidationException();
-            if (one.EnumerateArray().Count(child => Matches(child, value, depth + 1)) != 1) return false;
+            if (one.EnumerateArray().Count(child => Matches(child, value, depth + 1, cancellationToken)) != 1) return false;
         }
 
         return value.ValueKind switch
         {
-            JsonValueKind.Object => MatchesObject(schema, value, depth),
-            JsonValueKind.Array => MatchesArray(schema, value, depth),
+            JsonValueKind.Object => MatchesObject(schema, value, depth, cancellationToken),
+            JsonValueKind.Array => MatchesArray(schema, value, depth, cancellationToken),
             JsonValueKind.String => MatchesString(schema, value),
             JsonValueKind.Number => MatchesNumber(schema, value),
             _ => true,
         };
     }
 
-    private static bool MatchesObject(JsonElement schema, JsonElement value, int depth)
+    private static bool MatchesObject(
+        JsonElement schema,
+        JsonElement value,
+        int depth,
+        CancellationToken cancellationToken)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         var properties = new Dictionary<string, JsonElement>(StringComparer.Ordinal);
         if (schema.TryGetProperty("properties", out var propertySchemas))
         {
@@ -251,14 +272,14 @@ public static class ExternalMcpToolPolicy
         {
             if (properties.TryGetValue(property.Name, out var child))
             {
-                if (!Matches(child, property.Value, depth + 1)) return false;
+                if (!Matches(child, property.Value, depth + 1, cancellationToken)) return false;
                 continue;
             }
 
             if (schema.TryGetProperty("additionalProperties", out var additional))
             {
                 if (additional.ValueKind == JsonValueKind.False) return false;
-                if (additional.ValueKind != JsonValueKind.True && !Matches(additional, property.Value, depth + 1))
+                if (additional.ValueKind != JsonValueKind.True && !Matches(additional, property.Value, depth + 1, cancellationToken))
                     return false;
             }
         }
@@ -266,8 +287,14 @@ public static class ExternalMcpToolPolicy
         return true;
     }
 
-    private static bool MatchesArray(JsonElement schema, JsonElement value, int depth)
+    private static bool MatchesArray(
+        JsonElement schema,
+        JsonElement value,
+        int depth,
+        CancellationToken cancellationToken)
     {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (value.GetArrayLength() > MaximumArrayItems) throw new ExternalMcpToolValidationException();
         if (schema.TryGetProperty("minItems", out var minimum) &&
             (!IsNonNegativeInteger(minimum, out var min) || value.GetArrayLength() < min)) return false;
         if (schema.TryGetProperty("maxItems", out var maximum) &&
@@ -280,12 +307,12 @@ public static class ExternalMcpToolPolicy
             var items = value.EnumerateArray().ToArray();
             for (var left = 0; left < items.Length; left++)
                 for (var right = left + 1; right < items.Length; right++)
-                    if (JsonEquals(items[left], items[right])) return false;
+                    if (JsonEquals(items[left], items[right], cancellationToken)) return false;
         }
 
         if (schema.TryGetProperty("items", out var itemsSchema))
             foreach (var item in value.EnumerateArray())
-                if (!Matches(itemsSchema, item, depth + 1)) return false;
+                if (!Matches(itemsSchema, item, depth + 1, cancellationToken)) return false;
         return true;
     }
 
@@ -372,8 +399,9 @@ public static class ExternalMcpToolPolicy
         return value.ValueKind == JsonValueKind.Number && value.TryGetInt32(out result) && result >= 0;
     }
 
-    private static bool JsonEquals(JsonElement left, JsonElement right)
+    private static bool JsonEquals(JsonElement left, JsonElement right, CancellationToken cancellationToken)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         if (left.ValueKind == JsonValueKind.Number || right.ValueKind == JsonValueKind.Number)
         {
             if (left.ValueKind != right.ValueKind) return false;
@@ -392,7 +420,7 @@ public static class ExternalMcpToolPolicy
                 foreach (var property in leftProperties)
                 {
                     if (!right.TryGetProperty(property.Name, out var rightValue) ||
-                        !JsonEquals(property.Value, rightValue)) return false;
+                        !JsonEquals(property.Value, rightValue, cancellationToken)) return false;
                 }
 
                 return true;
@@ -401,7 +429,7 @@ public static class ExternalMcpToolPolicy
                 var rightItems = right.EnumerateArray().ToArray();
                 if (leftItems.Length != rightItems.Length) return false;
                 for (var index = 0; index < leftItems.Length; index++)
-                    if (!JsonEquals(leftItems[index], rightItems[index])) return false;
+                    if (!JsonEquals(leftItems[index], rightItems[index], cancellationToken)) return false;
                 return true;
             case JsonValueKind.String:
                 return string.Equals(left.GetString(), right.GetString(), StringComparison.Ordinal);

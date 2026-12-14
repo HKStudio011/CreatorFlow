@@ -172,7 +172,7 @@ public sealed class ExternalAgentService
 
         var builtInTools = AgentTooling.CreateTools(
             new CanvasTools(canvasStore, canvas),
-            new WorkspaceTools(files),
+            new WorkspaceTools(files, externalRestrictions: true),
             new MemoryTools(files),
             delegateTools,
             requestedTools);

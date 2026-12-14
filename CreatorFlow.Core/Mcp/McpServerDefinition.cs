@@ -39,6 +39,9 @@ public sealed class McpServerDefinition
     /// <summary>Exposed tool ids explicitly approved for external MCP access; empty by default.</summary>
     public List<string> ExternalAllowedTools { get; set; } = [];
 
+    /// <summary>User-reviewed read-only tool ids trusted for external calls; empty by default.</summary>
+    public List<string> TrustedReadOnlyTools { get; set; } = [];
+
     /// <summary>Exposed tool ids explicitly approved for destructive external calls; empty by default.</summary>
     public List<string> DestructiveAllowedTools { get; set; } = [];
 

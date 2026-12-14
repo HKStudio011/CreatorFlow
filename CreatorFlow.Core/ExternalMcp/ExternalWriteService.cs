@@ -72,6 +72,7 @@ public sealed class ExternalWriteService
                 Path.Combine(files.RootDirectory, "canvas.json"),
                 comparison))
         {
+            ExternalWorkspaceFilePolicy.ValidateGenericWrite(files, path);
             await files.WriteAsync(path, content, exclusive: !overwrite, cancellationToken).ConfigureAwait(false);
             return "ok";
         }

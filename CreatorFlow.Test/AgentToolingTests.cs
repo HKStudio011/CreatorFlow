@@ -137,6 +137,18 @@ public class AgentToolingTests
     }
 
     [Fact]
+    public async Task WorkspaceTools_InteractiveRead_KeepsUnboundedDefault()
+    {
+        using var fixture = new Fixture();
+        var content = new string('x', 65_537);
+        await fixture.WorkspaceTools.WriteWorkspaceFile("large.txt", content);
+
+        var result = await fixture.WorkspaceTools.ReadWorkspaceFile("large.txt");
+
+        Assert.Equal(content, result);
+    }
+
+    [Fact]
     public async Task SkillSelector_SelectionIsSavedOnCurrentSession()
     {
         using var fixture = new Fixture();

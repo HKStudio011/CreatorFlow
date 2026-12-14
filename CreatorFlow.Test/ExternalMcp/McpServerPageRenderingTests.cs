@@ -32,7 +32,10 @@ public sealed class McpServerPageRenderingTests
 
         Assert.Equal("OFF", page.Find("#mcp-observed-state").TextContent.Trim());
         Assert.Contains("Chưa có endpoint", page.Find("#mcp-observed-endpoint").TextContent, StringComparison.Ordinal);
-        Assert.Contains("Chưa có project nào được cấp quyền", page.Markup, StringComparison.Ordinal);
+        Assert.Contains("Chưa cấp quyền project nào", page.Markup, StringComparison.Ordinal);
+        Assert.Contains("Bật MCP server", page.Find(".mcp-server-header").TextContent, StringComparison.Ordinal);
+        Assert.NotNull(page.Find(".mcp-server-header #mcp-server-enabled"));
+        Assert.Contains("Cho phép mạng nội bộ", page.Markup, StringComparison.Ordinal);
         Assert.Empty(harness.SettingsStore.Get().Projects);
         Assert.Empty(harness.SettingsStore.Get().EnabledTools);
         Assert.All(page.FindAll("input[data-global-tool]"), input => Assert.False(IsChecked(input)));
@@ -171,6 +174,37 @@ public sealed class McpServerPageRenderingTests
     }
 
     [Fact]
+    public async Task Page_ConfirmedCertificateRotation_RebindsWithUsableFingerprintWithoutLeaks()
+    {
+        await using var harness = new PageHarness(ConfigureHttps);
+        var endpoint = await harness.Host.StartAsync(Xunit.TestContext.Current.CancellationToken);
+        Assert.NotNull(endpoint);
+        Assert.NotNull(endpoint.CertificateFingerprint);
+        var previousFingerprint = endpoint.CertificateFingerprint;
+        var page = harness.Render();
+
+        page.Find("#mcp-rotate-certificate").Click();
+        Assert.NotNull(page.Find("#mcp-confirm-certificate-rotation"));
+        Assert.Equal(previousFingerprint, harness.Host.ObservedEndpoint!.CertificateFingerprint);
+        page.Find("#mcp-confirm-certificate-rotation").Click();
+
+        page.WaitForAssertion(() => Assert.NotEqual(
+            previousFingerprint,
+            harness.Host.ObservedEndpoint!.CertificateFingerprint), TimeSpan.FromSeconds(10));
+        Assert.Equal(McpServerHostState.Listening, harness.Host.ObservedState);
+        Assert.DoesNotContain(TlsPassword, page.Find(".mcp-server-notice").TextContent, StringComparison.Ordinal);
+        Assert.DoesNotContain(ValidToken, page.Find(".mcp-server-notice").TextContent, StringComparison.Ordinal);
+        Assert.DoesNotContain("PRIVATE KEY", page.Markup, StringComparison.Ordinal);
+        Assert.Equal("password", page.Find("#mcp-tls-password").GetAttribute("type"));
+
+        page.Find("#mcp-health-test").Click();
+        page.WaitForAssertion(
+            () => Assert.Contains("Health OK", page.Find("#mcp-health-result").TextContent, StringComparison.Ordinal),
+            TimeSpan.FromSeconds(8));
+        AssertNoHealthSecrets(page);
+    }
+
+    [Fact]
     public async Task Page_ExternalTools_BlockProcessAndRequireExplicitDestructiveGrants()
     {
         var tools = new[]
@@ -184,17 +218,25 @@ public sealed class McpServerPageRenderingTests
         var page = harness.Render();
 
         page.WaitForAssertion(() => Assert.Equal(3, page.FindAll(".mcp-external-tool-row").Count), TimeSpan.FromSeconds(5));
+        const string readId = "mcp__alpha__read_item";
         const string deleteId = "mcp__alpha__delete_record";
         const string processId = "mcp__alpha__run_shell";
         Assert.Contains("Bị chặn process execution", page.Find($"[data-tool-row='{DomKey(processId)}']").TextContent, StringComparison.Ordinal);
         Assert.True(page.Find(ToolSelector(processId, "client")).HasAttribute("disabled"));
         Assert.True(page.Find(ToolSelector(processId, "external")).HasAttribute("disabled"));
+        Assert.True(page.Find(ToolSelector(processId, "trusted-readonly")).HasAttribute("disabled"));
         Assert.True(page.Find(ToolSelector(processId, "destructive")).HasAttribute("disabled"));
+        Assert.True(page.Find(ToolSelector(deleteId, "trusted-readonly")).HasAttribute("disabled"));
+        Assert.False(IsChecked(page.Find(ToolSelector(readId, "trusted-readonly"))));
+        Assert.Contains("Trusted ReadOnly", page.Markup, StringComparison.Ordinal);
         Assert.Contains("Destructive", page.Find($"[data-tool-row='{DomKey(deleteId)}'] .mcp-destructive-warning").TextContent, StringComparison.Ordinal);
         Assert.False(IsChecked(page.Find(ToolSelector(deleteId, "client"))));
         Assert.False(IsChecked(page.Find(ToolSelector(deleteId, "external"))));
         Assert.False(IsChecked(page.Find(ToolSelector(deleteId, "destructive"))));
 
+        page.Find(ToolSelector(readId, "client")).Change(true);
+        page.Find(ToolSelector(readId, "external")).Change(true);
+        page.Find(ToolSelector(readId, "trusted-readonly")).Change(true);
         page.Find(ToolSelector(deleteId, "client")).Change(true);
         page.Find(ToolSelector(deleteId, "external")).Change(true);
         page.Find(ToolSelector(deleteId, "destructive")).Change(true);
@@ -202,11 +244,14 @@ public sealed class McpServerPageRenderingTests
 
         page.WaitForAssertion(() => Assert.Contains(deleteId, harness.ConfigurationStore.GetRequired("alpha").DestructiveAllowedTools));
         var server = harness.ConfigurationStore.GetRequired("alpha");
+        Assert.Contains(readId, server.TrustedReadOnlyTools);
+        Assert.DoesNotContain(deleteId, server.TrustedReadOnlyTools);
         Assert.Contains(deleteId, server.EnabledTools);
         Assert.Contains(deleteId, server.ExternalAllowedTools);
         Assert.Contains(deleteId, server.DestructiveAllowedTools);
         Assert.DoesNotContain(processId, server.EnabledTools);
         Assert.DoesNotContain(processId, server.ExternalAllowedTools);
+        Assert.DoesNotContain(processId, server.TrustedReadOnlyTools);
         Assert.DoesNotContain(processId, server.DestructiveAllowedTools);
     }
 
@@ -248,13 +293,13 @@ public sealed class McpServerPageRenderingTests
         });
         var configuredOnly = harness.Render();
         Assert.Equal("OFF", configuredOnly.Find("#mcp-observed-state").TextContent.Trim());
-        Assert.DoesNotContain("LISTENING", configuredOnly.Markup, StringComparison.Ordinal);
+        Assert.DoesNotContain("Đang lắng nghe", configuredOnly.Markup, StringComparison.Ordinal);
 
         var endpoint = await harness.Host.StartAsync(Xunit.TestContext.Current.CancellationToken);
         Assert.NotNull(endpoint);
         var listening = harness.Render();
         Assert.Equal(McpServerHostState.Listening, harness.Host.ObservedState);
-        Assert.Equal("LISTENING", listening.Find("#mcp-observed-state").TextContent.Trim());
+        Assert.Equal("Đang lắng nghe", listening.Find("#mcp-observed-state").TextContent.Trim());
         Assert.Contains(endpoint.Url, listening.Find("#mcp-observed-endpoint").TextContent, StringComparison.Ordinal);
 
         await harness.Context.DisposeComponentsAsync();
@@ -389,6 +434,7 @@ public sealed class McpServerPageRenderingTests
             await store.SaveAsync(new ExternalCallAudit
             {
                 Id = $"audit-{index:00}",
+                ClientIp = index == 21 ? "203.0.113.44" : "198.51.100.10",
                 ProjectName = project,
                 Tool = $"tool_{index:00}",
                 Status = ExternalCallAuditStatus.Done,
@@ -407,6 +453,7 @@ public sealed class McpServerPageRenderingTests
         Assert.Contains("tool_21", page.Markup, StringComparison.Ordinal);
         Assert.Contains("tool_02", page.Markup, StringComparison.Ordinal);
         Assert.DoesNotContain("tool_01", page.Markup, StringComparison.Ordinal);
+        Assert.Contains("203.0.113.44", page.Markup, StringComparison.Ordinal);
         Assert.True(page.Markup.IndexOf("tool_21", StringComparison.Ordinal) < page.Markup.IndexOf("tool_20", StringComparison.Ordinal));
         Assert.DoesNotContain(ValidToken, page.Markup, StringComparison.Ordinal);
         Assert.DoesNotContain(ProviderSecret, page.Markup, StringComparison.Ordinal);

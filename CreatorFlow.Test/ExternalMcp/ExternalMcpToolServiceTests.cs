@@ -29,26 +29,32 @@ public sealed class ExternalMcpToolServiceTests
             new DiscoveredTool("read_item", McpExternalExecutionKind.ReadOnly));
         definition.EnabledTools = [exposedId];
         definition.ExternalAllowedTools = null!;
+        definition.TrustedReadOnlyTools = null!;
         definition.DestructiveAllowedTools = null!;
 
         Assert.Empty(new McpServerDefinition().ExternalAllowedTools);
+        Assert.Empty(new McpServerDefinition().TrustedReadOnlyTools);
         Assert.Empty(new McpServerDefinition().DestructiveAllowedTools);
         harness.Store.Save(definition);
         var saved = harness.Store.GetRequired("alpha");
         Assert.Empty(saved.ExternalAllowedTools);
+        Assert.Empty(saved.TrustedReadOnlyTools);
         Assert.Empty(saved.DestructiveAllowedTools);
 
         saved.EnabledTools.Add(McpToolNaming.Create("alpha", "other"));
         saved.ExternalAllowedTools.Add(exposedId);
+        saved.TrustedReadOnlyTools.Add(exposedId);
         saved.DestructiveAllowedTools.Add(exposedId);
         var reread = harness.Store.GetRequired("alpha");
         Assert.Equal([exposedId], reread.EnabledTools);
         Assert.Empty(reread.ExternalAllowedTools);
+        Assert.Empty(reread.TrustedReadOnlyTools);
         Assert.Empty(reread.DestructiveAllowedTools);
     }
 
     [Theory]
     [InlineData("external")]
+    [InlineData("trusted")]
     [InlineData("destructive")]
     public void Configuration_ExternalListsRejectInvalidOrDuplicateIds(string list)
     {
@@ -57,6 +63,7 @@ public sealed class ExternalMcpToolServiceTests
             new DiscoveredTool("read_item", McpExternalExecutionKind.ReadOnly));
         var invalid = McpToolNaming.Create("other", "read_item");
         if (list == "external") definition.ExternalAllowedTools = [invalid, invalid];
+        else if (list == "trusted") definition.TrustedReadOnlyTools = [invalid, invalid];
         else definition.DestructiveAllowedTools = [invalid, invalid];
 
         Assert.Throws<ArgumentException>(() => harness.Store.Save(definition));
@@ -93,10 +100,37 @@ public sealed class ExternalMcpToolServiceTests
         Assert.Equal(McpExternalExecutionKind.ProcessExecution, ExternalMcpToolPolicy.Classify(unknown));
     }
 
+    [Fact]
+    public void Policy_ReadOnlyIsDeniedWithoutTrustedReadOnlyGrant()
+    {
+        const string exposedId = "mcp__alpha__read_item";
+        var server = new McpServerDefinition
+        {
+            Enabled = true,
+            EnabledTools = [exposedId],
+            ExternalAllowedTools = [exposedId],
+            DestructiveAllowedTools = [exposedId],
+        };
+        var permission = new McpProjectPermission { Read = true, ExternalMcp = true };
+
+        Assert.False(ExternalMcpToolPolicy.IsAllowed(
+            server, exposedId, McpExternalExecutionKind.ReadOnly, permission));
+        server.TrustedReadOnlyTools = [exposedId];
+        server.DestructiveAllowedTools = [];
+        Assert.True(ExternalMcpToolPolicy.IsAllowed(
+            server, exposedId, McpExternalExecutionKind.ReadOnly, permission));
+        Assert.False(ExternalMcpToolPolicy.IsAllowed(
+            server, exposedId, McpExternalExecutionKind.ProcessExecution, permission));
+        server.TrustedReadOnlyTools = null!;
+        Assert.False(ExternalMcpToolPolicy.IsAllowed(
+            server, exposedId, McpExternalExecutionKind.ReadOnly, permission));
+    }
+
     [Theory]
     [InlineData("server-off", "delete_record", "tool_disabled")]
     [InlineData("tool-off", "delete_record", "tool_disabled")]
     [InlineData("external-off", "delete_record", "tool_disabled")]
+    [InlineData("trusted-readonly-off", "read_item", "tool_disabled")]
     [InlineData("project-off", "delete_record", "project_not_allowed")]
     [InlineData("destructive-off", "delete_record", "tool_disabled")]
     [InlineData("shell", "run_shell", "tool_disabled")]
@@ -124,7 +158,8 @@ public sealed class ExternalMcpToolServiceTests
         Assert.Equal(StatusCodes.Status403Forbidden, error.StatusCode);
         Assert.Equal(reason, error.Reason);
         Assert.Equal(0, harness.Client("alpha").CallCount);
-        var audit = Assert.Single(await harness.ExternalAudits().ListAsync(TestContext.Current.CancellationToken));
+        var auditStore = mode == "project-off" ? harness.WorkspaceExternalAudits() : harness.ExternalAudits();
+        var audit = Assert.Single(await auditStore.ListAsync(TestContext.Current.CancellationToken));
         Assert.Equal(ExternalCallAuditStatus.Denied, audit.Status);
     }
 
@@ -281,6 +316,35 @@ public sealed class ExternalMcpToolServiceTests
             ProjectName, "alpha", "read_item", Args(arguments), TestContext.Current.CancellationToken));
 
         Assert.Equal(StatusCodes.Status422UnprocessableEntity, error.StatusCode);
+        Assert.Equal(0, harness.Client("alpha").CallCount);
+    }
+
+    [Fact]
+    public void Policy_ValidateArguments_HonorsCancellationBeforeMatching()
+    {
+        using var schema = JsonDocument.Parse("""
+            {"type":"object","properties":{"values":{"type":"array","uniqueItems":true}}}
+            """);
+        using var arguments = JsonDocument.Parse("{\"values\":[0,1]}");
+
+        Assert.Throws<OperationCanceledException>(() => ExternalMcpToolPolicy.ValidateArguments(
+            schema.RootElement,
+            arguments.RootElement,
+            new CancellationToken(canceled: true)));
+    }
+
+    [Fact]
+    public async Task CallExternalMcpTool_ArrayAbove256Items_Returns422BeforeUniquenessOrOutbound()
+    {
+        await using var harness = new ExternalToolHarness();
+        AddNumericTool(harness, "{\"type\":\"array\",\"items\":{\"type\":\"number\"},\"uniqueItems\":true}");
+        var arguments = Args(JsonSerializer.Serialize(new { payload = Enumerable.Range(0, 257) }));
+
+        var error = await Assert.ThrowsAsync<McpToolError>(() => harness.Tools.CallExternalMcpToolAsync(
+            ProjectName, "alpha", "read_item", arguments, TestContext.Current.CancellationToken));
+
+        Assert.Equal(StatusCodes.Status422UnprocessableEntity, error.StatusCode);
+        Assert.Equal("invalid_tool_arguments", error.Reason);
         Assert.Equal(0, harness.Client("alpha").CallCount);
     }
 
@@ -537,13 +601,16 @@ public sealed class ExternalMcpToolServiceTests
     [InlineData("server-off")]
     [InlineData("tool-off")]
     [InlineData("external-off")]
+    [InlineData("trusted-readonly-off")]
     [InlineData("project-off")]
     [InlineData("destructive-off")]
     public async Task ExternalSnapshot_InvocationRechecksLivePolicyAfterRevoke(string mode)
     {
         await using var harness = new ExternalToolHarness();
         harness.AddDefaultServer();
-        await harness.WriteSkillAsync("skill-a", "mcp__alpha__delete_record");
+        var toolName = mode == "trusted-readonly-off" ? "read_item" : "delete_record";
+        var exposedId = McpToolNaming.Create("alpha", toolName);
+        await harness.WriteSkillAsync("skill-a", exposedId);
         harness.SetEnabledSkills("skill-a");
         var snapshot = await harness.Gateway.CreateExternalSnapshotAsync(
             harness.Files,
@@ -551,7 +618,7 @@ public sealed class ExternalMcpToolServiceTests
             harness.CurrentPermission(),
             TestContext.Current.CancellationToken);
         var tool = Assert.IsType<McpPolicyTool>(Assert.Single(
-            snapshot.Tools, tool => tool.Name == "mcp__alpha__delete_record"));
+            snapshot.Tools, tool => tool.Name == exposedId));
         harness.ApplyDenial(mode);
 
         await Assert.ThrowsAnyAsync<InvalidOperationException>(async () => await tool.InvokeAsync(
@@ -739,6 +806,7 @@ public sealed class ExternalMcpToolServiceTests
         McpExternalExecutionKind Kind,
         bool ClientEnabled = true,
         bool ExternalAllowed = true,
+        bool TrustedReadOnly = true,
         bool DestructiveAllowed = false,
         bool Annotate = true,
         string Description = "Test tool",
@@ -820,6 +888,8 @@ public sealed class ExternalMcpToolServiceTests
             EnabledTools = tools.Where(tool => tool.ClientEnabled)
                 .Select(tool => McpToolNaming.Create("alpha", tool.Name)).ToList(),
             ExternalAllowedTools = tools.Where(tool => tool.ExternalAllowed)
+                .Select(tool => McpToolNaming.Create("alpha", tool.Name)).ToList(),
+            TrustedReadOnlyTools = tools.Where(tool => tool.TrustedReadOnly)
                 .Select(tool => McpToolNaming.Create("alpha", tool.Name)).ToList(),
             DestructiveAllowedTools = tools.Where(tool => tool.DestructiveAllowed)
                 .Select(tool => McpToolNaming.Create("alpha", tool.Name)).ToList(),
@@ -905,11 +975,13 @@ public sealed class ExternalMcpToolServiceTests
                 "shell" => "run_shell",
                 "process" => "spawn_process",
                 "code" => "execute_code",
+                "trusted-readonly-off" => "read_item",
                 _ => "delete_record",
             };
             var exposedId = McpToolNaming.Create("alpha", target);
             if (mode == "tool-off") definition.EnabledTools.Remove(exposedId);
             else if (mode == "external-off") definition.ExternalAllowedTools.Remove(exposedId);
+            else if (mode == "trusted-readonly-off") definition.TrustedReadOnlyTools.Remove(exposedId);
             else if (mode == "destructive-off") definition.DestructiveAllowedTools.Remove(exposedId);
             else throw new ArgumentOutOfRangeException(nameof(mode), mode, "Unknown denial mode");
             Store.Save(definition);
@@ -942,6 +1014,8 @@ public sealed class ExternalMcpToolServiceTests
         }
 
         public ExternalCallAuditStore ExternalAudits() => new(Files, AuditSecrets());
+
+        public ExternalCallAuditStore WorkspaceExternalAudits() => new(new WorkspaceFiles(Root), AuditSecrets());
 
         public async Task<string> ReadAllAuditRawAsync()
         {

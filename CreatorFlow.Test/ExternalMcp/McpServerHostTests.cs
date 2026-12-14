@@ -276,6 +276,35 @@ public sealed class McpServerHostTests
         AssertCurrentUserOnlyPermissions(settings.TlsCertificatePath!);
     }
 
+    [Fact]
+    public void CertificateManager_ExplicitRotation_ChangesKeyPairAndPreservesCurrentUserAcl()
+    {
+        using var directory = new TemporaryDirectory();
+        var settings = PrivateNetwork(directory.Path);
+        var manager = new McpCertificateManager();
+        var first = manager.EnsureCertificate(settings);
+
+        var rotated = manager.RotateCertificate(settings);
+
+        Assert.NotEqual(first, rotated);
+        AssertCurrentUserOnlyPermissions(settings.TlsCertificatePath!);
+        using var certificate = X509CertificateLoader.LoadPkcs12FromFile(
+            settings.TlsCertificatePath!, settings.TlsCertificatePassword, X509KeyStorageFlags.EphemeralKeySet);
+        Assert.True(certificate.HasPrivateKey);
+        Assert.Equal(rotated, Convert.ToHexString(certificate.GetCertHash(HashAlgorithmName.SHA256)).ToLowerInvariant());
+    }
+
+    [Fact]
+    public async Task RotateCertificateAsync_RequiresSavedPrivateNetworkSettings()
+    {
+        await using var host = CreateHost(Loopback());
+
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => host.RotateCertificateAsync());
+
+        Assert.Contains("private-network", error.Message, StringComparison.Ordinal);
+        Assert.Equal(McpServerHostState.Stopped, host.ObservedState);
+    }
+
     private static McpServerHost CreateHost(McpServerSettings settings)
     {
         var projects = new ProjectStore(WorkspacePaths.GetDefaultRoot());

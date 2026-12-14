@@ -226,6 +226,29 @@ public sealed class McpServerHost : IAsyncDisposable
         }
     }
 
+    /// <summary>Rotates the saved private-network certificate and rebinds an active listener.</summary>
+    public async Task<McpEndpoint?> RotateCertificateAsync(CancellationToken cancellationToken = default)
+    {
+        var rebind = false;
+        await _lifecycleSync.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            var settings = _settingsStore.Get();
+            McpServerSettingsValidator.ValidateAndNormalize(settings, _allowEphemeralPort);
+            if (!settings.AllowPrivateNetwork)
+                throw new InvalidOperationException("Certificate rotation requires saved private-network settings.");
+            rebind = ObservedState == McpServerHostState.Listening && ObservedEndpoint?.IsPrivateNetwork == true;
+            _certificateManager.RotateCertificate(settings);
+        }
+        finally
+        {
+            _lifecycleSync.Release();
+        }
+
+        // The replacement is already durable; finish the rebind before publishing an observed result.
+        return rebind ? await StartAsync(CancellationToken.None).ConfigureAwait(false) : null;
+    }
+
     /// <summary>Closes the listener and releases its certificate. Repeated calls are safe.</summary>
     public async Task StopAsync()
     {

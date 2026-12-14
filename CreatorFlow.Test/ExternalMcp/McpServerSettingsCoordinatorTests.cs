@@ -24,6 +24,7 @@ public sealed class McpServerSettingsCoordinatorTests
             var candidateServers = configurationStore.List().ToList();
             candidateServers[0].EnabledTools.Add(ToolId);
             candidateServers[0].ExternalAllowedTools.Add(ToolId);
+            candidateServers[0].TrustedReadOnlyTools.Add(ToolId);
             var saveCount = 0;
             var coordinator = new McpServerSettingsCoordinator(
                 serverStore,
@@ -104,6 +105,7 @@ public sealed class McpServerSettingsCoordinatorTests
             var candidateServers = configurationStore.List().ToList();
             candidateServers[0].EnabledTools.Add(ToolId);
             candidateServers[0].ExternalAllowedTools.Add(ToolId);
+            candidateServers[0].TrustedReadOnlyTools.Add(ToolId);
             var saveCount = 0;
             var candidateWasPublishedAndEffective = false;
             var coordinator = new McpServerSettingsCoordinator(

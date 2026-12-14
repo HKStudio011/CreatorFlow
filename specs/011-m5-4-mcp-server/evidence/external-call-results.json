@@ -14,42 +14,49 @@
       "passed": true,
       "actual": "An error occurred invoking \u0027call_external_mcp_tool\u0027: {\u0022error\u0022:\u0022forbidden\u0022,\u0022reason\u0022:\u0022tool_disabled\u0022}",
       "outboundDelta": 0,
-      "elapsedMs": 13
+      "elapsedMs": 14
     },
     {
       "id": "deny-client-tool-off",
       "passed": true,
       "actual": "An error occurred invoking \u0027call_external_mcp_tool\u0027: {\u0022error\u0022:\u0022forbidden\u0022,\u0022reason\u0022:\u0022tool_disabled\u0022}",
       "outboundDelta": 0,
-      "elapsedMs": 3
+      "elapsedMs": 5
     },
     {
       "id": "deny-external-allowlist-off",
       "passed": true,
       "actual": "An error occurred invoking \u0027call_external_mcp_tool\u0027: {\u0022error\u0022:\u0022forbidden\u0022,\u0022reason\u0022:\u0022tool_disabled\u0022}",
       "outboundDelta": 0,
-      "elapsedMs": 3
+      "elapsedMs": 4
+    },
+    {
+      "id": "deny-trusted-readonly-off",
+      "passed": true,
+      "actual": "An error occurred invoking \u0027call_external_mcp_tool\u0027: {\u0022error\u0022:\u0022forbidden\u0022,\u0022reason\u0022:\u0022tool_disabled\u0022}",
+      "outboundDelta": 0,
+      "elapsedMs": 5
     },
     {
       "id": "deny-project-read-off",
       "passed": true,
       "actual": "An error occurred invoking \u0027call_external_mcp_tool\u0027: {\u0022error\u0022:\u0022forbidden\u0022,\u0022reason\u0022:\u0022project_not_allowed\u0022}",
       "outboundDelta": 0,
-      "elapsedMs": 3
+      "elapsedMs": 4
     },
     {
       "id": "deny-project-external-off",
       "passed": true,
       "actual": "An error occurred invoking \u0027call_external_mcp_tool\u0027: {\u0022error\u0022:\u0022forbidden\u0022,\u0022reason\u0022:\u0022project_not_allowed\u0022}",
       "outboundDelta": 0,
-      "elapsedMs": 2
+      "elapsedMs": 3
     },
     {
       "id": "allow-echo-all-required-gates",
       "passed": true,
       "actual": "{\u0022Text\u0022:\u0022stage-d-echo-ok\u0022,\u0022Annotations\u0022:null,\u0022AdditionalProperties\u0022:null}",
       "outboundDelta": 1,
-      "elapsedMs": 66
+      "elapsedMs": 86
     },
     {
       "id": "deny-destructive-flag-off",
@@ -63,42 +70,42 @@
       "passed": true,
       "actual": "{\u0022Text\u0022:\u0022[REDACTED]\u0022,\u0022Annotations\u0022:null,\u0022AdditionalProperties\u0022:null}",
       "outboundDelta": 1,
-      "elapsedMs": 9
+      "elapsedMs": 12
     },
     {
       "id": "deny-process-even-all-flags-read-only-metadata",
       "passed": true,
       "actual": "An error occurred invoking \u0027call_external_mcp_tool\u0027: {\u0022error\u0022:\u0022forbidden\u0022,\u0022reason\u0022:\u0022tool_disabled\u0022}",
       "outboundDelta": 0,
-      "elapsedMs": 5
+      "elapsedMs": 7
     },
     {
       "id": "deny-shell-code-even-all-flags-misleading-metadata",
       "passed": true,
       "actual": "An error occurred invoking \u0027call_external_mcp_tool\u0027: {\u0022error\u0022:\u0022forbidden\u0022,\u0022reason\u0022:\u0022tool_disabled\u0022}",
       "outboundDelta": 0,
-      "elapsedMs": 5
+      "elapsedMs": 9
     },
     {
       "id": "timeout-real-wait-under-60s-contract",
       "passed": true,
-      "actual": "timeout; elapsedMs=1015; outboundDelta=1",
+      "actual": "timeout; elapsedMs=1026; outboundDelta=1",
       "outboundDelta": 1,
-      "elapsedMs": 1015
+      "elapsedMs": 1026
     },
     {
       "id": "redact-bearer-header-environment-real-echo",
       "passed": true,
       "actual": "{\u0022Text\u0022:\u0022stage-d-redaction bearer=[REDACTED] header=[REDACTED] environment=[REDACTED]\u0022,\u0022Annotations\u0022:null,\u0022AdditionalProperties\u0022:null}",
       "outboundDelta": 1,
-      "elapsedMs": 13
+      "elapsedMs": 15
     },
     {
       "id": "real-server-error-sanitized",
       "passed": true,
       "actual": "An error occurred invoking \u0027call_external_mcp_tool\u0027: {\u0022error\u0022:\u0022internal_error\u0022,\u0022reason\u0022:\u0022internal\u0022}",
       "outboundDelta": 1,
-      "elapsedMs": 10
+      "elapsedMs": 14
     }
   ]
 }

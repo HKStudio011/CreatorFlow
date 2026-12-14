@@ -112,7 +112,8 @@ public sealed class ExternalMcpTools
             projectName,
             projectScoped: true,
             new { projectName, path },
-            async (files, _, _) => await files!.ReadTextAsync(path, cancellationToken).ConfigureAwait(false),
+            async (files, _, _) => await ExternalWorkspaceFilePolicy.ReadBoundedTextAsync(files!, path, cancellationToken)
+                .ConfigureAwait(false),
             cancellationToken).ConfigureAwait(false) ?? "";
 
     /// <summary>Recalls one value from the project's long-term memory.</summary>
@@ -522,7 +523,7 @@ public sealed class ExternalMcpTools
         audit.DurationMs = stopwatch.ElapsedMilliseconds;
         try
         {
-            await CreateAuditStore(settings, projectScoped, projectName, files)
+            await CreateAuditStore(settings, files)
                 .SaveAsync(audit, CancellationToken.None).ConfigureAwait(false);
         }
         catch (Exception)
@@ -634,20 +635,16 @@ public sealed class ExternalMcpTools
 
     private ExternalCallAuditStore CreateAuditStore(
         McpServerSettings settings,
-        bool projectScoped,
-        string? projectName,
         WorkspaceFiles? files)
     {
         IWorkspaceFiles auditFiles;
-        if (projectScoped)
+        if (files is not null)
         {
-            // Denied calls still belong to the named project; never mix them into workspace audits.
-            var configuredName = settings.Projects.FirstOrDefault(candidate =>
-                string.Equals(candidate.ProjectName, projectName, StringComparison.OrdinalIgnoreCase))?.ProjectName;
-            auditFiles = files ?? OpenProjectGuarded(configuredName ?? projectName ?? "");
+            auditFiles = files;
         }
         else
         {
+            // Authorization failures must never open the requested project.
             var auditRoot = Path.GetDirectoryName(_projects.RootDirectory) ?? _projects.RootDirectory;
             auditFiles = new WorkspaceFiles(auditRoot);
         }

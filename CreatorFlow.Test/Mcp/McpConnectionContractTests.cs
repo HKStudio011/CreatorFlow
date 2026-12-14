@@ -11,7 +11,7 @@ namespace CreatorFlow.Test.Mcp;
 public class McpConnectionContractTests
 {
     private static readonly string[] ExpectedTools =
-        ["context_value", "disconnect", "echo", "fail", "large_text", "process_id", "wait"];
+        ["context_value", "disconnect", "echo", "fail", "large_text", "process_id", "run_shell", "wait"];
 
     [Theory]
     [InlineData("stdio")]

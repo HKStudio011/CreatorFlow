@@ -119,7 +119,7 @@ public sealed class ExternalMcpToolService
             if (snapshot.Tools.SingleOrDefault(tool => tool.Name == exposedId) is not AIFunction function)
                 throw new ExternalMcpToolDeniedException();
 
-            ExternalMcpToolPolicy.ValidateArguments(function.JsonSchema, arguments);
+            ExternalMcpToolPolicy.ValidateArguments(function.JsonSchema, arguments, timeout.Token);
             var aiArguments = new AIFunctionArguments();
             if (arguments.ValueKind == JsonValueKind.Object)
                 foreach (var property in arguments.EnumerateObject())

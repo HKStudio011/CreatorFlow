@@ -125,6 +125,54 @@ public sealed class McpReadToolsTests
         Assert.DoesNotContain("outside.txt", error.Message, StringComparison.Ordinal);
     }
 
+    [Theory]
+    [InlineData(65_536, true)]
+    [InlineData(65_537, false)]
+    public async Task ReadWorkspaceFile_ExternalReadByteLimit_IsEnforcedBeforeResult(int size, bool succeeds)
+    {
+        using var harness = new ToolHarness();
+        await harness.SeedReadProjectAsync("project-a");
+        harness.Allow("project-a");
+        await File.WriteAllBytesAsync(
+            Path.Combine(harness.ProjectDirectory("project-a"), "bounded.txt"),
+            Enumerable.Repeat((byte)'x', size).ToArray(),
+            TestContext.Current.CancellationToken);
+
+        if (succeeds)
+        {
+            var result = await harness.Tools.ReadWorkspaceFileAsync(
+                "project-a", "bounded.txt", TestContext.Current.CancellationToken);
+            Assert.Equal(size, result.Length);
+            return;
+        }
+
+        var error = await Assert.ThrowsAsync<McpToolError>(() => harness.Tools.ReadWorkspaceFileAsync(
+            "project-a", "bounded.txt", TestContext.Current.CancellationToken));
+        Assert.Equal(StatusCodes.Status422UnprocessableEntity, error.StatusCode);
+        Assert.Equal("validation", error.Reason);
+        var audit = Assert.Single(await harness.CreateProjectAuditStore("project-a").ListAsync());
+        Assert.Equal(ExternalCallAuditStatus.Error, audit.Status);
+        Assert.Empty(audit.ResultPreview);
+    }
+
+    [Fact]
+    public async Task ReadWorkspaceFile_Utf8BomWithinLimit_PreservesTextWithoutBom()
+    {
+        using var harness = new ToolHarness();
+        await harness.SeedReadProjectAsync("project-a");
+        harness.Allow("project-a");
+        var bom = new byte[] { 0xEF, 0xBB, 0xBF };
+        await File.WriteAllBytesAsync(
+            Path.Combine(harness.ProjectDirectory("project-a"), "bom.txt"),
+            bom.Concat("Nội dung"u8.ToArray()).ToArray(),
+            TestContext.Current.CancellationToken);
+
+        var result = await harness.Tools.ReadWorkspaceFileAsync(
+            "project-a", "bom.txt", TestContext.Current.CancellationToken);
+
+        Assert.Equal("Nội dung", result);
+    }
+
     [Fact]
     public async Task ReadWorkspaceFile_ReparsePoint_IsRejectedWithoutReadingTarget()
     {
@@ -172,8 +220,8 @@ public sealed class McpReadToolsTests
             var error = await Assert.ThrowsAsync<McpToolError>(
                 () => harness.Tools.ReadWorkspaceFileAsync("project-a", "notes.txt"));
 
-            Assert.Equal(StatusCodes.Status500InternalServerError, error.StatusCode);
-            Assert.Equal("internal", error.Reason);
+            Assert.Equal(StatusCodes.Status422UnprocessableEntity, error.StatusCode);
+            Assert.Equal("validation", error.Reason);
             Assert.DoesNotContain(secret, error.Message, StringComparison.Ordinal);
         }
         finally
@@ -229,8 +277,7 @@ public sealed class McpReadToolsTests
         var filesA = AuditFiles(harness, "project-a");
         var filesB = AuditFiles(harness, "project-b");
         Assert.Single(filesA);
-        Assert.Equal(2, filesB.Length);
-        Assert.False(Directory.Exists(Path.Combine(harness.Root, "mcpServerCalls")));
+        Assert.Single(filesB);
 
         var auditsA = await harness.CreateProjectAuditStore("project-a").ListAsync();
         var auditA = Assert.Single(auditsA);
@@ -240,10 +287,38 @@ public sealed class McpReadToolsTests
         Assert.DoesNotContain("project-b", auditA.ResultPreview, StringComparison.Ordinal);
 
         var auditsB = await harness.CreateProjectAuditStore("project-b").ListAsync();
-        Assert.Equal(2, auditsB.Count);
-        Assert.Contains(auditsB, audit => audit.ResultPreview.Contains(previewB, StringComparison.Ordinal));
-        Assert.Contains(auditsB, audit => audit.Status == ExternalCallAuditStatus.Denied);
-        Assert.DoesNotContain(auditsB, audit => audit.ResultPreview.Contains(previewA, StringComparison.Ordinal));
+        var auditB = Assert.Single(auditsB);
+        Assert.Contains(previewB, auditB.ResultPreview, StringComparison.Ordinal);
+        Assert.DoesNotContain(previewA, auditB.ResultPreview, StringComparison.Ordinal);
+        var deniedAudit = Assert.Single(await harness.CreateWorkspaceAuditStore().ListAsync());
+        Assert.Equal(ExternalCallAuditStatus.Denied, deniedAudit.Status);
+        Assert.Equal("project-b", deniedAudit.ProjectName);
+    }
+
+    [Fact]
+    public async Task DeniedProject_ExistingOrNonexistent_HasNoOracleAndAuditsOnlyAtWorkspaceRoot()
+    {
+        using var harness = new ToolHarness();
+        await harness.SeedReadProjectAsync("project-b");
+        harness.Settings.Projects = [new McpProjectPermission { ProjectName = "project-b", Read = false }];
+
+        var existing = await Assert.ThrowsAsync<McpToolError>(
+            () => harness.Tools.GetCanvasSummaryAsync("project-b"));
+        var nonexistent = await Assert.ThrowsAsync<McpToolError>(
+            () => harness.Tools.GetCanvasSummaryAsync("missing-project"));
+
+        Assert.Equal(StatusCodes.Status403Forbidden, existing.StatusCode);
+        Assert.Equal("project_not_allowed", existing.Reason);
+        Assert.Equal(existing.Message, nonexistent.Message);
+        Assert.Equal(existing.StatusCode, nonexistent.StatusCode);
+        Assert.Equal(existing.Reason, nonexistent.Reason);
+        Assert.Empty(AuditFiles(harness, "project-b"));
+        Assert.False(Directory.Exists(harness.ProjectDirectory("missing-project")));
+        var audits = await harness.CreateWorkspaceAuditStore().ListAsync();
+        Assert.Equal(2, audits.Count);
+        Assert.All(audits, audit => Assert.Equal(ExternalCallAuditStatus.Denied, audit.Status));
+        Assert.Contains(audits, audit => audit.ProjectName == "project-b");
+        Assert.Contains(audits, audit => audit.ProjectName == "missing-project");
     }
 
     [Fact]
@@ -470,11 +545,12 @@ public sealed class McpReadToolsTests
         Assert.Contains("project_not_allowed", Text(denied), StringComparison.Ordinal);
         Assert.DoesNotContain("project-b", Text(denied), StringComparison.Ordinal);
 
-        var workspaceAudit = Assert.Single(await harness.CreateWorkspaceAuditStore().ListAsync());
-        var deniedAudit = Assert.Single(await harness.CreateProjectAuditStore("project-b").ListAsync());
-        Assert.Equal("list_projects", workspaceAudit.Tool);
+        var workspaceAudits = await harness.CreateWorkspaceAuditStore().ListAsync();
+        Assert.Equal(2, workspaceAudits.Count);
+        var workspaceAudit = Assert.Single(workspaceAudits, audit => audit.Tool == "list_projects");
+        var deniedAudit = Assert.Single(workspaceAudits, audit => audit.Tool == "get_canvas_summary");
+        Assert.Empty(await harness.CreateProjectAuditStore("project-b").ListAsync());
         Assert.Equal("", workspaceAudit.ProjectName);
-        Assert.Equal("get_canvas_summary", deniedAudit.Tool);
         Assert.Equal("project-b", deniedAudit.ProjectName);
         Assert.Equal(ExternalCallAuditStatus.Denied, deniedAudit.Status);
         var audits = new[] { workspaceAudit, deniedAudit };

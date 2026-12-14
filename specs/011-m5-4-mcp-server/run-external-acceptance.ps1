@@ -28,6 +28,24 @@ function Write-JsonFile {
     [IO.File]::WriteAllText($Path, ($Value | ConvertTo-Json -Depth $Depth) + [Environment]::NewLine, $utf8)
 }
 
+function Get-PreservedStageStatus {
+    param([psobject]$Verification, [string]$StageName)
+
+    $stage = $Verification.stages.PSObject.Properties[$StageName]
+    if ($null -eq $stage -or $null -eq $stage.Value.status) { return "missing" }
+    return [string]$stage.Value.status
+}
+
+function Update-AcceptanceGenerationMetadata {
+    param([psobject]$Verification, [string]$RepoRoot)
+
+    $Verification.gitHead = (& git -C $RepoRoot rev-parse HEAD).Trim()
+    $Verification | Add-Member -Force -NotePropertyName acceptanceCommitPendingAtGeneration -NotePropertyValue $true
+    if ($null -ne $Verification.PSObject.Properties["finalAcceptanceCommitCreated"]) {
+        $Verification.PSObject.Properties.Remove("finalAcceptanceCommitCreated")
+    }
+}
+
 function Invoke-NetworkStage {
     param([string]$TempRoot)
 
@@ -2079,6 +2097,7 @@ try
         Headers = new Dictionary<string, string> { ["X-Test-Secret"] = headerSecret },
         EnabledTools = allIds.ToList(),
         ExternalAllowedTools = allIds.ToList(),
+        TrustedReadOnlyTools = allIds.ToList(),
         DestructiveAllowedTools =
         [
             McpToolNaming.Create(serverId, "context_value"),
@@ -2243,6 +2262,11 @@ try
     configurationStore.Save(externalOff);
     await ExpectDeniedAsync("deny-external-allowlist-off", "echo", Args("{\"text\":\"external-off\"}"), "tool_disabled");
     ResetDefinition();
+    var trustedReadOnlyOff = NewDefinition();
+    trustedReadOnlyOff.TrustedReadOnlyTools.Remove(McpToolNaming.Create(serverId, "echo"));
+    configurationStore.Save(trustedReadOnlyOff);
+    await ExpectDeniedAsync("deny-trusted-readonly-off", "echo", Args("{\"text\":\"trusted-readonly-off\"}"), "tool_disabled");
+    ResetDefinition();
     ResetProject();
     var readGateBaseline = store.Get().Projects.Single(permission => permission.ProjectName == projectName);
     var readGateServer = configurationStore.GetRequired(serverId);
@@ -2386,6 +2410,7 @@ try
             check["passed"] is true && check["outboundDelta"] is 0),
         nonAnnotationFieldsPreserved = true,
         readGateIsolationVerified = true,
+        trustedReadOnlyGateVerified = true,
         timeoutExercised = true,
         redactionExercised = true,
         remoteComfyUiCancellationExercised = false,
@@ -2890,7 +2915,7 @@ try {
                     hostLog = "host.log"
                     secretScan = "secret-scan.json"
                 }
-                finalAcceptanceCommitCreated = $false
+                acceptanceCommitPendingAtGeneration = $true
             }
             Write-JsonFile -Path (Join-Path $EvidenceRoot "verification.json") -Value $verification
 
@@ -2919,7 +2944,7 @@ try {
             $verification = [IO.File]::ReadAllText($verificationPath) | ConvertFrom-Json
             $verification.stage = "B-project-agent"
             $verification.generatedUtc = [DateTime]::UtcNow.ToString("O")
-            $verification.gitHead = (& git -C $repoRoot rev-parse HEAD).Trim()
+            Update-AcceptanceGenerationMetadata -Verification $verification -RepoRoot $repoRoot
             $verification.overallStatus = switch ($projectAgentStatus) {
                 "pass" { "stage-b-complete" }
                 "needs-validation" { "stage-b-needs-validation" }
@@ -2934,7 +2959,7 @@ try {
                 providerReason = $projectResults.providerReason
                 agentReason = if ($null -ne $projectResults.PSObject.Properties["agentReason"]) { $projectResults.agentReason } else { "See project-agent-results.json." }
                 delegationReason = if ($null -ne $projectResults.PSObject.Properties["delegationReason"]) { $projectResults.delegationReason } else { "See project-agent-results.json." }
-                networkStatusPreserved = $verification.stages.network.status
+                networkStatusPreserved = Get-PreservedStageStatus -Verification $verification -StageName "network"
             }
             $verification.stages.mediaTimeline = [pscustomobject]@{ status = "needs-validation"; reason = "Not run in deliberately bounded Stage B." }
             $verification.stages.externalMcp = [pscustomobject]@{ status = "needs-validation"; reason = "Not run in deliberately bounded Stage B." }
@@ -2987,9 +3012,12 @@ try {
                 throw "Existing verification.json is required and must be preserved."
             }
             $verification = [IO.File]::ReadAllText($verificationPath) | ConvertFrom-Json
+            $mediaResults.networkStatusPreserved = Get-PreservedStageStatus -Verification $verification -StageName "network"
+            $mediaResults.projectAgentStatusPreserved = Get-PreservedStageStatus -Verification $verification -StageName "projectAgent"
+            Write-JsonFile -Path $resultsPath -Value $mediaResults
             $verification.stage = "C-media-timeline"
             $verification.generatedUtc = [DateTime]::UtcNow.ToString("O")
-            $verification.gitHead = (& git -C $repoRoot rev-parse HEAD).Trim()
+            Update-AcceptanceGenerationMetadata -Verification $verification -RepoRoot $repoRoot
             $verification.overallStatus = switch ($mediaTimelineStatus) {
                 "pass" { "stage-c-complete" }
                 "needs-validation" { "stage-c-needs-validation" }
@@ -3003,8 +3031,8 @@ try {
                 fixtureBasedExport = $mediaResults.fixtureBasedExport
                 mediaReason = $mediaResults.mediaReason
                 timelineReason = $mediaResults.timelineReason
-                networkStatusPreserved = $verification.stages.network.status
-                projectAgentStatusPreserved = $verification.stages.projectAgent.status
+                networkStatusPreserved = Get-PreservedStageStatus -Verification $verification -StageName "network"
+                projectAgentStatusPreserved = Get-PreservedStageStatus -Verification $verification -StageName "projectAgent"
             }
             $verification.stages.externalMcp = [pscustomobject]@{ status = "needs-validation"; reason = "Not run in deliberately bounded Stage C." }
             $newEvidence = [ordered]@{
@@ -3071,7 +3099,7 @@ try {
             $verification = [IO.File]::ReadAllText($verificationPath) | ConvertFrom-Json
             $verification.stage = "D-external-mcp"
             $verification.generatedUtc = [DateTime]::UtcNow.ToString("O")
-            $verification.gitHead = (& git -C $repoRoot rev-parse HEAD).Trim()
+            Update-AcceptanceGenerationMetadata -Verification $verification -RepoRoot $repoRoot
             $verification.overallStatus = if ($externalStatus -eq "pass") { "stage-d-complete" } else { "stage-d-failed" }
             $verification.stages.externalMcp = [pscustomobject]@{
                 status = $externalStatus
@@ -3080,13 +3108,14 @@ try {
                 deniedCallsWithZeroOutbound = $externalDeniedZero
                 nonAnnotationFieldsPreserved = ($null -ne $externalResults.PSObject.Properties["nonAnnotationFieldsPreserved"] -and $externalResults.nonAnnotationFieldsPreserved)
                 readGateIsolationVerified = ($null -ne $externalResults.PSObject.Properties["readGateIsolationVerified"] -and $externalResults.readGateIsolationVerified)
+                trustedReadOnlyGateVerified = ($null -ne $externalResults.PSObject.Properties["trustedReadOnlyGateVerified"] -and $externalResults.trustedReadOnlyGateVerified)
                 timeoutExercised = ($null -ne $externalResults.PSObject.Properties["timeoutExercised"] -and $externalResults.timeoutExercised)
                 redactionExercised = ($null -ne $externalResults.PSObject.Properties["redactionExercised"] -and $externalResults.redactionExercised)
                 remoteComfyUiCancellationExercised = $false
                 remainingValidation = $externalResults.remainingValidation
-                networkStatusPreserved = $verification.stages.network.status
-                projectAgentStatusPreserved = $verification.stages.projectAgent.status
-                mediaTimelineStatusPreserved = $verification.stages.mediaTimeline.status
+                networkStatusPreserved = Get-PreservedStageStatus -Verification $verification -StageName "network"
+                projectAgentStatusPreserved = Get-PreservedStageStatus -Verification $verification -StageName "projectAgent"
+                mediaTimelineStatusPreserved = Get-PreservedStageStatus -Verification $verification -StageName "mediaTimeline"
             }
             $verification | Add-Member -Force -NotePropertyName finalMatrix -NotePropertyValue ([pscustomobject]@{
                 network = $verification.stages.network.status

@@ -256,6 +256,12 @@
   cursor: pointer;
 }
 
+.mcp-header-server-toggle {
+  min-width: 220px;
+  margin: 0 0 0 auto;
+  border-top: 0;
+}
+
 .mcp-toggle-row > span {
   display: flex;
   min-width: 0;
@@ -602,7 +608,7 @@
 .mcp-external-table-head,
 .mcp-external-tool-row {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 72px 72px 88px;
+  grid-template-columns: minmax(0, 1fr) 72px 72px 112px 88px;
   gap: 8px;
   align-items: center;
 }

@@ -191,6 +191,7 @@ public sealed class McpConfigurationStore
             : new Dictionary<string, string>(source.Headers, source.Headers.Comparer),
         EnabledTools = source.EnabledTools is null ? [] : [.. source.EnabledTools],
         ExternalAllowedTools = source.ExternalAllowedTools is null ? [] : [.. source.ExternalAllowedTools],
+        TrustedReadOnlyTools = source.TrustedReadOnlyTools is null ? [] : [.. source.TrustedReadOnlyTools],
         DestructiveAllowedTools = source.DestructiveAllowedTools is null ? [] : [.. source.DestructiveAllowedTools],
         ConnectTimeoutSeconds = source.ConnectTimeoutSeconds,
         CallTimeoutSeconds = source.CallTimeoutSeconds,

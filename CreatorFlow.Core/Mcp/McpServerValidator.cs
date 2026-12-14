@@ -27,6 +27,7 @@ public static class McpServerValidator
 
         server.EnabledTools = ValidateToolList(server, server.EnabledTools, "Enabled");
         server.ExternalAllowedTools = ValidateToolList(server, server.ExternalAllowedTools, "External allowed");
+        server.TrustedReadOnlyTools = ValidateToolList(server, server.TrustedReadOnlyTools, "Trusted read-only");
         server.DestructiveAllowedTools = ValidateToolList(server, server.DestructiveAllowedTools, "Destructive allowed");
         switch (server.Transport)
         {

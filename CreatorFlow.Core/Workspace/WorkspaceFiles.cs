@@ -68,6 +68,25 @@ public sealed class WorkspaceFiles : IWorkspaceFiles
         return await reader.ReadToEndAsync(ct).ConfigureAwait(false);
     }
 
+    internal async Task<string> ReadTextBoundedAsync(string path, int maximumBytes, CancellationToken ct)
+    {
+        await using var stream = await OpenReadAsync(path, ct).ConfigureAwait(false);
+        var buffer = new byte[maximumBytes + 1];
+        var total = 0;
+        while (total < buffer.Length)
+        {
+            var read = await stream.ReadAsync(buffer.AsMemory(total), ct).ConfigureAwait(false);
+            if (read == 0) break;
+            total += read;
+        }
+
+        if (total > maximumBytes)
+            throw new InvalidDataException("External file reads are limited to 65,536 bytes.");
+        await using var bounded = new MemoryStream(buffer, 0, total, writable: false);
+        using var reader = new StreamReader(bounded);
+        return await reader.ReadToEndAsync(ct).ConfigureAwait(false);
+    }
+
     /// <inheritdoc />
     public async Task<byte[]> ReadBytesAsync(string path, CancellationToken ct = default)
     {

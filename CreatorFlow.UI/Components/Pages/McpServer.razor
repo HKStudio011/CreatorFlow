@@ -21,6 +21,14 @@
             <h1>MCP server</h1>
             <p>Quyền truy cập từ agent bên ngoài vào workspace. Mọi quyền mới đều bắt đầu ở trạng thái tắt.</p>
         </div>
+        <label class="mcp-toggle-row mcp-header-server-toggle" for="mcp-server-enabled">
+            <span>
+                <strong>Bật MCP server</strong>
+                <small>Trạng thái hiển thị chỉ đến từ socket đã quan sát.</small>
+            </span>
+            <input id="mcp-server-enabled" type="checkbox" checked="@_draft.Enabled"
+                   @onchange="args => _draft.Enabled = IsChecked(args)" disabled="@_busy" />
+        </label>
         <button id="mcp-apply-settings" class="cf-btn-primary" type="button"
                 @onclick="ApplySettingsAsync" disabled="@_busy">
             Áp dụng thay đổi
@@ -97,18 +105,9 @@
                     <p>Loopback HTTP là mặc định. Private network yêu cầu HTTPS, allowlist host/CIDR và chứng chỉ.</p>
                 </div>
 
-                <label class="mcp-toggle-row" for="mcp-server-enabled">
-                    <span>
-                        <strong>Cho phép listener</strong>
-                        <small>Trạng thái hiển thị chỉ đến từ socket đã quan sát.</small>
-                    </span>
-                    <input id="mcp-server-enabled" type="checkbox" checked="@_draft.Enabled"
-                           @onchange="args => _draft.Enabled = IsChecked(args)" disabled="@_busy" />
-                </label>
-
                 <label class="mcp-toggle-row" for="mcp-private-network">
                     <span>
-                        <strong>Private network</strong>
+                        <strong>Cho phép mạng nội bộ</strong>
                         <small>Chỉ interface private được duyệt; wildcard/public bị từ chối.</small>
                     </span>
                     <input id="mcp-private-network" type="checkbox" checked="@_draft.AllowPrivateNetwork"
@@ -164,6 +163,27 @@
                         </div>
                         <small>Hiện để xem hoặc sửa. Giá trị không xuất hiện trong thông báo hay audit.</small>
                     </div>
+                    <button id="mcp-rotate-certificate" type="button" class="cf-btn-danger"
+                            @onclick="RequestCertificateRotation" disabled="@_busy">
+                        Tạo/rotate chứng chỉ
+                    </button>
+                    @if (_confirmCertificateRotation)
+                    {
+                        <div class="mcp-rotate-confirmation" role="group" aria-labelledby="mcp-certificate-rotate-title">
+                            <strong id="mcp-certificate-rotate-title">Tạo hoặc thay thế chứng chỉ hiện tại?</strong>
+                            <p>Certificate và fingerprint mới sẽ được tạo. Nếu listener đang chạy, nó sẽ rebind để dùng certificate mới.</p>
+                            <div>
+                                <button id="mcp-confirm-certificate-rotation" type="button" class="cf-btn-danger"
+                                        @onclick="ConfirmCertificateRotationAsync">
+                                    Xác nhận rotate
+                                </button>
+                                <button id="mcp-cancel-certificate-rotation" type="button" class="cf-btn-secondary"
+                                        @onclick="() => _confirmCertificateRotation = false">
+                                    Hủy
+                                </button>
+                            </div>
+                        </div>
+                    }
                 }
 
                 <div class="mcp-field mcp-token-field">
@@ -255,7 +275,7 @@
                 @if (_draft.Projects.Count == 0)
                 {
                     <div class="mcp-server-empty">
-                        <strong>Chưa có project nào được cấp quyền.</strong>
+                        <strong>Chưa cấp quyền project nào</strong>
                         <p>Chọn một project ở trên, thêm vào matrix rồi bật tối thiểu Read trước khi cấp các quyền khác.</p>
                     </div>
                 }
@@ -315,7 +335,7 @@
             <section class="mcp-server-section" aria-labelledby="mcp-external-tools-title">
                 <div class="mcp-section-heading">
                     <h2 id="mcp-external-tools-title">External MCP tools</h2>
-                    <p>Client = tool dùng trong CreatorFlow; External = cho phép qua server; Destructive là grant riêng bắt buộc cho tool ghi/xóa.</p>
+                    <p>Client = tool dùng trong CreatorFlow; External = cho phép qua server; Trusted ReadOnly là grant đã review cho tool read-only; Destructive là grant riêng cho tool ghi/xóa.</p>
                 </div>
                 @if (_externalServers.Count == 0)
                 {
@@ -346,6 +366,7 @@
                                 <span role="columnheader">Tool</span>
                                 <span role="columnheader">Client</span>
                                 <span role="columnheader">External</span>
+                                <span role="columnheader">Trusted ReadOnly</span>
                                 <span role="columnheader">Destructive</span>
                             </div>
                             @foreach (var row in _externalToolRows)
@@ -370,6 +391,9 @@
                                     </div>
                                     @ExternalPolicyCheckbox(row, ClientPolicy, clientEnabled, blocked || _busy)
                                     @ExternalPolicyCheckbox(row, ExternalPolicy, externalEnabled, blocked || !clientEnabled || _busy)
+                                    @ExternalPolicyCheckbox(row, TrustedReadOnlyPolicy,
+                                        IsExternalToolEnabled(row.ServerId, tool.ExposedId, TrustedReadOnlyPolicy),
+                                        blocked || kind != McpExternalExecutionKind.ReadOnly || !clientEnabled || !externalEnabled || _busy)
                                     @ExternalPolicyCheckbox(row, DestructivePolicy,
                                         IsExternalToolEnabled(row.ServerId, tool.ExposedId, DestructivePolicy),
                                         blocked || kind != McpExternalExecutionKind.Destructive || !clientEnabled || !externalEnabled || _busy)
@@ -406,6 +430,7 @@
                                     <div>
                                         <code>@SafeDisplay(audit.Tool)</code>
                                         <span>@SafeDisplay(audit.ProjectName)</span>
+                                        <span class="mcp-audit-client">@SafeDisplay(audit.ClientIp)</span>
                                     </div>
                                     <span class="mcp-audit-status @AuditStatusClass(audit.Status)">@AuditStatusText(audit.Status)</span>
                                 </header>
@@ -440,6 +465,7 @@
 @code {
     private const string ClientPolicy = "client";
     private const string ExternalPolicy = "external";
+    private const string TrustedReadOnlyPolicy = "trusted-readonly";
     private const string DestructivePolicy = "destructive";
     private const string MaskedSecret = "••••••••••••••••";
     private const int RecentAuditLimit = 20;
@@ -482,6 +508,7 @@
     private bool _revealToken;
     private bool _revealTls;
     private bool _confirmRotate;
+    private bool _confirmCertificateRotation;
     private string? _error;
     private string? _notice;
     private string? _healthResult;
@@ -688,6 +715,7 @@
         {
             ClientPolicy => server.EnabledTools.Contains(toolId, StringComparer.Ordinal),
             ExternalPolicy => server.ExternalAllowedTools.Contains(toolId, StringComparer.Ordinal),
+            TrustedReadOnlyPolicy => server.TrustedReadOnlyTools.Contains(toolId, StringComparer.Ordinal),
             DestructivePolicy => server.DestructiveAllowedTools.Contains(toolId, StringComparer.Ordinal),
             _ => false,
         };
@@ -711,12 +739,22 @@
                 if (!enabled)
                 {
                     SetListGrant(server.ExternalAllowedTools, toolId, false);
+                    SetListGrant(server.TrustedReadOnlyTools, toolId, false);
                     SetListGrant(server.DestructiveAllowedTools, toolId, false);
                 }
                 break;
             case ExternalPolicy when IsExternalToolEnabled(serverId, toolId, ClientPolicy):
                 SetListGrant(server.ExternalAllowedTools, toolId, enabled);
-                if (!enabled) SetListGrant(server.DestructiveAllowedTools, toolId, false);
+                if (!enabled)
+                {
+                    SetListGrant(server.TrustedReadOnlyTools, toolId, false);
+                    SetListGrant(server.DestructiveAllowedTools, toolId, false);
+                }
+                break;
+            case TrustedReadOnlyPolicy when descriptor.ExecutionKind == McpExternalExecutionKind.ReadOnly &&
+                IsExternalToolEnabled(serverId, toolId, ClientPolicy) &&
+                IsExternalToolEnabled(serverId, toolId, ExternalPolicy):
+                SetListGrant(server.TrustedReadOnlyTools, toolId, enabled);
                 break;
             case DestructivePolicy when descriptor.ExecutionKind == McpExternalExecutionKind.Destructive &&
                 IsExternalToolEnabled(serverId, toolId, ClientPolicy) &&
@@ -816,6 +854,7 @@
             if (server is null) continue;
             SetListGrant(server.EnabledTools, row.Descriptor.Tool.ExposedId, false);
             SetListGrant(server.ExternalAllowedTools, row.Descriptor.Tool.ExposedId, false);
+            SetListGrant(server.TrustedReadOnlyTools, row.Descriptor.Tool.ExposedId, false);
             SetListGrant(server.DestructiveAllowedTools, row.Descriptor.Tool.ExposedId, false);
         }
     }
@@ -830,6 +869,41 @@
         {
             await Host.StopAsync().ConfigureAwait(false);
             _notice = "Listener đã dừng. Cấu hình Enabled không thay đổi.";
+        }
+        catch (Exception error)
+        {
+            _error = SafeDisplay(error.Message);
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    private void RequestCertificateRotation()
+    {
+        _confirmCertificateRotation = true;
+        _notice = null;
+        _error = null;
+    }
+
+    private async Task ConfirmCertificateRotationAsync()
+    {
+        if (_busy) return;
+        _busy = true;
+        _error = null;
+        _notice = null;
+        try
+        {
+            await Host.RotateCertificateAsync(_lifecycle.Token).ConfigureAwait(false);
+            _confirmCertificateRotation = false;
+            _revealTls = false;
+            _notice = Host.ObservedState == McpServerHostState.Listening
+                ? "Đã rotate chứng chỉ. Listener đã rebind với fingerprint mới."
+                : "Đã tạo chứng chỉ mới với quyền current user. Listener vẫn OFF.";
+        }
+        catch (OperationCanceledException) when (_lifecycle.IsCancellationRequested)
+        {
         }
         catch (Exception error)
         {
@@ -1036,7 +1110,7 @@
     {
         McpServerHostState.Stopped => "OFF",
         McpServerHostState.Starting => "STARTING",
-        McpServerHostState.Listening => "LISTENING",
+        McpServerHostState.Listening => "Đang lắng nghe",
         McpServerHostState.Stopping => "STOPPING",
         McpServerHostState.Error => "ERROR",
         _ => "OFF",

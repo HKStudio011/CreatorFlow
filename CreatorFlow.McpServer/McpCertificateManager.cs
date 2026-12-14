@@ -43,6 +43,20 @@ public sealed class McpCertificateManager
         }
     }
 
+    /// <summary>Creates a replacement PFX with a new key pair and current-user-only ACL.</summary>
+    public string RotateCertificate(McpServerSettings settings)
+    {
+        ArgumentNullException.ThrowIfNull(settings);
+        lock (_sync)
+        {
+            var path = GetCertificatePath(settings);
+            var password = settings.TlsCertificatePassword;
+            if (string.IsNullOrWhiteSpace(password))
+                throw new ArgumentException("MCP TLS certificate password is required.", nameof(settings));
+            return CreateCertificate(path, password, GetExpectedNames(settings));
+        }
+    }
+
     private static X509Certificate2 LoadCertificate(string path, string password)
     {
         try

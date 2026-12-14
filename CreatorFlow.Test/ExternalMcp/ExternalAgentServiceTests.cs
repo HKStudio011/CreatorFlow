@@ -412,6 +412,105 @@ public sealed class ExternalAgentServiceTests
     }
 
     [Fact]
+    public async Task StartAgentTask_OversizeWorkspaceRead_UsesSharedLimitWithoutContentAllocation()
+    {
+        var parentCalls = 0;
+        await using var harness = new Harness((_, _, ct) => ParentStream(), enableExternalMcp: true);
+        await harness.CreateProjectAsync("project-a");
+        await harness.SeedSkillAsync("project-a", "reader", ["read_workspace_file"]);
+        harness.AllowAgent("project-a", enabledSkillIds: ["reader"]);
+        const string marker = "OVERSIZE-CONTENT-MUST-NOT-REACH-MODEL";
+        var content = marker + new string('x', 65_537 - marker.Length);
+        await File.WriteAllTextAsync(
+            Path.Combine(harness.ProjectDirectory("project-a"), "oversize.txt"),
+            content,
+            TestContext.Current.CancellationToken);
+
+        var startedJson = await harness.Tools.StartAgentTaskAsync(
+            "project-a", "Read the bounded file", ["reader"],
+            cancellationToken: TestContext.Current.CancellationToken);
+        var task = await harness.WaitForTerminalAsync("project-a", ParseTaskId(startedJson));
+
+        Assert.NotNull(task.SessionId);
+        var session = await new AgentSessionStore(harness.Files("project-a")).LoadAsync(task.SessionId);
+        Assert.DoesNotContain(marker, JsonSerializer.Serialize(session.Messages), StringComparison.Ordinal);
+        Assert.DoesNotContain(marker, task.Output, StringComparison.Ordinal);
+        Assert.DoesNotContain(
+            marker,
+            JsonSerializer.Serialize(harness.Chat.Requests.SelectMany(request => request.Messages)),
+            StringComparison.Ordinal);
+        Assert.Equal(2, parentCalls);
+        Assert.Equal(0, harness.ExternalClient!.CallCount);
+
+        async IAsyncEnumerable<ChatResponseUpdate> ParentStream(
+            [EnumeratorCancellation] CancellationToken ct = default)
+        {
+            ct.ThrowIfCancellationRequested();
+            if (Interlocked.Increment(ref parentCalls) == 1)
+            {
+                yield return new ChatResponseUpdate(ChatRole.Assistant,
+                    [new FunctionCallContent(
+                        "read-oversize",
+                        "read_workspace_file",
+                        new Dictionary<string, object?> { ["path"] = "oversize.txt" })]);
+            }
+            else
+            {
+                yield return new ChatResponseUpdate(ChatRole.Assistant, "finished");
+            }
+
+            await Task.CompletedTask;
+        }
+    }
+
+    [Fact]
+    public async Task StartAgentTask_WorkspaceWriteControlRecord_UsesSharedGuardWithoutSideEffects()
+    {
+        var parentCalls = 0;
+        await using var harness = new Harness((_, _, ct) => ParentStream(), enableExternalMcp: true);
+        await harness.CreateProjectAsync("project-a");
+        await harness.SeedSkillAsync("project-a", "writer", ["write_workspace_file"]);
+        harness.AllowAgent("project-a", enabledSkillIds: ["writer"]);
+        var skillPath = Path.Combine(harness.ProjectDirectory("project-a"), "skills", "writer", "skill.json");
+        var original = await File.ReadAllTextAsync(skillPath, TestContext.Current.CancellationToken);
+
+        var startedJson = await harness.Tools.StartAgentTaskAsync(
+            "project-a", "Replace the skill", ["writer"],
+            cancellationToken: TestContext.Current.CancellationToken);
+        _ = await harness.WaitForTerminalAsync("project-a", ParseTaskId(startedJson));
+
+        Assert.Equal(original, await File.ReadAllTextAsync(skillPath, TestContext.Current.CancellationToken));
+        Assert.False(Directory.Exists(Path.Combine(harness.ProjectDirectory("project-a"), "automationRuns")));
+        Assert.Equal(0, harness.ExternalClient!.CallCount);
+        Assert.InRange(parentCalls, 1, 2);
+
+        async IAsyncEnumerable<ChatResponseUpdate> ParentStream(
+            [EnumeratorCancellation] CancellationToken ct = default)
+        {
+            ct.ThrowIfCancellationRequested();
+            if (Interlocked.Increment(ref parentCalls) == 1)
+            {
+                yield return new ChatResponseUpdate(ChatRole.Assistant,
+                    [new FunctionCallContent(
+                        "write-control-record",
+                        "write_workspace_file",
+                        new Dictionary<string, object?>
+                        {
+                            ["path"] = "./skills//writer//skill.json",
+                            ["content"] = "attacker-controlled",
+                            ["overwrite"] = true,
+                        })]);
+            }
+            else
+            {
+                yield return new ChatResponseUpdate(ChatRole.Assistant, "finished");
+            }
+
+            await Task.CompletedTask;
+        }
+    }
+
+    [Fact]
     public async Task GetTaskStatus_RequiresTheTasksOwnCategoryNotMerelyAgent()
     {
         await using var harness = new Harness((_, _, ct) => TextStream("unused", ct));
@@ -738,6 +837,7 @@ public sealed class ExternalAgentServiceTests
                     Command = "unused",
                     EnabledTools = ["mcp__alpha__read_item"],
                     ExternalAllowedTools = ["mcp__alpha__read_item"],
+                    TrustedReadOnlyTools = ["mcp__alpha__read_item"],
                 });
                 ExternalClient = new FakeMcpClient();
                 McpManager = new McpConnectionManager(configuration, new FixedExternalSessionFactory(ExternalClient));
