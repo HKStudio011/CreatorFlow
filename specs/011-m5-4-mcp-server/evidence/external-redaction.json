@@ -1,0 +1,8 @@
+{
+  "redactedResult": "{\u0022Text\u0022:\u0022stage-d-redaction bearer=[REDACTED] header=[REDACTED] environment=[REDACTED]\u0022,\u0022Annotations\u0022:null,\u0022AdditionalProperties\u0022:null}",
+  "bearerPresent": false,
+  "headerSecretPresent": false,
+  "environmentSecretPresent": false,
+  "redactionMarkerPresent": true,
+  "passed": true
+}

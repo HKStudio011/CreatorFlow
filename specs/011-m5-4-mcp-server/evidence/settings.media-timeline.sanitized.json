@@ -1,0 +1,12 @@
+{
+  "workspace": "\u003Ctemporary-outside-repo\u003E",
+  "settings": "\u003Ctemporary-outside-repo\u003E",
+  "token": "\u003Credacted\u003E",
+  "comfyUiUrl": "\u003Cconfigured-local-url-redacted\u003E",
+  "ffmpeg": "\u003Cconfigured\u003E",
+  "ffprobe": "\u003Cconfigured\u003E",
+  "loopbackPort": 62543,
+  "projectName": "stage-c-selected",
+  "networkStageRerun": false,
+  "projectAgentStageRerun": false
+}

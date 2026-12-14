@@ -1,0 +1,104 @@
+{
+    "frames": [
+        {
+            "best_effort_timestamp_time": "0.000000",
+            "side_data_list": [
+                {
+                    "side_data_type": "H.26[45] User Data Unregistered SEI message"
+                }
+            ]
+        },
+        {
+            "best_effort_timestamp_time": "0.041667"
+        },
+        {
+            "best_effort_timestamp_time": "0.083333"
+        },
+        {
+            "best_effort_timestamp_time": "0.125000"
+        },
+        {
+            "best_effort_timestamp_time": "0.166667"
+        },
+        {
+            "best_effort_timestamp_time": "0.208333"
+        },
+        {
+            "best_effort_timestamp_time": "0.250000"
+        },
+        {
+            "best_effort_timestamp_time": "0.291667"
+        },
+        {
+            "best_effort_timestamp_time": "0.333333"
+        },
+        {
+            "best_effort_timestamp_time": "0.375000"
+        },
+        {
+            "best_effort_timestamp_time": "0.416667"
+        },
+        {
+            "best_effort_timestamp_time": "0.458333"
+        },
+        {
+            "best_effort_timestamp_time": "0.500000",
+            "side_data_list": [
+                {
+                    "side_data_type": "H.26[45] User Data Unregistered SEI message"
+                }
+            ]
+        },
+        {
+            "best_effort_timestamp_time": "0.541667"
+        },
+        {
+            "best_effort_timestamp_time": "0.583333"
+        },
+        {
+            "best_effort_timestamp_time": "0.625000"
+        },
+        {
+            "best_effort_timestamp_time": "0.666667"
+        },
+        {
+            "best_effort_timestamp_time": "0.708333"
+        },
+        {
+            "best_effort_timestamp_time": "0.750000"
+        },
+        {
+            "best_effort_timestamp_time": "0.791667"
+        },
+        {
+            "best_effort_timestamp_time": "0.833333"
+        },
+        {
+            "best_effort_timestamp_time": "0.875000"
+        },
+        {
+            "best_effort_timestamp_time": "0.916667"
+        },
+        {
+            "best_effort_timestamp_time": "0.958333"
+        },
+        {
+            "best_effort_timestamp_time": "1.000000"
+        },
+        {
+            "best_effort_timestamp_time": "1.041667"
+        },
+        {
+            "best_effort_timestamp_time": "1.083333"
+        },
+        {
+            "best_effort_timestamp_time": "1.125000"
+        },
+        {
+            "best_effort_timestamp_time": "1.166667"
+        },
+        {
+            "best_effort_timestamp_time": "1.208333"
+        }
+    ]
+}

@@ -1,0 +1,7 @@
+2026-12-13T23:48:59.2339986Z Starting ProjectAgent loopback host with an empty project allowlist.
+2026-12-13T23:48:59.7224610Z Explicit read/write/agent/delegation grants saved for selected project only.
+2026-12-13T23:48:59.7560207Z Project read/write checks completed; allPassed=True.
+2026-12-13T23:48:59.7823179Z Starting real-model agent task.
+2026-12-13T23:49:10.9644949Z Real-model agent finished; status=pass.
+2026-12-13T23:49:10.9677043Z Starting real-model storyboard delegation.
+2026-12-13T23:49:13.0200586Z Real-model delegation finished; status=pass.

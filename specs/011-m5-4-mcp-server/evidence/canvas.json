@@ -1,0 +1,22 @@
+{
+  "nodes": [
+    {
+      "id": "1196f18f12fa40e59d66d2d7561e53b3",
+      "type": "text",
+      "x": 120,
+      "y": 140,
+      "data": {
+        "textContent": "stage-b-agent-node-7f3b",
+        "assetPath": null,
+        "prompt": null,
+        "workflow": null,
+        "taskId": null,
+        "params": {},
+        "shotTitle": null,
+        "durationSeconds": null,
+        "shotOrder": null
+      }
+    }
+  ],
+  "edges": []
+}

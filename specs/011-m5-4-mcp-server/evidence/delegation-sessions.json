@@ -1,0 +1,43 @@
+{
+  "status": "pass",
+  "parent": {
+    "id": "7bd3798e574f41dfbebaa5b412055c97",
+    "title": "External delegation",
+    "parentSessionId": null,
+    "createdUtc": "2026-12-13T23:49:10.9814175Z",
+    "enabledSkillIds": [],
+    "messages": [
+      {
+        "role": "user",
+        "content": "Create a one-shot storyboard titled \u0027Stage B acceptance\u0027. Return only a JSON object with title and shots. The single shot must have title \u0027Controlled shot\u0027, description \u0027A controlled acceptance shot\u0027, prompt \u0027A simple geometric acceptance image\u0027, and durationSeconds 2. Do not call tools and do not use markdown or prose.",
+        "timestampUtc": "2026-12-13T23:49:10.9814209Z"
+      }
+    ]
+  },
+  "children": [
+    {
+      "id": "f8f1c5a13b7648a59c38b6a797866321",
+      "title": "Delegated task",
+      "parentSessionId": "7bd3798e574f41dfbebaa5b412055c97",
+      "createdUtc": "2026-12-13T23:49:10.9878267Z",
+      "enabledSkillIds": [],
+      "messages": [
+        {
+          "role": "system",
+          "content": "You are a delegated child agent. Complete only the assigned task.\r\nYou may inspect the canvas, workspace, and long-term memory with the provided read-only tools.\r\nDo not modify the canvas or workspace, do not store memory, and do not delegate another task.\r\nReturn a concise report to the parent agent.\r\nFor a storyboard task, return only a JSON object with this schema:\r\n{\u0022title\u0022:\u0022...\u0022,\u0022shots\u0022:[{\u0022title\u0022:\u0022...\u0022,\u0022description\u0022:\u0022...\u0022,\u0022prompt\u0022:\u0022...\u0022,\u0022durationSeconds\u0022:5}]}\r\nInclude 1 to 12 shots. Every shot field is required and durationSeconds must be from 0.1 to 60.\r\nDo not wrap the JSON in prose.",
+          "timestampUtc": "2026-12-13T23:49:10.987874Z"
+        },
+        {
+          "role": "user",
+          "content": "Create a one-shot storyboard titled \u0027Stage B acceptance\u0027. Return only a JSON object with title and shots. The single shot must have title \u0027Controlled shot\u0027, description \u0027A controlled acceptance shot\u0027, prompt \u0027A simple geometric acceptance image\u0027, and durationSeconds 2. Do not call tools and do not use markdown or prose.",
+          "timestampUtc": "2026-12-13T23:49:11.0045494Z"
+        },
+        {
+          "role": "assistant",
+          "content": "{\n  \u0022title\u0022: \u0022Stage B acceptance\u0022,\n  \u0022shots\u0022: [\n    {\n      \u0022title\u0022: \u0022Controlled shot\u0022,\n      \u0022description\u0022: \u0022A controlled acceptance shot\u0022,\n      \u0022prompt\u0022: \u0022A simple geometric acceptance image\u0022,\n      \u0022durationSeconds\u0022: 2\n    }\n  ]\n}",
+          "timestampUtc": "2026-12-13T23:49:12.5340949Z"
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,11 @@
+{
+  "requestsObserved": 1,
+  "offeredTools": [
+    "get_canvas_summary",
+    "read_workspace_file",
+    "recall"
+  ],
+  "readOnlyBuiltInsOnly": true,
+  "externalMcpTools": [],
+  "writeTools": []
+}

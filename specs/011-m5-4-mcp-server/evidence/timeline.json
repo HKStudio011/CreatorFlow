@@ -1,0 +1,25 @@
+{
+  "videoClips": [
+    {
+      "id": "415c56159fb74e12b5ab9744c3acad16",
+      "assetPath": "assets/fixture-red.png",
+      "duration": 0.5,
+      "order": 0,
+      "start": 0
+    },
+    {
+      "id": "e2a8fc7563214b288a42ade217787749",
+      "assetPath": "assets/CreatorFlow_Qwen21_00002_.png",
+      "duration": 0.75,
+      "order": 1,
+      "start": 0.5
+    }
+  ],
+  "audioClip": {
+    "id": "3e676be9ca30486fa341a56833c52154",
+    "assetPath": "assets/fixture-tone.wav",
+    "duration": 0,
+    "order": 0,
+    "start": 0
+  }
+}

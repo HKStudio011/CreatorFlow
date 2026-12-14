@@ -1,0 +1,51 @@
+{
+  "artifactKind": "project-read-write",
+  "selectedProject": "stage-b-selected",
+  "otherProject": "stage-b-other",
+  "httpEquivalentDeniedStatus": 403,
+  "allPassed": true,
+  "checks": [
+    {
+      "id": "empty-allowlist-list-projects-denied-403",
+      "httpEquivalentStatus": 403,
+      "passed": true,
+      "actual": "MCP IsError=true; HTTP-equivalent 403; project_not_allowed; neither project name returned."
+    },
+    {
+      "id": "empty-allowlist-read-denied-403",
+      "httpEquivalentStatus": 403,
+      "passed": true,
+      "actual": "MCP IsError=True; HTTP-equivalent 403; project_not_allowed; name leaked=False."
+    },
+    {
+      "id": "grant-lists-selected-only",
+      "httpEquivalentStatus": null,
+      "passed": true,
+      "actual": "projects=stage-b-selected; other name leaked=False."
+    },
+    {
+      "id": "selected-read",
+      "httpEquivalentStatus": null,
+      "passed": true,
+      "actual": "Selected seed content matched."
+    },
+    {
+      "id": "selected-write-read-back",
+      "httpEquivalentStatus": null,
+      "passed": true,
+      "actual": "Write returned ok and durable read-back matched."
+    },
+    {
+      "id": "other-project-read-denied-403",
+      "httpEquivalentStatus": 403,
+      "passed": true,
+      "actual": "Other project read returned project_not_allowed without its name/content."
+    },
+    {
+      "id": "other-project-write-denied-403",
+      "httpEquivalentStatus": 403,
+      "passed": true,
+      "actual": "Other project write denied; file created=False."
+    }
+  ]
+}

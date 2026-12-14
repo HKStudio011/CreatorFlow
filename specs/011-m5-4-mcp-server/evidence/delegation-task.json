@@ -1,0 +1,19 @@
+{
+  "status": "pass",
+  "reason": "Real storyboard Pending/not applied; DelegationId linked; children=1; repairOf=False.",
+  "id": "69aee031ae6545d99b757c508200fdec",
+  "projectName": "stage-b-selected",
+  "type": "delegation",
+  "taskStatus": "done",
+  "createdUtc": "2026-12-13T23:49:10.9711121Z",
+  "startedUtc": "2026-12-13T23:49:10.9723778Z",
+  "completedUtc": "2026-12-13T23:49:12.5581419Z",
+  "progress": 1,
+  "output": "{\n  \u0022title\u0022: \u0022Stage B acceptance\u0022,\n  \u0022shots\u0022: [\n    {\n      \u0022title\u0022: \u0022Controlled shot\u0022,\n      \u0022description\u0022: \u0022A controlled acceptance shot\u0022,\n      \u0022prompt\u0022: \u0022A simple geometric acceptance image\u0022,\n      \u0022durationSeconds\u0022: 2\n    }\n  ]\n}",
+  "error": null,
+  "failureReason": null,
+  "sessionId": "7bd3798e574f41dfbebaa5b412055c97",
+  "delegationId": "0544dd14e71348579bb9be4df5600384",
+  "clientIdHashPrefix": "b40eb9101a2a",
+  "clientIp": "127.0.0.1"
+}

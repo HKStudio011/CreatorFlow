@@ -1,0 +1,11 @@
+{
+  "status": "pass",
+  "reason": "Real ComfyUI completed prompt 91d053af-73a9-407a-b885-183a238ea5c4; downloaded assets/CreatorFlow_Qwen21_00002_.png.",
+  "provider": "real-configured-comfyui",
+  "workflow": "text2img",
+  "fakeProviderUsed": false,
+  "generatedAsset": "media-generated.png",
+  "generatedAssetUsedInTimeline": true,
+  "remoteCancellationClaimed": false,
+  "sha256": "1428eba0b7a5fb47180d83be36ea95bbe0b499ee8dd693ff589ae8910e731224"
+}

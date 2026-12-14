@@ -1,0 +1,37 @@
+{
+  "artifactKind": "encoded-order-and-duration-check",
+  "firstClip": {
+    "asset": "timeline-fixture-red.png",
+    "durationSeconds": 0.5,
+    "expectedFrames": 12,
+    "expected": {
+      "y": 52.5625,
+      "u": 106.64,
+      "v": 190.438
+    },
+    "actual": {
+      "y": 52.5625,
+      "u": 106.644,
+      "v": 190.443
+    }
+  },
+  "secondClip": {
+    "asset": "media-generated.png",
+    "durationSeconds": 0.75,
+    "expectedFrames": 18,
+    "expected": {
+      "y": 71.4457,
+      "u": 122.68,
+      "v": 127.198
+    },
+    "actual": {
+      "y": 71.4744,
+      "u": 122.74,
+      "v": 127.263
+    }
+  },
+  "sourcesDistinct": true,
+  "orderPass": true,
+  "containerPass": true,
+  "note": "FFprobe verifies frame timestamps/count boundaries; FFmpeg signalstats compares encoded clip content with normalized real sources."
+}

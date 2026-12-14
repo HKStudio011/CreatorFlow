@@ -1,0 +1,22 @@
+{
+  "id": "93317fb4c155417591881666a8db03fe",
+  "delegationId": "0544dd14e71348579bb9be4df5600384",
+  "parentSessionId": "7bd3798e574f41dfbebaa5b412055c97",
+  "title": "Stage B acceptance",
+  "shots": [
+    {
+      "title": "Controlled shot",
+      "description": "A controlled acceptance shot",
+      "prompt": "A simple geometric acceptance image",
+      "durationSeconds": 2,
+      "shotOrder": 0
+    }
+  ],
+  "validationErrors": [],
+  "status": "pending",
+  "supersededById": null,
+  "createdUtc": "2026-12-13T23:49:12.5374233Z",
+  "appliedUtc": null,
+  "cancelledUtc": null,
+  "staleUtc": null
+}

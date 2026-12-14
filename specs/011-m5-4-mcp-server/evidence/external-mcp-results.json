@@ -1,0 +1,11 @@
+{
+  "artifactKind": "external-mcp-results",
+  "status": "pass",
+  "checkCount": 14,
+  "passedCount": 14,
+  "deniedCallsWithZeroOutbound": 8,
+  "timeoutExercised": true,
+  "redactionExercised": true,
+  "remoteComfyUiCancellationExercised": false,
+  "remainingValidation": "Real remote ComfyUI cancellation was not exercised and is not claimed."
+}

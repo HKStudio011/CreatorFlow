@@ -1,0 +1,62 @@
+{
+  "artifactKind": "external-acceptance-network-audit",
+  "note": "Protocol initialize/list and rejection probes only; no external workflow task was started.",
+  "checks": [
+    {
+      "id": "loopback-missing-token",
+      "profile": "loopback-http",
+      "expected": "HTTP 401",
+      "actual": "HTTP 401; reason=missing_token",
+      "statusCode": 401,
+      "passed": true
+    },
+    {
+      "id": "loopback-wrong-token",
+      "profile": "loopback-http",
+      "expected": "HTTP 401",
+      "actual": "HTTP 401; reason=invalid_token",
+      "statusCode": 401,
+      "passed": true
+    },
+    {
+      "id": "loopback-valid-discovery-list",
+      "profile": "loopback-http",
+      "expected": "official SDK initialize/list tools",
+      "actual": "official SDK listed 18 tools",
+      "statusCode": null,
+      "passed": true
+    },
+    {
+      "id": "private-https-allowed-cidr-discovery-list",
+      "profile": "private-https",
+      "expected": "official SDK initialize/list tools from allowed CIDR",
+      "actual": "official SDK listed 18 tools",
+      "statusCode": null,
+      "passed": true
+    },
+    {
+      "id": "private-https-wrong-cidr",
+      "profile": "private-https",
+      "expected": "HTTP 403",
+      "actual": "HTTP 403; reason=client_not_allowed",
+      "statusCode": 403,
+      "passed": true
+    },
+    {
+      "id": "private-https-wrong-host",
+      "profile": "private-https",
+      "expected": "HTTP 403",
+      "actual": "HTTP 403; reason=host_not_allowed",
+      "statusCode": 403,
+      "passed": true
+    },
+    {
+      "id": "private-plain-http-rejected",
+      "profile": "private-http",
+      "expected": "no successful plaintext response",
+      "actual": "TLS-only listener closed plaintext connection (HttpRequestException)",
+      "statusCode": null,
+      "passed": true
+    }
+  ]
+}

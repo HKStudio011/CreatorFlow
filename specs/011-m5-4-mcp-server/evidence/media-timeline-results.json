@@ -1,0 +1,13 @@
+{
+  "artifactKind": "media-timeline-results",
+  "status": "pass",
+  "media": "pass",
+  "timeline": "pass",
+  "mediaReason": "Real ComfyUI completed prompt 91d053af-73a9-407a-b885-183a238ea5c4; downloaded assets/CreatorFlow_Qwen21_00002_.png.",
+  "timelineReason": "H.264 1920x1080 24fps; 12\u002B18 frames; duration=1.25; AAC pad-trim=1.25; encoded order matched.",
+  "generatedMediaAcceptance": "pass",
+  "fixtureBasedExport": false,
+  "networkStatusPreserved": true,
+  "projectAgentStatusPreserved": true,
+  "fakeProviderUsed": false
+}

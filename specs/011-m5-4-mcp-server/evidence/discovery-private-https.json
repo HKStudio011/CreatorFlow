@@ -1,0 +1,33 @@
+{
+  "transport": "StreamableHttp",
+  "officialClient": "ModelContextProtocol.Client.McpClient",
+  "endpoint": "https://192.168.1.12:8443/mcp",
+  "certificateSha256": "43f45a180de7f400c24509f834ec7749a363ad41d4810d67b08ece667445c3cd",
+  "realRfc1918Nic": true,
+  "usedPreferredPort8443": true,
+  "allowedClientCidrs": [
+    "192.168.1.12/32",
+    "127.0.0.0/8"
+  ],
+  "toolCount": 18,
+  "tools": [
+    "add_timeline_asset",
+    "call_external_mcp_tool",
+    "cancel_task",
+    "create_text_node",
+    "get_canvas_summary",
+    "get_task_status",
+    "get_timeline",
+    "list_external_mcp_tools",
+    "list_projects",
+    "read_workspace_file",
+    "recall",
+    "set_timeline_audio",
+    "start_agent_task",
+    "start_delegation_task",
+    "start_media_generation",
+    "start_timeline_export",
+    "update_text_node",
+    "write_workspace_file"
+  ]
+}

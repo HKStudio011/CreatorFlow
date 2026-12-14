@@ -1,0 +1,11 @@
+2026-12-13T19:28:48.0506867Z Starting loopback Streamable HTTP host.
+2026-12-13T19:28:48.2188903Z Loopback host started.
+2026-12-13T19:28:48.4818602Z Loopback official MCP client discovery/list completed.
+2026-12-13T19:28:48.4894346Z Loopback host stopped.
+2026-12-13T19:28:48.5145654Z Starting selected-RFC1918-interface Streamable HTTPS host.
+2026-12-13T19:28:48.6771203Z Private HTTPS host started with certificate pinning required by the client.
+2026-12-13T19:28:48.7090586Z Private HTTPS official MCP client discovery/list completed.
+2026-12-13T19:28:48.7179038Z Wrong-CIDR request rejected; allowed CIDRs restored.
+2026-12-13T19:28:48.7234189Z Wrong-Host request rejected.
+2026-12-13T19:28:48.7279424Z Plain-HTTP rejection check completed.
+2026-12-13T19:28:48.7301601Z Private HTTPS host stopped.

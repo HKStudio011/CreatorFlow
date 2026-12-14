@@ -1,0 +1,19 @@
+{
+  "status": "pass",
+  "reason": "H.264 1920x1080 24fps; 12\u002B18 frames; duration=1.25; AAC pad-trim=1.25; encoded order matched.",
+  "id": "e1f0674ea26b4a658071af1d50b5a7d1",
+  "projectName": "stage-c-selected",
+  "type": "timelineExport",
+  "taskStatus": "done",
+  "createdUtc": "2026-12-14T00:39:37.8833692Z",
+  "startedUtc": "2026-12-14T00:39:37.8848346Z",
+  "completedUtc": "2026-12-14T00:39:38.606994Z",
+  "progress": 1,
+  "output": "exports/20261214-003937.mp4",
+  "error": null,
+  "failureReason": null,
+  "mediaTaskId": null,
+  "exportPath": "exports/20261214-003937.mp4",
+  "clientIdHashPrefix": "a94a04495f6a",
+  "clientIp": "127.0.0.1"
+}

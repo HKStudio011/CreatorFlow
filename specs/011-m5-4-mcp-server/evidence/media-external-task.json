@@ -1,0 +1,19 @@
+{
+  "status": "pass",
+  "reason": "Real ComfyUI completed prompt 91d053af-73a9-407a-b885-183a238ea5c4; downloaded assets/CreatorFlow_Qwen21_00002_.png.",
+  "id": "c783151053ed4b45996f055916c260cb",
+  "projectName": "stage-c-selected",
+  "type": "media",
+  "taskStatus": "done",
+  "createdUtc": "2026-12-14T00:38:32.3883002Z",
+  "startedUtc": "2026-12-14T00:38:32.4088593Z",
+  "completedUtc": "2026-12-14T00:39:35.0490934Z",
+  "progress": 1,
+  "output": "[\u0022assets/CreatorFlow_Qwen21_00002_.png\u0022]",
+  "error": null,
+  "failureReason": null,
+  "mediaTaskId": "0ec4ddab516f4127b1b9d2a69b4d0569",
+  "exportPath": null,
+  "clientIdHashPrefix": "a94a04495f6a",
+  "clientIp": "127.0.0.1"
+}

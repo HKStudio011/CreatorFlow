@@ -1,0 +1,14 @@
+{
+  "artifactKind": "project-agent-results",
+  "status": "pass",
+  "readWrite": "pass",
+  "agent": "pass",
+  "delegation": "pass",
+  "providerAvailable": true,
+  "providerReason": "Configured local model is available.",
+  "agentReason": "Real model created exactly one durable text node and linked SessionId.",
+  "delegationReason": "Real storyboard Pending/not applied; DelegationId linked; children=1; repairOf=False.",
+  "realModel": true,
+  "fakeChatUsed": false,
+  "networkStageRerun": false
+}

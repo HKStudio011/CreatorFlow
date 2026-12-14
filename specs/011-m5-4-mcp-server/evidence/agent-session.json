@@ -1,0 +1,21 @@
+{
+  "id": "2efd95c671ec49e79ab2e08b838658d2",
+  "title": "External agent",
+  "parentSessionId": null,
+  "createdUtc": "2026-12-13T23:48:59.8327367Z",
+  "enabledSkillIds": [
+    "acceptance-text"
+  ],
+  "messages": [
+    {
+      "role": "user",
+      "content": "Use the enabled acceptance-text skill to call create_text_node exactly once with content \u0027stage-b-agent-node-7f3b\u0027, x=120, y=140. Do not call any other tool. After it succeeds, answer only \u0027done\u0027.",
+      "timestampUtc": "2026-12-13T23:48:59.8378367Z"
+    },
+    {
+      "role": "assistant",
+      "content": "done",
+      "timestampUtc": "2026-12-13T23:49:10.5212232Z"
+    }
+  ]
+}

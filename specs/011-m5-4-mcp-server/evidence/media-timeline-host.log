@@ -1,0 +1,7 @@
+2026-12-14T00:38:31.5527826Z Starting MediaTimeline loopback host with real configured services.
+2026-12-14T00:38:32.3555707Z Submitting built-in text2img generation to real ComfyUI.
+2026-12-14T00:39:36.9201802Z Real media generation finished; status=pass.
+2026-12-14T00:39:37.0913010Z Adding two real timeline assets through official MCP client.
+2026-12-14T00:39:37.8814448Z Starting real external timeline MP4 export.
+2026-12-14T00:39:40.5608234Z Real timeline export finished; status=pass.
+2026-12-14T00:39:40.5755900Z MediaTimeline host stopped; network and ProjectAgent stages were not rerun.

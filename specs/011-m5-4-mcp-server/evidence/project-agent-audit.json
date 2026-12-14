@@ -1,0 +1,281 @@
+{
+  "artifactKind": "sanitized-real-external-call-audit",
+  "note": "Argument/result previews are omitted; records come from the real ExternalCallAuditStore.",
+  "audits": [
+    {
+      "scope": "workspace",
+      "projectName": "",
+      "tool": "list_projects",
+      "taskId": null,
+      "status": "done",
+      "durationMs": 2,
+      "clientIdHashPrefix": "b40eb9101a2a",
+      "clientIp": "127.0.0.1",
+      "error": null
+    },
+    {
+      "scope": "workspace",
+      "projectName": "",
+      "tool": "list_projects",
+      "taskId": null,
+      "status": "denied",
+      "durationMs": 2,
+      "clientIdHashPrefix": "b40eb9101a2a",
+      "clientIp": "127.0.0.1",
+      "error": "{\u0022error\u0022:\u0022forbidden\u0022,\u0022reason\u0022:\u0022project_not_allowed\u0022}"
+    },
+    {
+      "scope": "selected",
+      "projectName": "stage-b-selected",
+      "tool": "get_task_status",
+      "taskId": "69aee031ae6545d99b757c508200fdec",
+      "status": "done",
+      "durationMs": 0,
+      "clientIdHashPrefix": "b40eb9101a2a",
+      "clientIp": "127.0.0.1",
+      "error": null
+    },
+    {
+      "scope": "selected",
+      "projectName": "stage-b-selected",
+      "tool": "get_task_status",
+      "taskId": "69aee031ae6545d99b757c508200fdec",
+      "status": "done",
+      "durationMs": 1,
+      "clientIdHashPrefix": "b40eb9101a2a",
+      "clientIp": "127.0.0.1",
+      "error": null
+    },
+    {
+      "scope": "selected",
+      "projectName": "stage-b-selected",
+      "tool": "get_task_status",
+      "taskId": "69aee031ae6545d99b757c508200fdec",
+      "status": "done",
+      "durationMs": 6,
+      "clientIdHashPrefix": "b40eb9101a2a",
+      "clientIp": "127.0.0.1",
+      "error": null
+    },
+    {
+      "scope": "selected",
+      "projectName": "stage-b-selected",
+      "tool": "start_delegation_task",
+      "taskId": "69aee031ae6545d99b757c508200fdec",
+      "status": "done",
+      "durationMs": 3,
+      "clientIdHashPrefix": "b40eb9101a2a",
+      "clientIp": "127.0.0.1",
+      "error": null
+    },
+    {
+      "scope": "selected",
+      "projectName": "stage-b-selected",
+      "tool": "get_task_status",
+      "taskId": "f78ce001632541018975197b4e037016",
+      "status": "done",
+      "durationMs": 1,
+      "clientIdHashPrefix": "b40eb9101a2a",
+      "clientIp": "127.0.0.1",
+      "error": null
+    },
+    {
+      "scope": "selected",
+      "projectName": "stage-b-selected",
+      "tool": "get_task_status",
+      "taskId": "f78ce001632541018975197b4e037016",
+      "status": "done",
+      "durationMs": 0,
+      "clientIdHashPrefix": "b40eb9101a2a",
+      "clientIp": "127.0.0.1",
+      "error": null
+    },
+    {
+      "scope": "selected",
+      "projectName": "stage-b-selected",
+      "tool": "get_task_status",
+      "taskId": "f78ce001632541018975197b4e037016",
+      "status": "done",
+      "durationMs": 0,
+      "clientIdHashPrefix": "b40eb9101a2a",
+      "clientIp": "127.0.0.1",
+      "error": null
+    },
+    {
+      "scope": "selected",
+      "projectName": "stage-b-selected",
+      "tool": "get_task_status",
+      "taskId": "f78ce001632541018975197b4e037016",
+      "status": "done",
+      "durationMs": 1,
+      "clientIdHashPrefix": "b40eb9101a2a",
+      "clientIp": "127.0.0.1",
+      "error": null
+    },
+    {
+      "scope": "selected",
+      "projectName": "stage-b-selected",
+      "tool": "get_task_status",
+      "taskId": "f78ce001632541018975197b4e037016",
+      "status": "done",
+      "durationMs": 1,
+      "clientIdHashPrefix": "b40eb9101a2a",
+      "clientIp": "127.0.0.1",
+      "error": null
+    },
+    {
+      "scope": "selected",
+      "projectName": "stage-b-selected",
+      "tool": "get_task_status",
+      "taskId": "f78ce001632541018975197b4e037016",
+      "status": "done",
+      "durationMs": 0,
+      "clientIdHashPrefix": "b40eb9101a2a",
+      "clientIp": "127.0.0.1",
+      "error": null
+    },
+    {
+      "scope": "selected",
+      "projectName": "stage-b-selected",
+      "tool": "get_task_status",
+      "taskId": "f78ce001632541018975197b4e037016",
+      "status": "done",
+      "durationMs": 1,
+      "clientIdHashPrefix": "b40eb9101a2a",
+      "clientIp": "127.0.0.1",
+      "error": null
+    },
+    {
+      "scope": "selected",
+      "projectName": "stage-b-selected",
+      "tool": "get_task_status",
+      "taskId": "f78ce001632541018975197b4e037016",
+      "status": "done",
+      "durationMs": 0,
+      "clientIdHashPrefix": "b40eb9101a2a",
+      "clientIp": "127.0.0.1",
+      "error": null
+    },
+    {
+      "scope": "selected",
+      "projectName": "stage-b-selected",
+      "tool": "get_task_status",
+      "taskId": "f78ce001632541018975197b4e037016",
+      "status": "done",
+      "durationMs": 0,
+      "clientIdHashPrefix": "b40eb9101a2a",
+      "clientIp": "127.0.0.1",
+      "error": null
+    },
+    {
+      "scope": "selected",
+      "projectName": "stage-b-selected",
+      "tool": "get_task_status",
+      "taskId": "f78ce001632541018975197b4e037016",
+      "status": "done",
+      "durationMs": 0,
+      "clientIdHashPrefix": "b40eb9101a2a",
+      "clientIp": "127.0.0.1",
+      "error": null
+    },
+    {
+      "scope": "selected",
+      "projectName": "stage-b-selected",
+      "tool": "get_task_status",
+      "taskId": "f78ce001632541018975197b4e037016",
+      "status": "done",
+      "durationMs": 1,
+      "clientIdHashPrefix": "b40eb9101a2a",
+      "clientIp": "127.0.0.1",
+      "error": null
+    },
+    {
+      "scope": "selected",
+      "projectName": "stage-b-selected",
+      "tool": "get_task_status",
+      "taskId": "f78ce001632541018975197b4e037016",
+      "status": "done",
+      "durationMs": 9,
+      "clientIdHashPrefix": "b40eb9101a2a",
+      "clientIp": "127.0.0.1",
+      "error": null
+    },
+    {
+      "scope": "selected",
+      "projectName": "stage-b-selected",
+      "tool": "start_agent_task",
+      "taskId": "f78ce001632541018975197b4e037016",
+      "status": "done",
+      "durationMs": 31,
+      "clientIdHashPrefix": "b40eb9101a2a",
+      "clientIp": "127.0.0.1",
+      "error": null
+    },
+    {
+      "scope": "selected",
+      "projectName": "stage-b-selected",
+      "tool": "read_workspace_file",
+      "taskId": null,
+      "status": "done",
+      "durationMs": 0,
+      "clientIdHashPrefix": "b40eb9101a2a",
+      "clientIp": "127.0.0.1",
+      "error": null
+    },
+    {
+      "scope": "selected",
+      "projectName": "stage-b-selected",
+      "tool": "write_workspace_file",
+      "taskId": null,
+      "status": "done",
+      "durationMs": 5,
+      "clientIdHashPrefix": "b40eb9101a2a",
+      "clientIp": "127.0.0.1",
+      "error": null
+    },
+    {
+      "scope": "selected",
+      "projectName": "stage-b-selected",
+      "tool": "read_workspace_file",
+      "taskId": null,
+      "status": "done",
+      "durationMs": 2,
+      "clientIdHashPrefix": "b40eb9101a2a",
+      "clientIp": "127.0.0.1",
+      "error": null
+    },
+    {
+      "scope": "selected",
+      "projectName": "stage-b-selected",
+      "tool": "read_workspace_file",
+      "taskId": null,
+      "status": "denied",
+      "durationMs": 0,
+      "clientIdHashPrefix": "b40eb9101a2a",
+      "clientIp": "127.0.0.1",
+      "error": "{\u0022error\u0022:\u0022forbidden\u0022,\u0022reason\u0022:\u0022project_not_allowed\u0022}"
+    },
+    {
+      "scope": "other",
+      "projectName": "stage-b-other",
+      "tool": "write_workspace_file",
+      "taskId": null,
+      "status": "denied",
+      "durationMs": 0,
+      "clientIdHashPrefix": "b40eb9101a2a",
+      "clientIp": "127.0.0.1",
+      "error": "{\u0022error\u0022:\u0022forbidden\u0022,\u0022reason\u0022:\u0022project_not_allowed\u0022}"
+    },
+    {
+      "scope": "other",
+      "projectName": "stage-b-other",
+      "tool": "read_workspace_file",
+      "taskId": null,
+      "status": "denied",
+      "durationMs": 0,
+      "clientIdHashPrefix": "b40eb9101a2a",
+      "clientIp": "127.0.0.1",
+      "error": "{\u0022error\u0022:\u0022forbidden\u0022,\u0022reason\u0022:\u0022project_not_allowed\u0022}"
+    }
+  ]
+}

@@ -1,0 +1,10 @@
+{
+  "allChecksPassed": true,
+  "checkCount": 7,
+  "realNicAcceptance": true,
+  "usedPreferredPrivatePort": true,
+  "loopbackPort": 54548,
+  "privateAddress": "192.168.1.12",
+  "privatePort": 8443,
+  "result": "pass"
+}

@@ -1,0 +1,3 @@
+2026-12-14T03:36:13.0658487Z Starting ExternalMcp host and real outbound test-server path.
+2026-12-14T03:36:15.0756096Z ExternalMcp checks completed; allPassed=True.
+2026-12-14T03:36:15.1411580Z Owned real test-server process cleaned; official transport handler disposed.

@@ -1,0 +1,19 @@
+{
+  "status": "pass",
+  "reason": "Real model created exactly one durable text node and linked SessionId.",
+  "id": "f78ce001632541018975197b4e037016",
+  "projectName": "stage-b-selected",
+  "type": "agent",
+  "taskStatus": "done",
+  "createdUtc": "2026-12-13T23:48:59.7983335Z",
+  "startedUtc": "2026-12-13T23:48:59.8162316Z",
+  "completedUtc": "2026-12-13T23:49:10.5290646Z",
+  "progress": 1,
+  "output": "done",
+  "error": null,
+  "failureReason": null,
+  "sessionId": "2efd95c671ec49e79ab2e08b838658d2",
+  "delegationId": null,
+  "clientIdHashPrefix": "b40eb9101a2a",
+  "clientIp": "127.0.0.1"
+}

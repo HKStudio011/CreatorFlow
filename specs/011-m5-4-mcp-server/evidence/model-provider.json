@@ -1,0 +1,14 @@
+{
+  "artifactKind": "real-local-provider",
+  "baseUrl": "http://127.0.0.1:8317/v1",
+  "model": "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free",
+  "apiKey": "\u003Credacted\u003E",
+  "localLoopbackEndpoint": true,
+  "modelsStatusCode": 200,
+  "modelsCount": 96,
+  "configuredModelPresent": true,
+  "available": true,
+  "reason": "Configured local model is available.",
+  "chatClient": "LlmClientFactory.Create",
+  "instrumentation": "Pass-through IChatClient decorator; streaming updates are yielded unchanged."
+}

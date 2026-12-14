@@ -1,0 +1,13 @@
+{
+  "workspace": "\u003Ctemporary-outside-repo\u003E",
+  "actualServerUrl": "\u003Cloopback-ephemeral-redacted\u003E",
+  "transport": "direct-official-httpclienttransport-with-pass-through-handler",
+  "bearer": "\u003Credacted\u003E",
+  "headerSecret": "\u003Credacted\u003E",
+  "environmentSecret": "\u003Credacted\u003E",
+  "loopbackPort": 57173,
+  "projectName": "stage-d-selected",
+  "networkStageRerun": false,
+  "projectAgentStageRerun": false,
+  "mediaTimelineStageRerun": false
+}

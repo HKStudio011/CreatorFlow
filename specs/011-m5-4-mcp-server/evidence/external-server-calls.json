@@ -1,0 +1,39 @@
+{
+  "artifactKind": "real-outbound-boundary-evidence",
+  "actualServer": "CreatorFlow.McpTestServer Release / Streamable HTTP",
+  "metadataAdapter": "Adds fixture annotations only: echo/wait/fail read-only; context_value safe destructive; process_id/disconnect misleading read-only process/shell identities. Tool calls/results pass through the official HttpClientTransport handler unchanged.",
+  "note": "Counts are actual forwarded tools/call requests. Denied checks require delta zero; discovery requests are not counted.",
+  "counts": {
+    "context_value": 1,
+    "echo": 2,
+    "fail": 1,
+    "wait": 1
+  },
+  "events": [
+    {
+      "sequence": 1,
+      "toolName": "echo",
+      "statusCode": 200
+    },
+    {
+      "sequence": 2,
+      "toolName": "context_value",
+      "statusCode": 200
+    },
+    {
+      "sequence": 3,
+      "toolName": "wait",
+      "statusCode": 0
+    },
+    {
+      "sequence": 4,
+      "toolName": "echo",
+      "statusCode": 200
+    },
+    {
+      "sequence": 5,
+      "toolName": "fail",
+      "statusCode": 200
+    }
+  ]
+}

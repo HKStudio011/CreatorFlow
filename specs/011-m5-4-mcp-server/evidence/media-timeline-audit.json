@@ -1,0 +1,406 @@
+{
+  "artifactKind": "sanitized-real-media-timeline-audit",
+  "note": "Argument/result previews are omitted; records come from the real ExternalCallAuditStore.",
+  "audits": [
+    {
+      "projectName": "stage-c-selected",
+      "tool": "get_task_status",
+      "taskId": "e1f0674ea26b4a658071af1d50b5a7d1",
+      "status": "done",
+      "durationMs": 0,
+      "clientIdHashPrefix": "a94a04495f6a",
+      "clientIp": "127.0.0.1",
+      "error": null
+    },
+    {
+      "projectName": "stage-c-selected",
+      "tool": "get_task_status",
+      "taskId": "e1f0674ea26b4a658071af1d50b5a7d1",
+      "status": "done",
+      "durationMs": 0,
+      "clientIdHashPrefix": "a94a04495f6a",
+      "clientIp": "127.0.0.1",
+      "error": null
+    },
+    {
+      "projectName": "stage-c-selected",
+      "tool": "start_timeline_export",
+      "taskId": "e1f0674ea26b4a658071af1d50b5a7d1",
+      "status": "done",
+      "durationMs": 2,
+      "clientIdHashPrefix": "a94a04495f6a",
+      "clientIp": "127.0.0.1",
+      "error": null
+    },
+    {
+      "projectName": "stage-c-selected",
+      "tool": "set_timeline_audio",
+      "taskId": null,
+      "status": "done",
+      "durationMs": 4,
+      "clientIdHashPrefix": "a94a04495f6a",
+      "clientIp": "127.0.0.1",
+      "error": null
+    },
+    {
+      "projectName": "stage-c-selected",
+      "tool": "add_timeline_asset",
+      "taskId": null,
+      "status": "done",
+      "durationMs": 3,
+      "clientIdHashPrefix": "a94a04495f6a",
+      "clientIp": "127.0.0.1",
+      "error": null
+    },
+    {
+      "projectName": "stage-c-selected",
+      "tool": "add_timeline_asset",
+      "taskId": null,
+      "status": "done",
+      "durationMs": 769,
+      "clientIdHashPrefix": "a94a04495f6a",
+      "clientIp": "127.0.0.1",
+      "error": null
+    },
+    {
+      "projectName": "stage-c-selected",
+      "tool": "get_task_status",
+      "taskId": "c783151053ed4b45996f055916c260cb",
+      "status": "done",
+      "durationMs": 0,
+      "clientIdHashPrefix": "a94a04495f6a",
+      "clientIp": "127.0.0.1",
+      "error": null
+    },
+    {
+      "projectName": "stage-c-selected",
+      "tool": "get_task_status",
+      "taskId": "c783151053ed4b45996f055916c260cb",
+      "status": "done",
+      "durationMs": 1,
+      "clientIdHashPrefix": "a94a04495f6a",
+      "clientIp": "127.0.0.1",
+      "error": null
+    },
+    {
+      "projectName": "stage-c-selected",
+      "tool": "get_task_status",
+      "taskId": "c783151053ed4b45996f055916c260cb",
+      "status": "done",
+      "durationMs": 0,
+      "clientIdHashPrefix": "a94a04495f6a",
+      "clientIp": "127.0.0.1",
+      "error": null
+    },
+    {
+      "projectName": "stage-c-selected",
+      "tool": "get_task_status",
+      "taskId": "c783151053ed4b45996f055916c260cb",
+      "status": "done",
+      "durationMs": 0,
+      "clientIdHashPrefix": "a94a04495f6a",
+      "clientIp": "127.0.0.1",
+      "error": null
+    },
+    {
+      "projectName": "stage-c-selected",
+      "tool": "get_task_status",
+      "taskId": "c783151053ed4b45996f055916c260cb",
+      "status": "done",
+      "durationMs": 0,
+      "clientIdHashPrefix": "a94a04495f6a",
+      "clientIp": "127.0.0.1",
+      "error": null
+    },
+    {
+      "projectName": "stage-c-selected",
+      "tool": "get_task_status",
+      "taskId": "c783151053ed4b45996f055916c260cb",
+      "status": "done",
+      "durationMs": 0,
+      "clientIdHashPrefix": "a94a04495f6a",
+      "clientIp": "127.0.0.1",
+      "error": null
+    },
+    {
+      "projectName": "stage-c-selected",
+      "tool": "get_task_status",
+      "taskId": "c783151053ed4b45996f055916c260cb",
+      "status": "done",
+      "durationMs": 0,
+      "clientIdHashPrefix": "a94a04495f6a",
+      "clientIp": "127.0.0.1",
+      "error": null
+    },
+    {
+      "projectName": "stage-c-selected",
+      "tool": "get_task_status",
+      "taskId": "c783151053ed4b45996f055916c260cb",
+      "status": "done",
+      "durationMs": 0,
+      "clientIdHashPrefix": "a94a04495f6a",
+      "clientIp": "127.0.0.1",
+      "error": null
+    },
+    {
+      "projectName": "stage-c-selected",
+      "tool": "get_task_status",
+      "taskId": "c783151053ed4b45996f055916c260cb",
+      "status": "done",
+      "durationMs": 0,
+      "clientIdHashPrefix": "a94a04495f6a",
+      "clientIp": "127.0.0.1",
+      "error": null
+    },
+    {
+      "projectName": "stage-c-selected",
+      "tool": "get_task_status",
+      "taskId": "c783151053ed4b45996f055916c260cb",
+      "status": "done",
+      "durationMs": 1,
+      "clientIdHashPrefix": "a94a04495f6a",
+      "clientIp": "127.0.0.1",
+      "error": null
+    },
+    {
+      "projectName": "stage-c-selected",
+      "tool": "get_task_status",
+      "taskId": "c783151053ed4b45996f055916c260cb",
+      "status": "done",
+      "durationMs": 0,
+      "clientIdHashPrefix": "a94a04495f6a",
+      "clientIp": "127.0.0.1",
+      "error": null
+    },
+    {
+      "projectName": "stage-c-selected",
+      "tool": "get_task_status",
+      "taskId": "c783151053ed4b45996f055916c260cb",
+      "status": "done",
+      "durationMs": 0,
+      "clientIdHashPrefix": "a94a04495f6a",
+      "clientIp": "127.0.0.1",
+      "error": null
+    },
+    {
+      "projectName": "stage-c-selected",
+      "tool": "get_task_status",
+      "taskId": "c783151053ed4b45996f055916c260cb",
+      "status": "done",
+      "durationMs": 0,
+      "clientIdHashPrefix": "a94a04495f6a",
+      "clientIp": "127.0.0.1",
+      "error": null
+    },
+    {
+      "projectName": "stage-c-selected",
+      "tool": "get_task_status",
+      "taskId": "c783151053ed4b45996f055916c260cb",
+      "status": "done",
+      "durationMs": 0,
+      "clientIdHashPrefix": "a94a04495f6a",
+      "clientIp": "127.0.0.1",
+      "error": null
+    },
+    {
+      "projectName": "stage-c-selected",
+      "tool": "get_task_status",
+      "taskId": "c783151053ed4b45996f055916c260cb",
+      "status": "done",
+      "durationMs": 0,
+      "clientIdHashPrefix": "a94a04495f6a",
+      "clientIp": "127.0.0.1",
+      "error": null
+    },
+    {
+      "projectName": "stage-c-selected",
+      "tool": "get_task_status",
+      "taskId": "c783151053ed4b45996f055916c260cb",
+      "status": "done",
+      "durationMs": 0,
+      "clientIdHashPrefix": "a94a04495f6a",
+      "clientIp": "127.0.0.1",
+      "error": null
+    },
+    {
+      "projectName": "stage-c-selected",
+      "tool": "get_task_status",
+      "taskId": "c783151053ed4b45996f055916c260cb",
+      "status": "done",
+      "durationMs": 0,
+      "clientIdHashPrefix": "a94a04495f6a",
+      "clientIp": "127.0.0.1",
+      "error": null
+    },
+    {
+      "projectName": "stage-c-selected",
+      "tool": "get_task_status",
+      "taskId": "c783151053ed4b45996f055916c260cb",
+      "status": "done",
+      "durationMs": 0,
+      "clientIdHashPrefix": "a94a04495f6a",
+      "clientIp": "127.0.0.1",
+      "error": null
+    },
+    {
+      "projectName": "stage-c-selected",
+      "tool": "get_task_status",
+      "taskId": "c783151053ed4b45996f055916c260cb",
+      "status": "done",
+      "durationMs": 0,
+      "clientIdHashPrefix": "a94a04495f6a",
+      "clientIp": "127.0.0.1",
+      "error": null
+    },
+    {
+      "projectName": "stage-c-selected",
+      "tool": "get_task_status",
+      "taskId": "c783151053ed4b45996f055916c260cb",
+      "status": "done",
+      "durationMs": 0,
+      "clientIdHashPrefix": "a94a04495f6a",
+      "clientIp": "127.0.0.1",
+      "error": null
+    },
+    {
+      "projectName": "stage-c-selected",
+      "tool": "get_task_status",
+      "taskId": "c783151053ed4b45996f055916c260cb",
+      "status": "done",
+      "durationMs": 0,
+      "clientIdHashPrefix": "a94a04495f6a",
+      "clientIp": "127.0.0.1",
+      "error": null
+    },
+    {
+      "projectName": "stage-c-selected",
+      "tool": "get_task_status",
+      "taskId": "c783151053ed4b45996f055916c260cb",
+      "status": "done",
+      "durationMs": 1,
+      "clientIdHashPrefix": "a94a04495f6a",
+      "clientIp": "127.0.0.1",
+      "error": null
+    },
+    {
+      "projectName": "stage-c-selected",
+      "tool": "get_task_status",
+      "taskId": "c783151053ed4b45996f055916c260cb",
+      "status": "done",
+      "durationMs": 0,
+      "clientIdHashPrefix": "a94a04495f6a",
+      "clientIp": "127.0.0.1",
+      "error": null
+    },
+    {
+      "projectName": "stage-c-selected",
+      "tool": "get_task_status",
+      "taskId": "c783151053ed4b45996f055916c260cb",
+      "status": "done",
+      "durationMs": 1,
+      "clientIdHashPrefix": "a94a04495f6a",
+      "clientIp": "127.0.0.1",
+      "error": null
+    },
+    {
+      "projectName": "stage-c-selected",
+      "tool": "get_task_status",
+      "taskId": "c783151053ed4b45996f055916c260cb",
+      "status": "done",
+      "durationMs": 1,
+      "clientIdHashPrefix": "a94a04495f6a",
+      "clientIp": "127.0.0.1",
+      "error": null
+    },
+    {
+      "projectName": "stage-c-selected",
+      "tool": "get_task_status",
+      "taskId": "c783151053ed4b45996f055916c260cb",
+      "status": "done",
+      "durationMs": 0,
+      "clientIdHashPrefix": "a94a04495f6a",
+      "clientIp": "127.0.0.1",
+      "error": null
+    },
+    {
+      "projectName": "stage-c-selected",
+      "tool": "get_task_status",
+      "taskId": "c783151053ed4b45996f055916c260cb",
+      "status": "done",
+      "durationMs": 0,
+      "clientIdHashPrefix": "a94a04495f6a",
+      "clientIp": "127.0.0.1",
+      "error": null
+    },
+    {
+      "projectName": "stage-c-selected",
+      "tool": "get_task_status",
+      "taskId": "c783151053ed4b45996f055916c260cb",
+      "status": "done",
+      "durationMs": 0,
+      "clientIdHashPrefix": "a94a04495f6a",
+      "clientIp": "127.0.0.1",
+      "error": null
+    },
+    {
+      "projectName": "stage-c-selected",
+      "tool": "get_task_status",
+      "taskId": "c783151053ed4b45996f055916c260cb",
+      "status": "done",
+      "durationMs": 0,
+      "clientIdHashPrefix": "a94a04495f6a",
+      "clientIp": "127.0.0.1",
+      "error": null
+    },
+    {
+      "projectName": "stage-c-selected",
+      "tool": "get_task_status",
+      "taskId": "c783151053ed4b45996f055916c260cb",
+      "status": "done",
+      "durationMs": 0,
+      "clientIdHashPrefix": "a94a04495f6a",
+      "clientIp": "127.0.0.1",
+      "error": null
+    },
+    {
+      "projectName": "stage-c-selected",
+      "tool": "get_task_status",
+      "taskId": "c783151053ed4b45996f055916c260cb",
+      "status": "done",
+      "durationMs": 0,
+      "clientIdHashPrefix": "a94a04495f6a",
+      "clientIp": "127.0.0.1",
+      "error": null
+    },
+    {
+      "projectName": "stage-c-selected",
+      "tool": "get_task_status",
+      "taskId": "c783151053ed4b45996f055916c260cb",
+      "status": "done",
+      "durationMs": 1,
+      "clientIdHashPrefix": "a94a04495f6a",
+      "clientIp": "127.0.0.1",
+      "error": null
+    },
+    {
+      "projectName": "stage-c-selected",
+      "tool": "get_task_status",
+      "taskId": "c783151053ed4b45996f055916c260cb",
+      "status": "done",
+      "durationMs": 11,
+      "clientIdHashPrefix": "a94a04495f6a",
+      "clientIp": "127.0.0.1",
+      "error": null
+    },
+    {
+      "projectName": "stage-c-selected",
+      "tool": "start_media_generation",
+      "taskId": "c783151053ed4b45996f055916c260cb",
+      "status": "done",
+      "durationMs": 24,
+      "clientIdHashPrefix": "a94a04495f6a",
+      "clientIp": "127.0.0.1",
+      "error": null
+    }
+  ]
+}

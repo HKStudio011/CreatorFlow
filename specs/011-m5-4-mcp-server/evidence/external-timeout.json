@@ -1,0 +1,9 @@
+{
+  "requestedWaitMilliseconds": 5000,
+  "configuredCallTimeoutSeconds": 1,
+  "maximumContractSeconds": 60,
+  "elapsedMilliseconds": 1013,
+  "outboundCallObserved": true,
+  "result": "An error occurred invoking \u0027call_external_mcp_tool\u0027: {\u0022error\u0022:\u0022internal_error\u0022,\u0022reason\u0022:\u0022timeout\u0022}",
+  "passed": true
+}

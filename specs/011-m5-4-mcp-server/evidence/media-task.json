@@ -1,0 +1,17 @@
+{
+  "status": "pass",
+  "reason": "Real ComfyUI completed prompt 91d053af-73a9-407a-b885-183a238ea5c4; downloaded assets/CreatorFlow_Qwen21_00002_.png.",
+  "id": "0ec4ddab516f4127b1b9d2a69b4d0569",
+  "type": "textToImage",
+  "taskStatus": "done",
+  "prompt": "A single solid blue circle centered on a plain white background, minimal geometric acceptance test image",
+  "workflow": "text2img",
+  "promptId": "91d053af-73a9-407a-b885-183a238ea5c4",
+  "outputPaths": [
+    "assets/CreatorFlow_Qwen21_00002_.png"
+  ],
+  "progressValue": 25,
+  "progressMax": 25,
+  "createdUtc": "2026-12-14T00:38:32.4206664Z",
+  "updatedUtc": "2026-12-14T00:39:35.0454467Z"
+}

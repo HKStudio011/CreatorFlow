@@ -1,0 +1,27 @@
+{
+  "workspace": "\u003Ctemporary-outside-repo\u003E",
+  "settings": "\u003Ctemporary-outside-repo\u003E",
+  "token": "\u003Credacted\u003E",
+  "llmApiKey": "\u003Credacted\u003E",
+  "llmBaseUrl": "http://127.0.0.1:8317/v1",
+  "llmModel": "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free",
+  "mcpServers": "not-copied",
+  "loopbackPort": 53226,
+  "selectedProject": "stage-b-selected",
+  "otherProject": "stage-b-other",
+  "grants": [
+    {
+      "projectName": "stage-b-selected",
+      "read": true,
+      "write": true,
+      "agent": true,
+      "delegation": true,
+      "media": false,
+      "timeline": false,
+      "externalMcp": false,
+      "enabledSkillIds": [
+        "acceptance-text"
+      ]
+    }
+  ]
+}

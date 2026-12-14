@@ -1,0 +1,29 @@
+{
+  "artifactKind": "sanitized-settings",
+  "workspace": "\u003Ctemporary-outside-repo\u003E",
+  "certificatePath": "\u003Ctemporary-outside-repo\u003E",
+  "token": "\u003Credacted\u003E",
+  "tlsCertificatePassword": "\u003Credacted\u003E",
+  "loopback": {
+    "enabled": true,
+    "scheme": "http",
+    "bindAddress": "127.0.0.1",
+    "port": 54548
+  },
+  "privateNetwork": {
+    "enabled": true,
+    "scheme": "https",
+    "bindAddress": "192.168.1.12",
+    "port": 8443,
+    "realRfc1918Nic": true,
+    "usedPreferredPort8443": true,
+    "allowedHosts": [
+      "192.168.1.12"
+    ],
+    "allowedClientCidrs": [
+      "192.168.1.12/32",
+      "127.0.0.0/8"
+    ],
+    "certificateSha256": "43f45a180de7f400c24509f834ec7749a363ad41d4810d67b08ece667445c3cd"
+  }
+}

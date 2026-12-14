@@ -1,0 +1,17 @@
+[
+  {
+    "id": "0544dd14e71348579bb9be4df5600384",
+    "parentSessionId": "7bd3798e574f41dfbebaa5b412055c97",
+    "parentMessageUtc": "2026-12-13T23:49:10.9814209Z",
+    "childSessionId": "f8f1c5a13b7648a59c38b6a797866321",
+    "purpose": "storyboard",
+    "repairOf": null,
+    "task": "Create a one-shot storyboard titled \u0027Stage B acceptance\u0027. Return only a JSON object with title and shots. The single shot must have title \u0027Controlled shot\u0027, description \u0027A controlled acceptance shot\u0027, prompt \u0027A simple geometric acceptance image\u0027, and durationSeconds 2. Do not call tools and do not use markdown or prose.",
+    "status": "done",
+    "reportLength": 234,
+    "validationErrorCount": 0,
+    "createdUtc": "2026-12-13T23:49:10.9895128Z",
+    "startedUtc": "2026-12-13T23:49:11.0012274Z",
+    "completedUtc": "2026-12-13T23:49:12.5555616Z"
+  }
+]

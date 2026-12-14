@@ -1,0 +1,31 @@
+{
+  "type": "object",
+  "properties": {
+    "projectName": {
+      "description": "Exact project name",
+      "type": "string"
+    },
+    "task": {
+      "description": "Direct task, at most 32,000 characters",
+      "type": "string"
+    },
+    "skillIds": {
+      "description": "Optional existing skill ids explicitly enabled for this project",
+      "type": [
+        "array",
+        "null"
+      ],
+      "items": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "default": null
+    }
+  },
+  "required": [
+    "projectName",
+    "task"
+  ]
+}

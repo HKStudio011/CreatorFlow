@@ -1,0 +1,44 @@
+{
+  "artifactKind": "pass-through-real-model-request-instrumentation",
+  "note": "Only metadata is captured. Every streaming update is forwarded unchanged; message contents and credentials are not recorded here.",
+  "requests": [
+    {
+      "sequence": 1,
+      "operation": "agent",
+      "startedUtc": "2026-12-13T23:48:59.8481432Z",
+      "completedUtc": "2026-12-13T23:49:10.5211452Z",
+      "messageCount": 2,
+      "messageRoles": [
+        "system",
+        "user"
+      ],
+      "offeredTools": [
+        "create_text_node"
+      ],
+      "streamingUpdatesForwarded": 457,
+      "responseTextLength": 4,
+      "completed": true,
+      "errorType": null
+    },
+    {
+      "sequence": 2,
+      "operation": "delegation",
+      "startedUtc": "2026-12-13T23:49:11.0067939Z",
+      "completedUtc": "2026-12-13T23:49:12.5340902Z",
+      "messageCount": 2,
+      "messageRoles": [
+        "system",
+        "user"
+      ],
+      "offeredTools": [
+        "get_canvas_summary",
+        "read_workspace_file",
+        "recall"
+      ],
+      "streamingUpdatesForwarded": 120,
+      "responseTextLength": 234,
+      "completed": true,
+      "errorType": null
+    }
+  ]
+}
