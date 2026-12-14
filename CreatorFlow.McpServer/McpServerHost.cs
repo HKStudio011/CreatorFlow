@@ -27,6 +27,7 @@ public sealed class McpServerHost : IAsyncDisposable
     private readonly McpToolGateway? _mcpToolGateway;
     private readonly McpCertificateManager _certificateManager;
     private readonly bool _allowEphemeralPort;
+    private readonly Func<Task>? _rebindBarrier;
     private readonly SemaphoreSlim _lifecycleSync = new(1, 1);
     private readonly object _observedSync = new();
     private WebApplication? _application;
@@ -81,7 +82,8 @@ public sealed class McpServerHost : IAsyncDisposable
         McpCertificateManager certificateManager,
         bool allowEphemeralPort,
         AppSettings? appSettings = null,
-        McpToolGateway? mcpToolGateway = null)
+        McpToolGateway? mcpToolGateway = null,
+        Func<Task>? rebindBarrier = null)
     {
         ArgumentNullException.ThrowIfNull(settingsStore);
         ArgumentNullException.ThrowIfNull(projectStore);
@@ -94,6 +96,7 @@ public sealed class McpServerHost : IAsyncDisposable
         _mcpToolGateway = mcpToolGateway;
         _certificateManager = certificateManager;
         _allowEphemeralPort = allowEphemeralPort;
+        _rebindBarrier = rebindBarrier;
     }
 
     /// <summary>
@@ -103,6 +106,18 @@ public sealed class McpServerHost : IAsyncDisposable
     public async Task<McpEndpoint?> StartAsync(CancellationToken cancellationToken = default)
     {
         await _lifecycleSync.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            return await StartCoreAsync(cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            _lifecycleSync.Release();
+        }
+    }
+
+    private async Task<McpEndpoint?> StartCoreAsync(CancellationToken cancellationToken)
+    {
         try
         {
             SetObserved(McpServerHostState.Starting, endpoint: null);
@@ -220,16 +235,11 @@ public sealed class McpServerHost : IAsyncDisposable
             SetObserved(McpServerHostState.Error, endpoint: null);
             throw;
         }
-        finally
-        {
-            _lifecycleSync.Release();
-        }
     }
 
     /// <summary>Rotates the saved private-network certificate and rebinds an active listener.</summary>
     public async Task<McpEndpoint?> RotateCertificateAsync(CancellationToken cancellationToken = default)
     {
-        var rebind = false;
         await _lifecycleSync.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
@@ -237,16 +247,19 @@ public sealed class McpServerHost : IAsyncDisposable
             McpServerSettingsValidator.ValidateAndNormalize(settings, _allowEphemeralPort);
             if (!settings.AllowPrivateNetwork)
                 throw new InvalidOperationException("Certificate rotation requires saved private-network settings.");
-            rebind = ObservedState == McpServerHostState.Listening && ObservedEndpoint?.IsPrivateNetwork == true;
+            var rebind = ObservedState == McpServerHostState.Listening && ObservedEndpoint?.IsPrivateNetwork == true;
             _certificateManager.RotateCertificate(settings);
+            if (!rebind) return null;
+            if (_rebindBarrier is not null)
+                await _rebindBarrier().ConfigureAwait(false);
+
+            // The replacement is already durable; finish the rebind before publishing an observed result.
+            return await StartCoreAsync(CancellationToken.None).ConfigureAwait(false);
         }
         finally
         {
             _lifecycleSync.Release();
         }
-
-        // The replacement is already durable; finish the rebind before publishing an observed result.
-        return rebind ? await StartAsync(CancellationToken.None).ConfigureAwait(false) : null;
     }
 
     /// <summary>Closes the listener and releases its certificate. Repeated calls are safe.</summary>

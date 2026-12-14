@@ -305,7 +305,51 @@ public sealed class McpServerHostTests
         Assert.Equal(McpServerHostState.Stopped, host.ObservedState);
     }
 
-    private static McpServerHost CreateHost(McpServerSettings settings)
+    [Fact]
+    public async Task RotateCertificateAsync_ConcurrentStop_DoesNotRestartListener()
+    {
+        var cancellationToken = Xunit.TestContext.Current.CancellationToken;
+        using var directory = new TemporaryDirectory();
+        var rebindStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var allowRebind = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using var host = CreateHost(PrivateNetwork(directory.Path), async () =>
+        {
+            rebindStarted.SetResult();
+            await allowRebind.Task.WaitAsync(cancellationToken);
+        });
+        var endpoint = await host.StartAsync(cancellationToken);
+        Assert.NotNull(endpoint);
+        Assert.True(endpoint.IsPrivateNetwork);
+        Assert.Equal("https", new Uri(endpoint.Url).Scheme);
+        var port = new Uri(endpoint.Url).Port;
+        Assert.True(await CanConnectAsync(port));
+
+        var rotation = host.RotateCertificateAsync(cancellationToken);
+        var stop = Task.CompletedTask;
+        try
+        {
+            await rebindStarted.Task.WaitAsync(TimeSpan.FromSeconds(10), cancellationToken);
+            stop = host.StopAsync();
+            // The old implementation lets Stop finish here; the fix leaves it queued behind rebind.
+            if (host.ObservedState is McpServerHostState.Stopping or McpServerHostState.Stopped)
+            {
+                await stop.WaitAsync(TimeSpan.FromSeconds(10), cancellationToken);
+                Assert.Equal(McpServerHostState.Stopped, host.ObservedState);
+            }
+        }
+        finally
+        {
+            allowRebind.TrySetResult();
+        }
+
+        await Task.WhenAll(rotation, stop).WaitAsync(TimeSpan.FromSeconds(10), cancellationToken);
+
+        Assert.Equal(McpServerHostState.Stopped, host.ObservedState);
+        Assert.Null(host.ObservedEndpoint);
+        Assert.False(await CanConnectAsync(port));
+    }
+
+    private static McpServerHost CreateHost(McpServerSettings settings, Func<Task>? rebindBarrier = null)
     {
         var projects = new ProjectStore(WorkspacePaths.GetDefaultRoot());
         var automation = new AutomationManager(projects, new ExternalMcpUnusedChatClient());
@@ -314,7 +358,8 @@ public sealed class McpServerHostTests
             projects,
             automation,
             new McpCertificateManager(),
-            allowEphemeralPort: true);
+            allowEphemeralPort: true,
+            rebindBarrier: rebindBarrier);
     }
 
     private static McpServerSettings Loopback(int port = 0) => new()
