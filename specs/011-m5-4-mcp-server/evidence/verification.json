@@ -2,8 +2,8 @@
   "schemaVersion": 1,
   "task": "M5.4 Task 10",
   "stage": "D-external-mcp",
-  "generatedUtc": "2026-12-14T03:36:15.2338532Z",
-  "gitHead": "b127bc38dcb87fcaf9910b6b53b1165c7dff0ba2",
+  "generatedUtc": "2026-12-14T05:29:57.4648392Z",
+  "gitHead": "b799180708b8d657b0d05f4699835b0598edf3ef",
   "overallStatus": "stage-d-complete",
   "stages": {
     "network": {
@@ -38,6 +38,8 @@
       "checkCount": 14,
       "passedCount": 14,
       "deniedCallsWithZeroOutbound": 8,
+      "nonAnnotationFieldsPreserved": true,
+      "readGateIsolationVerified": true,
       "timeoutExercised": true,
       "redactionExercised": true,
       "remoteComfyUiCancellationExercised": false,
@@ -98,7 +100,9 @@
     "externalPolicyAudit": "external-policy-audit.json",
     "externalMcpSettings": "settings.external-mcp.sanitized.json",
     "externalMcpHostLog": "external-mcp-host.log",
-    "externalDiscoveredTools": "external-discovered-tools.json"
+    "externalDiscoveredTools": "external-discovered-tools.json",
+    "externalMetadataPreservation": "external-metadata-preservation.json",
+    "externalGateIsolation": "external-gate-isolation.json"
   },
   "finalAcceptanceCommitCreated": false,
   "finalMatrix": {

@@ -1,0 +1,10 @@
+{
+  "finding": "OPEN FINDING 2 — Read gate not isolated",
+  "command": "& specs/011-m5-4-mcp-server/run-external-acceptance.ps1 -Stage ExternalMcp",
+  "fixture": "Annotation mutation removed only; projectReadOff still had Read=false and ExternalMcp=false",
+  "expected": "ReadGateIsolationFailed unless ExternalMcp=true and every other project/server/client/external gate is unchanged",
+  "actual": "ReadGateIsolationFailed:more-than-Read-changed",
+  "errorType": "InvalidOperationException",
+  "result": "RED",
+  "secretScan": "pass"
+}

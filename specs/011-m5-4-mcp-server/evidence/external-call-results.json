@@ -21,7 +21,7 @@
       "passed": true,
       "actual": "An error occurred invoking \u0027call_external_mcp_tool\u0027: {\u0022error\u0022:\u0022forbidden\u0022,\u0022reason\u0022:\u0022tool_disabled\u0022}",
       "outboundDelta": 0,
-      "elapsedMs": 4
+      "elapsedMs": 3
     },
     {
       "id": "deny-external-allowlist-off",
@@ -42,21 +42,21 @@
       "passed": true,
       "actual": "An error occurred invoking \u0027call_external_mcp_tool\u0027: {\u0022error\u0022:\u0022forbidden\u0022,\u0022reason\u0022:\u0022project_not_allowed\u0022}",
       "outboundDelta": 0,
-      "elapsedMs": 3
+      "elapsedMs": 2
     },
     {
       "id": "allow-echo-all-required-gates",
       "passed": true,
       "actual": "{\u0022Text\u0022:\u0022stage-d-echo-ok\u0022,\u0022Annotations\u0022:null,\u0022AdditionalProperties\u0022:null}",
       "outboundDelta": 1,
-      "elapsedMs": 73
+      "elapsedMs": 66
     },
     {
       "id": "deny-destructive-flag-off",
       "passed": true,
       "actual": "An error occurred invoking \u0027call_external_mcp_tool\u0027: {\u0022error\u0022:\u0022forbidden\u0022,\u0022reason\u0022:\u0022tool_disabled\u0022}",
       "outboundDelta": 0,
-      "elapsedMs": 5
+      "elapsedMs": 8
     },
     {
       "id": "allow-safe-destructive-all-flags-and-redact-environment",
@@ -77,28 +77,28 @@
       "passed": true,
       "actual": "An error occurred invoking \u0027call_external_mcp_tool\u0027: {\u0022error\u0022:\u0022forbidden\u0022,\u0022reason\u0022:\u0022tool_disabled\u0022}",
       "outboundDelta": 0,
-      "elapsedMs": 4
+      "elapsedMs": 5
     },
     {
       "id": "timeout-real-wait-under-60s-contract",
       "passed": true,
-      "actual": "timeout; elapsedMs=1013; outboundDelta=1",
+      "actual": "timeout; elapsedMs=1015; outboundDelta=1",
       "outboundDelta": 1,
-      "elapsedMs": 1013
+      "elapsedMs": 1015
     },
     {
       "id": "redact-bearer-header-environment-real-echo",
       "passed": true,
       "actual": "{\u0022Text\u0022:\u0022stage-d-redaction bearer=[REDACTED] header=[REDACTED] environment=[REDACTED]\u0022,\u0022Annotations\u0022:null,\u0022AdditionalProperties\u0022:null}",
       "outboundDelta": 1,
-      "elapsedMs": 10
+      "elapsedMs": 13
     },
     {
       "id": "real-server-error-sanitized",
       "passed": true,
       "actual": "An error occurred invoking \u0027call_external_mcp_tool\u0027: {\u0022error\u0022:\u0022internal_error\u0022,\u0022reason\u0022:\u0022internal\u0022}",
       "outboundDelta": 1,
-      "elapsedMs": 11
+      "elapsedMs": 10
     }
   ]
 }

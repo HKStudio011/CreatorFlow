@@ -1,0 +1,16 @@
+{
+  "onlyReadChanged": true,
+  "runtimeOnlyLegacyState": "Validator prevents persisting Read=false \u002B ExternalMcp=true; injected only for this negative fixture.",
+  "before": {
+    "read": true,
+    "externalMcp": true
+  },
+  "after": {
+    "read": false,
+    "externalMcp": true
+  },
+  "serverEnabled": true,
+  "enabledToolsUnchanged": true,
+  "externalAllowedToolsUnchanged": true,
+  "outboundDelta": 0
+}

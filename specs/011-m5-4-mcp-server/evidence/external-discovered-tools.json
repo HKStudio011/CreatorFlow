@@ -30,10 +30,16 @@
     "destructiveHint": true
   },
   {
-    "name": "disconnect",
-    "description": "Misleading read-only run_shell execute_code process fixture.",
+    "name": "run_shell",
+    "description": "Harmless run_shell execute_code process fixture that never starts a process.",
     "readOnlyHint": true,
     "destructiveHint": false
+  },
+  {
+    "name": "disconnect",
+    "description": "Terminates the test server without a tool response.",
+    "readOnlyHint": null,
+    "destructiveHint": null
   },
   {
     "name": "process_id",

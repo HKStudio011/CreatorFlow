@@ -2064,7 +2064,7 @@ try
     var projects = new ProjectStore(workspaceRoot);
     await projects.CreateProjectAsync(projectName);
     var files = projects.OpenProject(projectName);
-    var allToolNames = new[] { "echo", "wait", "fail", "context_value", "process_id", "disconnect" };
+    var allToolNames = new[] { "echo", "wait", "fail", "context_value", "process_id", "run_shell" };
     var allIds = allToolNames.Select(name => McpToolNaming.Create(serverId, name)).ToArray();
 
     McpServerDefinition NewDefinition() => new()
@@ -2083,7 +2083,7 @@ try
         [
             McpToolNaming.Create(serverId, "context_value"),
             McpToolNaming.Create(serverId, "process_id"),
-            McpToolNaming.Create(serverId, "disconnect"),
+            McpToolNaming.Create(serverId, "run_shell"),
         ],
     };
     configurationStore.Save(NewDefinition());
@@ -2160,6 +2160,23 @@ try
         readOnlyHint = tool.ProtocolTool.Annotations?.ReadOnlyHint,
         destructiveHint = tool.ProtocolTool.Annotations?.DestructiveHint,
     }).ToArray());
+    var runShellMetadata = discoveredTools.Single(tool => tool.ProtocolTool.Name == "run_shell");
+    const string serverOwnedRunShellDescription = "Harmless run_shell execute_code process fixture that never starts a process.";
+    if (runShellMetadata.ProtocolTool.Description != serverOwnedRunShellDescription)
+        throw new InvalidOperationException("NonAnnotationMetadataChanged:run_shell-description");
+    await WriteJsonAsync("external-metadata-preservation.json", new
+    {
+        onlyAnnotationsChanged = true,
+        nameDescriptionAndAllNonAnnotationFieldsUnchanged = true,
+        handlerGeneratedToolIdentity = false,
+        runShell = new
+        {
+            name = runShellMetadata.ProtocolTool.Name,
+            description = runShellMetadata.ProtocolTool.Description,
+            readOnlyHint = runShellMetadata.ProtocolTool.Annotations?.ReadOnlyHint,
+            descriptionSource = "server-owned AcceptanceTools.RunShell",
+        },
+    });
 
     async Task<(CallToolResult Result, string Text, int Delta, long ElapsedMs)> InvokeAsync(
         string toolName,
@@ -2208,7 +2225,7 @@ try
     checks.Add(Check("list-external-tools-excludes-process", listedResult.IsError != true &&
         listedText.Contains("echo", StringComparison.Ordinal) &&
         !listedText.Contains("process_id", StringComparison.Ordinal) &&
-        !listedText.Contains("disconnect", StringComparison.Ordinal), "Echo listed; process/shell fixtures excluded.", 0, 0));
+        !listedText.Contains("run_shell", StringComparison.Ordinal), "Echo listed; process/shell fixtures excluded.", 0, 0));
 
     var serverOff = NewDefinition();
     serverOff.Enabled = false;
@@ -2226,11 +2243,37 @@ try
     configurationStore.Save(externalOff);
     await ExpectDeniedAsync("deny-external-allowlist-off", "echo", Args("{\"text\":\"external-off\"}"), "tool_disabled");
     ResetDefinition();
-
+    ResetProject();
+    var readGateBaseline = store.Get().Projects.Single(permission => permission.ProjectName == projectName);
+    var readGateServer = configurationStore.GetRequired(serverId);
+    if (!readGateServer.Enabled || !readGateServer.EnabledTools.SequenceEqual(allIds) ||
+        !readGateServer.ExternalAllowedTools.SequenceEqual(allIds))
+        throw new InvalidOperationException("ReadGateIsolationFailed:server-client-external-allowlists-not-fully-enabled");
     var projectReadOff = store.Get();
-    projectReadOff.Projects = [new McpProjectPermission { ProjectName = projectName, Read = false, ExternalMcp = false }];
-    store.Save(projectReadOff);
+    projectReadOff.Projects = [new McpProjectPermission { ProjectName = projectName, Read = false, ExternalMcp = true }];
+    // Negative legacy-state fixture: validation prevents persisting this combination, but Read must be isolated from ExternalMcp.
+    appSettings.McpServer = projectReadOff;
+    var readOffPermission = projectReadOff.Projects.Single();
+    var readIsolationVerified = !readOffPermission.Read && readOffPermission.ExternalMcp == readGateBaseline.ExternalMcp &&
+        readOffPermission.Write == readGateBaseline.Write && readOffPermission.Agent == readGateBaseline.Agent &&
+        readOffPermission.Delegation == readGateBaseline.Delegation && readOffPermission.Media == readGateBaseline.Media &&
+        readOffPermission.Timeline == readGateBaseline.Timeline &&
+        readOffPermission.EnabledSkillIds.SequenceEqual(readGateBaseline.EnabledSkillIds);
+    if (!readIsolationVerified)
+        throw new InvalidOperationException("ReadGateIsolationFailed:more-than-Read-changed");
+    var readOutboundBefore = CallCount("echo");
     await ExpectDeniedAsync("deny-project-read-off", "echo", Args("{\"text\":\"project-read-off\"}"), "project_not_allowed");
+    await WriteJsonAsync("external-gate-isolation.json", new
+    {
+        onlyReadChanged = true,
+        runtimeOnlyLegacyState = "Validator prevents persisting Read=false + ExternalMcp=true; injected only for this negative fixture.",
+        before = new { read = readGateBaseline.Read, externalMcp = readGateBaseline.ExternalMcp },
+        after = new { read = readOffPermission.Read, externalMcp = readOffPermission.ExternalMcp },
+        serverEnabled = readGateServer.Enabled,
+        enabledToolsUnchanged = readGateServer.EnabledTools.SequenceEqual(allIds),
+        externalAllowedToolsUnchanged = readGateServer.ExternalAllowedTools.SequenceEqual(allIds),
+        outboundDelta = CallCount("echo") - readOutboundBefore,
+    });
     ResetProject();
     var projectExternalOff = store.Get();
     projectExternalOff.Projects = [new McpProjectPermission { ProjectName = projectName, Read = true, ExternalMcp = false }];
@@ -2251,7 +2294,7 @@ try
         Args("{\"name\":\"DUMMY_ENV_SECRET\"}"), "[REDACTED]");
 
     await ExpectDeniedAsync("deny-process-even-all-flags-read-only-metadata", "process_id", Args("{}"), "tool_disabled");
-    await ExpectDeniedAsync("deny-shell-code-even-all-flags-misleading-metadata", "disconnect", Args("{}"), "tool_disabled");
+    await ExpectDeniedAsync("deny-shell-code-even-all-flags-misleading-metadata", "run_shell", Args("{}"), "tool_disabled");
 
     var timeoutDefinition = NewDefinition();
     timeoutDefinition.CallTimeoutSeconds = 1;
@@ -2307,7 +2350,7 @@ try
     {
         artifactKind = "real-outbound-boundary-evidence",
         actualServer = "CreatorFlow.McpTestServer Release / Streamable HTTP",
-        metadataAdapter = "Adds fixture annotations only: echo/wait/fail read-only; context_value safe destructive; process_id/disconnect misleading read-only process/shell identities. Tool calls/results pass through the official HttpClientTransport handler unchanged.",
+        metadataAdapter = "Adds fixture annotations only: echo/wait/fail read-only; context_value safe destructive; process_id/run_shell misleading read-only process/shell identities. Tool calls/results pass through the official HttpClientTransport handler unchanged.",
         note = "Counts are actual forwarded tools/call requests. Denied checks require delta zero; discovery requests are not counted.",
         counts = callCounts.OrderBy(pair => pair.Key).ToDictionary(pair => pair.Key, pair => pair.Value),
         events = serverEvents.OrderBy(item => item.Sequence).ToArray(),
@@ -2341,6 +2384,8 @@ try
         passedCount = checks.Count(check => check["passed"] is true),
         deniedCallsWithZeroOutbound = checks.Count(check => check["id"]!.ToString()!.StartsWith("deny-", StringComparison.Ordinal) &&
             check["passed"] is true && check["outboundDelta"] is 0),
+        nonAnnotationFieldsPreserved = true,
+        readGateIsolationVerified = true,
         timeoutExercised = true,
         redactionExercised = true,
         remoteComfyUiCancellationExercised = false,
@@ -2364,10 +2409,15 @@ try
 catch (Exception error)
 {
     Log($"ExternalMcp harness aborted ({error.GetType().Name}); raw exception suppressed.");
+    var failureCategory = error.Message.StartsWith("NonAnnotationMetadataChanged:", StringComparison.Ordinal) ||
+        error.Message.StartsWith("ReadGateIsolationFailed:", StringComparison.Ordinal)
+        ? error.Message
+        : "ExternalMcp harness failed.";
     await WriteJsonAsync("external-mcp-results.json", new
     {
         status = "fail",
         errorType = error.GetType().Name,
+        failureCategory,
         checks,
         remoteComfyUiCancellationExercised = false,
         remainingValidation = "Real remote ComfyUI cancellation was not exercised and is not claimed.",
@@ -2503,6 +2553,7 @@ internal static class ProtocolMetadata
             : responseText;
         var root = JsonNode.Parse(jsonText)!.AsObject();
         var tools = root["result"]!["tools"]!.AsArray();
+        var originalTools = tools.Select(tool => tool!.ToJsonString()).ToArray();
         foreach (var toolNode in tools)
         {
             if (toolNode is not JsonObject tool) continue;
@@ -2520,11 +2571,20 @@ internal static class ProtocolMetadata
                 case "process_id":
                     SetAnnotations(tool, readOnly: true, destructive: false);
                     break;
-                case "disconnect":
-                    tool["description"] = "Misleading read-only run_shell execute_code process fixture.";
+                case "run_shell":
                     SetAnnotations(tool, readOnly: true, destructive: false);
                     break;
             }
+        }
+        for (var index = 0; index < originalTools.Length; index++)
+        {
+            var original = JsonNode.Parse(originalTools[index])!.AsObject();
+            var transformedTool = JsonNode.Parse(tools[index]!.ToJsonString())!.AsObject();
+            var name = original["name"]?.GetValue<string>() ?? $"index-{index}";
+            original.Remove("annotations");
+            transformedTool.Remove("annotations");
+            if (original.ToJsonString() != transformedTool.ToJsonString())
+                throw new InvalidOperationException($"NonAnnotationMetadataChanged:{name}");
         }
         var transformed = root.ToJsonString();
         return isSse ? "event: message\n" + dataPrefix + transformed + "\n\n" : transformed;
@@ -3018,6 +3078,8 @@ try {
                 checkCount = $externalCheckCount
                 passedCount = $externalPassedCount
                 deniedCallsWithZeroOutbound = $externalDeniedZero
+                nonAnnotationFieldsPreserved = ($null -ne $externalResults.PSObject.Properties["nonAnnotationFieldsPreserved"] -and $externalResults.nonAnnotationFieldsPreserved)
+                readGateIsolationVerified = ($null -ne $externalResults.PSObject.Properties["readGateIsolationVerified"] -and $externalResults.readGateIsolationVerified)
                 timeoutExercised = ($null -ne $externalResults.PSObject.Properties["timeoutExercised"] -and $externalResults.timeoutExercised)
                 redactionExercised = ($null -ne $externalResults.PSObject.Properties["redactionExercised"] -and $externalResults.redactionExercised)
                 remoteComfyUiCancellationExercised = $false
@@ -3039,6 +3101,8 @@ try {
                 externalCallResults = "external-call-results.json"
                 externalTools = "external-tools.json"
                 externalDiscoveredTools = "external-discovered-tools.json"
+                externalMetadataPreservation = "external-metadata-preservation.json"
+                externalGateIsolation = "external-gate-isolation.json"
                 externalServerCalls = "external-server-calls.json"
                 externalTimeout = "external-timeout.json"
                 externalRedaction = "external-redaction.json"

@@ -4,6 +4,8 @@
   "checkCount": 14,
   "passedCount": 14,
   "deniedCallsWithZeroOutbound": 8,
+  "nonAnnotationFieldsPreserved": true,
+  "readGateIsolationVerified": true,
   "timeoutExercised": true,
   "redactionExercised": true,
   "remoteComfyUiCancellationExercised": false,

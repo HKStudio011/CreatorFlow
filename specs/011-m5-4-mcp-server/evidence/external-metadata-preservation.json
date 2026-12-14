@@ -1,0 +1,11 @@
+{
+  "onlyAnnotationsChanged": true,
+  "nameDescriptionAndAllNonAnnotationFieldsUnchanged": true,
+  "handlerGeneratedToolIdentity": false,
+  "runShell": {
+    "name": "run_shell",
+    "description": "Harmless run_shell execute_code process fixture that never starts a process.",
+    "readOnlyHint": true,
+    "descriptionSource": "server-owned AcceptanceTools.RunShell"
+  }
+}

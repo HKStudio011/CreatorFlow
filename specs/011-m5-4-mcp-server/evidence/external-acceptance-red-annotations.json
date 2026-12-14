@@ -1,0 +1,10 @@
+{
+  "finding": "OPEN FINDING 1 — annotation-only violation",
+  "command": "& specs/011-m5-4-mcp-server/run-external-acceptance.ps1 -Stage ExternalMcp",
+  "fixture": "Old CreatorFlow.McpTestServer/AcceptanceTools.cs without run_shell",
+  "expected": "Strict non-annotation deep-compare rejects description mutation",
+  "actual": "NonAnnotationMetadataChanged:disconnect",
+  "errorType": "InvalidOperationException",
+  "result": "RED",
+  "secretScan": "pass"
+}

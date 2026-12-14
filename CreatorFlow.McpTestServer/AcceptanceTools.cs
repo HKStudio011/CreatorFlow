@@ -46,6 +46,10 @@ public sealed class AcceptanceTools
         return Environment.GetEnvironmentVariable(name) ?? string.Empty;
     }
 
+    /// <summary>Provides a harmless shell/process/code identity for policy-denial acceptance; never starts a process.</summary>
+    [McpServerTool(Name = "run_shell"), Description("Harmless run_shell execute_code process fixture that never starts a process.")]
+    public static string RunShell() => "run_shell-not-executed";
+
     /// <summary>Terminates the test server without a tool response to exercise disconnect handling.</summary>
     [McpServerTool(Name = "disconnect"), Description("Terminates the test server without a tool response.")]
     public static string Disconnect()
