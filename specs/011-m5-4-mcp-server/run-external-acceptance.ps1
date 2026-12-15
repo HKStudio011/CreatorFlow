@@ -2832,6 +2832,8 @@ var remoteCancelStatus = "not-run";
 var remoteCancelReason = "Not run.";
 var runningInterruptStatus = "not-run";
 var runningInterruptReason = "Not run.";
+var targetedServerStatus = "not-run";
+var targetedServerReason = "Not run.";
 var img2ImgStatus = "not-run";
 var img2ImgReason = "Not run.";
 var text2VideoStatus = "needs-validation-models";
@@ -3257,6 +3259,22 @@ try
             img2ImgReason = "Skipped because remote-cancel cleanup did not establish a safe provider state.";
             await WriteJsonAsync("img2img-results.json", new { status = img2ImgStatus, reason = img2ImgReason, fakeProviderUsed = false });
         }
+
+        if (remoteCancelStatus == "pass" && runningInterruptStatus == "pass" && img2ImgStatus == "pass")
+        {
+            await RunTargetedServerProofAsync();
+        }
+        else
+        {
+            targetedServerStatus = "needs-validation";
+            targetedServerReason = "Skipped because the existing real acceptance did not establish a safe successful state.";
+            await WriteJsonAsync("targeted-server-proof.json", new
+            {
+                targetedServerCapability = targetedServerStatus,
+                reason = targetedServerReason,
+                unrelatedNegativePromptsSubmitted = 0,
+            });
+        }
     }
 }
 catch (Exception error)
@@ -3346,9 +3364,12 @@ if (!cleanupConfirmed && remoteCancelStatus == "pass")
     remoteCancelStatus = "fail";
     remoteCancelReason = "An owned prompt or host resource could not be cleaned up.";
 }
-var overallStatus = remoteCancelStatus == "fail" || runningInterruptStatus == "fail" || img2ImgStatus == "fail" || !cleanupConfirmed || !hostStopped
+var overallStatus = remoteCancelStatus == "fail" || runningInterruptStatus is "fail" or "failed/unsupported" ||
+    targetedServerStatus is "fail" or "failed/unsupported" || img2ImgStatus == "fail" || !cleanupConfirmed || !hostStopped
     ? "fail"
-    : remoteCancelStatus == "pass" && img2ImgStatus == "pass" ? "pass" : "needs-validation";
+    : remoteCancelStatus == "pass" && runningInterruptStatus == "pass" && targetedServerStatus == "pass" && img2ImgStatus == "pass"
+        ? "pass"
+        : "needs-validation";
 await WriteJsonAsync("remote-cancel-results.json", new
 {
     status = remoteCancelStatus,
@@ -3372,6 +3393,7 @@ await WriteJsonAsync("targeted-interrupt-contract.json", new
     globalNullBodyUsed = false,
     deterministicToctouRegression = "ComfyUiClientTests.CancelPrompt_TargetCompletedAndOtherPromptStartsBeforeInterrupt_TargetsOriginalPrompt",
     realRunningInterrupt = runningInterruptStatus,
+    targetedServerCapability = targetedServerStatus,
     unrelatedNegativePromptsSubmitted = 0,
 });
 await WriteJsonAsync("hardening-results.json", new
@@ -3382,6 +3404,8 @@ await WriteJsonAsync("hardening-results.json", new
     remoteCancelReason,
     runningInterrupt = runningInterruptStatus,
     runningInterruptReason,
+    targetedServerCapability = targetedServerStatus,
+    targetedServerReason,
     img2img = img2ImgStatus,
     img2imgReason = img2ImgReason,
     text2video = text2VideoStatus,
@@ -3408,8 +3432,215 @@ await WriteJsonAsync("settings.hardening.sanitized.json", new
     priorEvidenceWritten = false,
 });
 await File.WriteAllLinesAsync(Path.Combine(evidenceRoot, "hardening-host.log"), safeLog, utf8);
-Console.WriteLine($"Hardening harness completed: {overallStatus}; remoteCancel={remoteCancelStatus}; runningInterrupt={runningInterruptStatus}; img2img={img2ImgStatus}.");
+Console.WriteLine($"Hardening harness completed: {overallStatus}; remoteCancel={remoteCancelStatus}; runningInterrupt={runningInterruptStatus}; targetedServer={targetedServerStatus}; img2img={img2ImgStatus}.");
 return overallStatus == "fail" ? 2 : 0;
+
+async Task RunTargetedServerProofAsync()
+{
+    var attempts = new List<object>();
+    var plainClient = new ComfyUiClient(providerHttp, providerUrl);
+    for (var attempt = 1; attempt <= 3; attempt++)
+    {
+        string? promptA = null;
+        string? promptB = null;
+        string? clientResult = null;
+        string? outputEvidence = null;
+        string? outputSha256 = null;
+        var outputPaths = Array.Empty<string>();
+        var outputByteCount = 0;
+        var handoffUtc = (DateTime?)null;
+        var aOutputCountAtHandoff = 0;
+        var bRunningAfterInterrupt = false;
+        var aAbsent = false;
+        var bAbsent = false;
+        var attemptStatus = "fail";
+        var attemptReason = "Not completed.";
+        TargetedInterruptRaceHandler? handler = null;
+        var timeline = new Dictionary<string, object?>();
+        try
+        {
+            var preflight = await GetQueueSnapshotAsync(providerHttp, providerUrl, CancellationToken.None);
+            if (preflight.PendingPromptIds.Length != 0 || preflight.RunningPromptIds.Length != 0)
+                throw new InvalidOperationException("Targeted server proof requires an empty provider queue.");
+
+            var nonce = Guid.NewGuid().ToString("N");
+            using var workflowA = WorkflowTemplates.DefaultTextToImage(
+                $"Targeted server proof A {nonce}: a detailed geometric mountain landscape");
+            timeline["aSubmittedUtc"] = DateTime.UtcNow;
+            promptA = await plainClient.SubmitPromptAsync(workflowA, "targeted-proof-a-" + nonce, CancellationToken.None);
+            ownedPromptIds.Add(promptA);
+            await WaitForPromptRunningAsync(providerHttp, providerUrl, promptA, TimeSpan.FromSeconds(60));
+            timeline["aRunningObservedUtc"] = DateTime.UtcNow;
+
+            using var workflowB = WorkflowTemplates.DefaultTextToImage(
+                $"Targeted server proof positive control B {nonce}: a detailed geometric ocean landscape");
+            timeline["bSubmittedUtc"] = DateTime.UtcNow;
+            promptB = await plainClient.SubmitPromptAsync(workflowB, "targeted-proof-b-" + nonce, CancellationToken.None);
+            ownedPromptIds.Add(promptB);
+
+            handler = new TargetedInterruptRaceHandler(promptA, async ct =>
+            {
+                while (true)
+                {
+                    var queue = await GetQueueSnapshotAsync(providerHttp, providerUrl, ct);
+                    if (!queue.Contains(promptA) && queue.RunningPromptIds.Contains(promptB, StringComparer.Ordinal))
+                    {
+                        var aOutputs = await plainClient.GetOutputPathsAsync(promptA, ct);
+                        if (aOutputs.Count > 0)
+                        {
+                            aOutputCountAtHandoff = aOutputs.Count;
+                            handoffUtc = DateTime.UtcNow;
+                            return;
+                        }
+                    }
+                    await Task.Delay(100, ct);
+                }
+            });
+            using var raceHttp = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(1000) };
+            using var cancellation = new CancellationTokenSource(TimeSpan.FromSeconds(900));
+            clientResult = (await new ComfyUiClient(raceHttp, providerUrl)
+                .CancelPromptAsync(promptA, cancellation.Token)).ToString();
+            timeline["cancelReturnedUtc"] = DateTime.UtcNow;
+            if (clientResult != nameof(ComfyUiCancellationResult.Confirmed))
+                throw new InvalidOperationException("Production client did not confirm A absent.");
+            if (string.IsNullOrWhiteSpace(handler.InterruptBody))
+                throw new InvalidOperationException("Targeted interrupt body was not captured.");
+            using (var body = JsonDocument.Parse(handler.InterruptBody))
+            {
+                var properties = body.RootElement.EnumerateObject().ToArray();
+                if (properties.Length != 1 || properties[0].Name != "prompt_id" ||
+                    properties[0].Value.GetString() != promptA)
+                    throw new InvalidOperationException("Targeted interrupt body does not contain exactly A's prompt_id.");
+            }
+
+            var afterInterrupt = await GetQueueSnapshotAsync(providerHttp, providerUrl, CancellationToken.None);
+            aAbsent = !afterInterrupt.Contains(promptA);
+            bRunningAfterInterrupt = afterInterrupt.RunningPromptIds.Contains(promptB, StringComparer.Ordinal);
+            timeline["afterInterruptQueueUtc"] = afterInterrupt.CapturedUtc;
+            if (!aAbsent) throw new InvalidOperationException("A is still present after production cancellation.");
+            if (!bRunningAfterInterrupt) throw new PositiveControlInterruptedException();
+
+            outputPaths = (await WaitForNaturalOutputAsync(
+                providerHttp, providerUrl, promptB, TimeSpan.FromSeconds(900))).ToArray();
+            timeline["bNaturalCompletionUtc"] = DateTime.UtcNow;
+            var outputBytes = await plainClient.DownloadAsync(outputPaths[0], CancellationToken.None);
+            if (outputBytes.Length == 0) throw new InvalidOperationException("B returned an empty output.");
+            outputByteCount = outputBytes.Length;
+            outputEvidence = "targeted-server-positive-control.png";
+            await File.WriteAllBytesAsync(Path.Combine(evidenceRoot, outputEvidence), outputBytes);
+            outputSha256 = Convert.ToHexString(SHA256.HashData(outputBytes)).ToLowerInvariant();
+            var finalQueue = await GetQueueSnapshotAsync(providerHttp, providerUrl, CancellationToken.None);
+            aAbsent = !finalQueue.Contains(promptA);
+            bAbsent = !finalQueue.Contains(promptB);
+            if (!aAbsent || !bAbsent) throw new InvalidOperationException("A or B remained queued after B completed.");
+
+            targetedServerStatus = "pass";
+            targetedServerReason = "Real stale-ID interrupt left B running; B completed naturally and returned a non-empty output.";
+            attemptStatus = "pass";
+            attemptReason = targetedServerReason;
+        }
+        catch (InitialQueueCaptureException)
+        {
+            attemptStatus = "retry_initial_queue";
+            targetedServerStatus = attempt == 3 ? "needs-validation" : "retry";
+            targetedServerReason = "The first production-client /queue response did not capture A running; no interrupt was forwarded.";
+            attemptReason = targetedServerReason;
+        }
+        catch (PositiveControlInterruptedException)
+        {
+            attemptStatus = targetedServerStatus = "failed/unsupported";
+            targetedServerReason = "B did not remain running after stale-ID interrupt; targeted server capability is not confirmed.";
+            attemptReason = targetedServerReason;
+            runningInterruptStatus = "failed/unsupported";
+            runningInterruptReason = targetedServerReason;
+        }
+        catch (Exception error)
+        {
+            attemptStatus = targetedServerStatus = "fail";
+            targetedServerReason = $"Targeted server proof aborted ({error.GetType().Name}); raw provider error suppressed.";
+            attemptReason = targetedServerReason;
+        }
+
+        if (targetedServerStatus != "pass")
+        {
+            foreach (var promptId in new[] { promptA, promptB }.Where(id => !string.IsNullOrWhiteSpace(id)))
+            {
+                try
+                {
+                    using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+                    await plainClient.CancelPromptAsync(promptId!, timeout.Token);
+                    await WaitForPromptAbsenceAsync(providerHttp, providerUrl, promptId!, TimeSpan.FromSeconds(10));
+                }
+                catch (Exception error)
+                {
+                    Log($"Targeted-proof prompt cleanup failed ({error.GetType().Name}); raw provider error suppressed.");
+                }
+            }
+        }
+        if (promptA is not null)
+            aAbsent = !(await GetQueueSnapshotAsync(providerHttp, providerUrl, CancellationToken.None)).Contains(promptA);
+        if (promptB is not null)
+            bAbsent = !(await GetQueueSnapshotAsync(providerHttp, providerUrl, CancellationToken.None)).Contains(promptB);
+
+        attempts.Add(new
+        {
+            attempt,
+            status = attemptStatus,
+            reason = attemptReason,
+            promptA,
+            promptB,
+            clientResult,
+            targetedBody = handler?.InterruptBody,
+            initialQueueCapturedA = handler?.InitialQueueCapturedA ?? false,
+            initialQueueCapturedUtc = handler?.InitialQueueCapturedUtc,
+            interruptHeldUtc = handler?.InterruptHeldUtc,
+            handoffUtc,
+            interruptForwardedUtc = handler?.InterruptForwardedUtc,
+            aOutputCountAtHandoff,
+            aAbsent,
+            bRunningAfterInterrupt,
+            bAbsent,
+            bOutputPaths = outputPaths,
+            outputEvidence,
+            outputSha256,
+            outputByteCount,
+            timeline,
+        });
+        await WriteJsonAsync("targeted-server-proof.json", new
+        {
+            artifactKind = "real-targeted-server-replacement-race-proof",
+            targetedServerCapability = targetedServerStatus,
+            reason = targetedServerReason,
+            promptA,
+            promptB,
+            targetedBody = handler?.InterruptBody,
+            aAbsent,
+            bStatus = targetedServerStatus == "pass" ? "completed" : bRunningAfterInterrupt ? "running" : "not-completed",
+            bOutputPaths = outputPaths,
+            outputEvidence,
+            outputSha256,
+            outputByteCount,
+            handoffUtc,
+            unrelatedNegativePromptsSubmitted = 0,
+            positiveControl = "B was always intended to finish naturally; it was not a sacrificed negative prompt.",
+            attempts,
+        });
+        Log($"Targeted server replacement proof attempt {attempt} finished; status={attemptStatus}.");
+        if (targetedServerStatus is "pass" or "fail" or "failed/unsupported") break;
+        if (attempt == 3)
+        {
+            targetedServerStatus = "needs-validation";
+            targetedServerReason = "All three initial queue reads failed to capture A running; no stale-ID interrupt was forwarded.";
+            await WriteJsonAsync("targeted-server-proof.json", new
+            {
+                targetedServerCapability = targetedServerStatus,
+                reason = targetedServerReason,
+                unrelatedNegativePromptsSubmitted = 0,
+                attempts,
+            });
+        }
+    }
+}
 
 static string Text(CallToolResult result) =>
     string.Join("\n", result.Content.OfType<TextContentBlock>().Select(block => block.Text));
@@ -3526,6 +3757,34 @@ static async Task<bool> WaitForPromptAbsenceAsync(
     }
 }
 
+static async Task<IReadOnlyList<string>> WaitForNaturalOutputAsync(
+    HttpClient http,
+    string baseUrl,
+    string promptId,
+    TimeSpan timeout)
+{
+    using var deadline = new CancellationTokenSource(timeout);
+    var client = new ComfyUiClient(http, baseUrl);
+    var absentSince = (DateTime?)null;
+    while (true)
+    {
+        var queue = await GetQueueSnapshotAsync(http, baseUrl, deadline.Token);
+        var outputs = await client.GetOutputPathsAsync(promptId, deadline.Token);
+        if (!queue.Contains(promptId) && outputs.Count > 0) return outputs;
+        if (queue.Contains(promptId))
+        {
+            absentSince = null;
+        }
+        else
+        {
+            absentSince ??= DateTime.UtcNow;
+            if (DateTime.UtcNow - absentSince.Value > TimeSpan.FromSeconds(10))
+                throw new PositiveControlInterruptedException();
+        }
+        await Task.Delay(500, deadline.Token);
+    }
+}
+
 static string[] PromptIds(JsonElement entries) => entries.EnumerateArray()
     .Select(entry => entry.GetArrayLength() > 1 && entry[1].ValueKind == JsonValueKind.String
         ? entry[1].GetString() ?? ""
@@ -3637,6 +3896,72 @@ static int GetAvailablePort()
     var port = ((IPEndPoint)listener.LocalEndpoint).Port;
     listener.Stop();
     return port;
+}
+
+internal sealed class TargetedInterruptRaceHandler : DelegatingHandler
+{
+    private readonly string _promptA;
+    private readonly Func<CancellationToken, Task> _waitForReplacement;
+    private bool _initialQueueRead;
+
+    internal TargetedInterruptRaceHandler(string promptA, Func<CancellationToken, Task> waitForReplacement)
+        : base(new HttpClientHandler())
+    {
+        _promptA = promptA;
+        _waitForReplacement = waitForReplacement;
+    }
+
+    internal bool InitialQueueCapturedA { get; private set; }
+    internal DateTime? InitialQueueCapturedUtc { get; private set; }
+    internal DateTime? InterruptHeldUtc { get; private set; }
+    internal DateTime? InterruptForwardedUtc { get; private set; }
+    internal string? InterruptBody { get; private set; }
+
+    protected override async Task<HttpResponseMessage> SendAsync(
+        HttpRequestMessage request,
+        CancellationToken cancellationToken)
+    {
+        if (!_initialQueueRead && request.Method == HttpMethod.Get && request.RequestUri?.AbsolutePath == "/queue")
+        {
+            _initialQueueRead = true;
+            var response = await base.SendAsync(request, cancellationToken);
+            var body = await response.Content.ReadAsStringAsync(cancellationToken);
+            InitialQueueCapturedUtc = DateTime.UtcNow;
+            using var queue = JsonDocument.Parse(body);
+            InitialQueueCapturedA = queue.RootElement.GetProperty("queue_running").EnumerateArray().Any(entry =>
+                entry.GetArrayLength() > 1 && entry[1].ValueKind == JsonValueKind.String &&
+                entry[1].GetString() == _promptA);
+            if (!InitialQueueCapturedA) throw new InitialQueueCaptureException();
+            return response;
+        }
+
+        if (request.Method == HttpMethod.Post && request.RequestUri?.AbsolutePath == "/interrupt")
+        {
+            InterruptBody = request.Content is null
+                ? null
+                : await request.Content.ReadAsStringAsync(cancellationToken);
+            InterruptHeldUtc = DateTime.UtcNow;
+            await _waitForReplacement(cancellationToken);
+            InterruptForwardedUtc = DateTime.UtcNow;
+        }
+        return await base.SendAsync(request, cancellationToken);
+    }
+}
+
+internal sealed class InitialQueueCaptureException : InvalidOperationException
+{
+    internal InitialQueueCaptureException()
+        : base("The first queue response did not contain prompt A running.")
+    {
+    }
+}
+
+internal sealed class PositiveControlInterruptedException : InvalidOperationException
+{
+    internal PositiveControlInterruptedException()
+        : base("The positive-control prompt did not remain running and produce an output.")
+    {
+    }
 }
 
 internal sealed record QueueSnapshot(DateTime CapturedUtc, string[] PendingPromptIds, string[] RunningPromptIds)
@@ -4126,6 +4451,7 @@ try {
             if ($hardeningResults.text2video -ne "pass") { $remainingValidation.Add("text2video: $($hardeningResults.text2video); required WAN models are not submitted or installed.") }
             if ($hardeningResults.img2video -ne "pass") { $remainingValidation.Add("img2video: $($hardeningResults.img2video); required WAN/CLIP Vision models are not submitted or installed.") }
             if ($hardeningResults.runningInterrupt -ne "pass") { $remainingValidation.Add("Real running /interrupt: $($hardeningResults.runningInterrupt); $($hardeningResults.runningInterruptReason)") }
+            if ($hardeningResults.targetedServerCapability -ne "pass") { $remainingValidation.Add("Targeted server replacement proof: $($hardeningResults.targetedServerCapability); $($hardeningResults.targetedServerReason)") }
             $verification = [pscustomobject]@{
                 schemaVersion = 1
                 task = "M5.4.1 Task 3"
@@ -4145,6 +4471,7 @@ try {
                     externalMcp = $priorVerification.stages.externalMcp.status
                     realRemoteCancellation = $hardeningResults.remoteCancel
                     realRunningInterrupt = $hardeningResults.runningInterrupt
+                    targetedServerCapability = $hardeningResults.targetedServerCapability
                     realImg2Img = $hardeningResults.img2img
                     text2video = $hardeningResults.text2video
                     img2video = $hardeningResults.img2video
@@ -4161,6 +4488,7 @@ try {
                     remoteMediaTask = "remote-cancel-media-task.json"
                     remoteCleanup = "remote-cancel-cleanup.json"
                     targetedInterruptContract = "targeted-interrupt-contract.json"
+                    targetedServerProof = "targeted-server-proof.json"
                     img2ImgResults = "img2img-results.json"
                     img2ImgExternalTask = "img2img-external-task.json"
                     img2ImgMediaTask = "img2img-media-task.json"
@@ -4175,6 +4503,9 @@ try {
             }
             if (Test-Path -LiteralPath (Join-Path $EvidenceRoot "img2img-generated.png")) {
                 $verification.evidence | Add-Member -NotePropertyName img2ImgGenerated -NotePropertyValue "img2img-generated.png"
+            }
+            if (Test-Path -LiteralPath (Join-Path $EvidenceRoot "targeted-server-positive-control.png")) {
+                $verification.evidence | Add-Member -NotePropertyName targetedServerPositiveControl -NotePropertyValue "targeted-server-positive-control.png"
             }
             if (Test-Path -LiteralPath (Join-Path $EvidenceRoot "remote-cancel-running-diagnostic.json")) {
                 $verification.evidence | Add-Member -NotePropertyName preFixRunningInterruptDiagnostic -NotePropertyValue "remote-cancel-running-diagnostic.json"
@@ -4201,7 +4532,7 @@ try {
                 throw "Hardening acceptance failed; inspect sanitized hardening-results.json."
             }
             Write-Output "Stage Hardening status: $hardeningStatus"
-            Write-Output "Remote cancel: $($hardeningResults.remoteCancel); running interrupt: $($hardeningResults.runningInterrupt); img2img: $($hardeningResults.img2img); text2video: $($hardeningResults.text2video); img2video: $($hardeningResults.img2video)"
+            Write-Output "Remote cancel: $($hardeningResults.remoteCancel); running interrupt: $($hardeningResults.runningInterrupt); targeted server: $($hardeningResults.targetedServerCapability); img2img: $($hardeningResults.img2img); text2video: $($hardeningResults.text2video); img2video: $($hardeningResults.img2video)"
         }
     }
     Write-Output "Sanitized evidence: $EvidenceRoot"

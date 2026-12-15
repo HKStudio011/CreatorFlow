@@ -1,17 +1,17 @@
 {
-  "id": "56630625e1c046ba95a367b86c20858f",
+  "id": "4c023507719047bbbb69507aa4a5fd1c",
   "projectName": "stage-hardening",
   "type": "media",
   "taskStatus": "done",
-  "createdUtc": "2026-12-15T09:15:43.5780579Z",
-  "startedUtc": "2026-12-15T09:15:43.5812081Z",
-  "completedUtc": "2026-12-15T09:15:44.0224789Z",
+  "createdUtc": "2026-12-15T10:29:11.3377612Z",
+  "startedUtc": "2026-12-15T10:29:11.3403992Z",
+  "completedUtc": "2026-12-15T10:29:11.8471368Z",
   "progress": 1,
   "output": "[\u0022assets/CreatorFlow_Qwen21_00003_.png\u0022]",
   "hasError": false,
   "failureReason": null,
-  "mediaTaskId": "aa9ffb8bcd314849ada68ff9dfa4cde9",
+  "mediaTaskId": "4e0e58a1facb4d5d8ca179450a080975",
   "cancellationRequested": false,
-  "clientIdHashPrefix": "fdecd4791950",
+  "clientIdHashPrefix": "3e0c94c6c2e1",
   "clientIp": "127.0.0.1"
 }

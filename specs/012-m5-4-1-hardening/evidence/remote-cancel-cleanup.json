@@ -3,17 +3,27 @@
   "hostStopped": true,
   "checks": [
     {
-      "promptId": "544acd0d-f055-4e2b-887f-5ad2d6e8ef80",
+      "promptId": "0419d217-c7b6-425a-98ca-936a5a730f09",
       "required": false,
       "confirmed": true
     },
     {
-      "promptId": "676bb2ef-7a7e-4508-8e1a-a52abea16b19",
+      "promptId": "e71ff74b-6b30-402f-9817-ecaab2acc448",
       "required": false,
       "confirmed": true
     },
     {
-      "promptId": "f4003beb-8eba-4666-9012-5905af4b54bd",
+      "promptId": "ad2905df-0f85-4ec6-8b33-c69d232593d2",
+      "required": false,
+      "confirmed": true
+    },
+    {
+      "promptId": "3c2db2cd-06f1-480a-a8b0-8f50b3fa5a9b",
+      "required": false,
+      "confirmed": true
+    },
+    {
+      "promptId": "ae4993cb-c8ad-47e0-b540-a992f4bb9741",
       "required": false,
       "confirmed": true
     }

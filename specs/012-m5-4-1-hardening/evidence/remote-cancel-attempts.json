@@ -4,94 +4,94 @@
     "status": "pass",
     "reason": "Owned pending prompt disappeared from /queue; external canceled with CompletedUtc; remoteCancellation=confirmed; no published output.",
     "queueBefore": {
-      "capturedUtc": "2026-12-15T09:15:36.7186866Z",
+      "capturedUtc": "2026-12-15T10:29:10.3960535Z",
       "pendingPromptIds": [
-        "676bb2ef-7a7e-4508-8e1a-a52abea16b19"
+        "e71ff74b-6b30-402f-9817-ecaab2acc448"
       ],
       "runningPromptIds": [
-        "544acd0d-f055-4e2b-887f-5ad2d6e8ef80"
+        "0419d217-c7b6-425a-98ca-936a5a730f09"
       ]
     },
     "queueAfter": {
-      "capturedUtc": "2026-12-15T09:15:36.8063601Z",
+      "capturedUtc": "2026-12-15T10:29:10.4756608Z",
       "pendingPromptIds": [],
       "runningPromptIds": [
-        "544acd0d-f055-4e2b-887f-5ad2d6e8ef80"
+        "0419d217-c7b6-425a-98ca-936a5a730f09"
       ]
     },
     "externalTask": {
-      "id": "6079793fe97e47ae9316299b832618a4",
+      "id": "4ad2179b359e48c0bb6a57113297eb44",
       "projectName": "stage-hardening",
       "type": "media",
       "taskStatus": "canceled",
-      "createdUtc": "2026-12-15T09:15:36.6312405Z",
-      "startedUtc": "2026-12-15T09:15:36.6344407Z",
-      "completedUtc": "2026-12-15T09:15:36.7735074Z",
+      "createdUtc": "2026-12-15T10:29:10.3034578Z",
+      "startedUtc": "2026-12-15T10:29:10.3062966Z",
+      "completedUtc": "2026-12-15T10:29:10.4480402Z",
       "progress": 0.1,
       "output": "",
       "hasError": false,
       "failureReason": "canceled",
       "mediaTaskId": null,
       "cancellationRequested": true,
-      "clientIdHashPrefix": "fdecd4791950",
+      "clientIdHashPrefix": "3e0c94c6c2e1",
       "clientIp": "127.0.0.1"
     },
     "mediaTask": {
-      "id": "749d08f743b34aca8aea88a277a5f512",
+      "id": "561a82d9e58f4a9799e4ba730fb1137c",
       "type": "textToImage",
       "taskStatus": "error",
       "prompt": "Hardening remote cancellation attempt 1: a detailed geometric landscape",
       "workflow": "text2img",
-      "promptId": "676bb2ef-7a7e-4508-8e1a-a52abea16b19",
+      "promptId": "e71ff74b-6b30-402f-9817-ecaab2acc448",
       "outputPaths": [],
       "remoteCancellation": "confirmed",
       "inputAssetPath": null,
       "progressValue": null,
       "progressMax": null,
-      "createdUtc": "2026-12-15T09:15:36.6411238Z",
-      "updatedUtc": "2026-12-15T09:15:36.766097Z"
+      "createdUtc": "2026-12-15T10:29:10.3141885Z",
+      "updatedUtc": "2026-12-15T10:29:10.4409385Z"
     },
     "newPublishedAssets": [],
     "ownedBlocker": {
       "projectName": "stage-hardening-owned-blocker",
       "externalTask": {
-        "id": "fd32dbd7918d43c79a5521fdd7416a57",
+        "id": "f891d92e48034c298a7ed8f76b4fefdd",
         "projectName": "stage-hardening-owned-blocker",
         "type": "media",
         "taskStatus": "canceled",
-        "createdUtc": "2026-12-15T09:15:36.4363568Z",
-        "startedUtc": "2026-12-15T09:15:36.4717757Z",
-        "completedUtc": "2026-12-15T09:15:43.4685272Z",
+        "createdUtc": "2026-12-15T10:29:10.1617509Z",
+        "startedUtc": "2026-12-15T10:29:10.2004139Z",
+        "completedUtc": "2026-12-15T10:29:11.2683855Z",
         "progress": 0.1,
         "output": "",
         "hasError": false,
         "failureReason": "canceled",
         "mediaTaskId": null,
         "cancellationRequested": true,
-        "clientIdHashPrefix": "fdecd4791950",
+        "clientIdHashPrefix": "3e0c94c6c2e1",
         "clientIp": "127.0.0.1"
       },
       "mediaTask": {
-        "id": "424621e1c6b24a368b7bbced6e467884",
+        "id": "f0270657a327496cb794005ef0433c43",
         "type": "textToImage",
         "taskStatus": "error",
-        "prompt": "Hardening owned blocker 1 0cd8de56fa6642afb9a93bffda5345a4: a detailed geometric city",
+        "prompt": "Hardening owned blocker 1 c36e066622054c609647fa776c7f097e: a detailed geometric city",
         "workflow": "text2img",
-        "promptId": "544acd0d-f055-4e2b-887f-5ad2d6e8ef80",
+        "promptId": "0419d217-c7b6-425a-98ca-936a5a730f09",
         "outputPaths": [],
         "remoteCancellation": "confirmed",
         "inputAssetPath": null,
         "progressValue": null,
         "progressMax": null,
-        "createdUtc": "2026-12-15T09:15:36.4917456Z",
-        "updatedUtc": "2026-12-15T09:15:43.46246Z"
+        "createdUtc": "2026-12-15T10:29:10.220082Z",
+        "updatedUtc": "2026-12-15T10:29:11.2632915Z"
       },
       "runningInterruptStatus": "pass",
       "runningInterruptReason": "Owned running prompt disappeared after bounded /queue polling; external canceled with CompletedUtc; remoteCancellation=confirmed; no published output.",
       "targetedInterrupt": {
         "method": "POST",
         "path": "/interrupt",
-        "prompt_id": "544acd0d-f055-4e2b-887f-5ad2d6e8ef80",
+        "prompt_id": "0419d217-c7b6-425a-98ca-936a5a730f09",
         "globalNullBody": false
       },
       "cleanupConfirmed": true,

@@ -1,0 +1,53 @@
+{
+  "artifactKind": "real-targeted-server-replacement-race-proof",
+  "targetedServerCapability": "pass",
+  "reason": "Real stale-ID interrupt left B running; B completed naturally and returned a non-empty output.",
+  "promptA": "3c2db2cd-06f1-480a-a8b0-8f50b3fa5a9b",
+  "promptB": "ae4993cb-c8ad-47e0-b540-a992f4bb9741",
+  "targetedBody": "{\u0022prompt_id\u0022:\u00223c2db2cd-06f1-480a-a8b0-8f50b3fa5a9b\u0022}",
+  "aAbsent": true,
+  "bStatus": "completed",
+  "bOutputPaths": [
+    "/CreatorFlow_Qwen21_00005_.png (output)"
+  ],
+  "outputEvidence": "targeted-server-positive-control.png",
+  "outputSha256": "b9fe1b6fe6215674f773fc765cd48d7867ea09582be9bce813344a34f0b042b4",
+  "outputByteCount": 2840187,
+  "handoffUtc": "2026-12-15T10:29:36.7944032Z",
+  "unrelatedNegativePromptsSubmitted": 0,
+  "positiveControl": "B was always intended to finish naturally; it was not a sacrificed negative prompt.",
+  "attempts": [
+    {
+      "attempt": 1,
+      "status": "pass",
+      "reason": "Real stale-ID interrupt left B running; B completed naturally and returned a non-empty output.",
+      "promptA": "3c2db2cd-06f1-480a-a8b0-8f50b3fa5a9b",
+      "promptB": "ae4993cb-c8ad-47e0-b540-a992f4bb9741",
+      "clientResult": "Confirmed",
+      "targetedBody": "{\u0022prompt_id\u0022:\u00223c2db2cd-06f1-480a-a8b0-8f50b3fa5a9b\u0022}",
+      "initialQueueCapturedA": true,
+      "initialQueueCapturedUtc": "2026-12-15T10:29:12.6823549Z",
+      "interruptHeldUtc": "2026-12-15T10:29:12.6833013Z",
+      "handoffUtc": "2026-12-15T10:29:36.7944032Z",
+      "interruptForwardedUtc": "2026-12-15T10:29:36.7944108Z",
+      "aOutputCountAtHandoff": 1,
+      "aAbsent": true,
+      "bRunningAfterInterrupt": true,
+      "bAbsent": true,
+      "bOutputPaths": [
+        "/CreatorFlow_Qwen21_00005_.png (output)"
+      ],
+      "outputEvidence": "targeted-server-positive-control.png",
+      "outputSha256": "b9fe1b6fe6215674f773fc765cd48d7867ea09582be9bce813344a34f0b042b4",
+      "outputByteCount": 2840187,
+      "timeline": {
+        "aSubmittedUtc": "2026-12-15T10:29:12.672844Z",
+        "aRunningObservedUtc": "2026-12-15T10:29:12.6768846Z",
+        "bSubmittedUtc": "2026-12-15T10:29:12.676909Z",
+        "cancelReturnedUtc": "2026-12-15T10:29:36.7983287Z",
+        "afterInterruptQueueUtc": "2026-12-15T10:29:36.8039613Z",
+        "bNaturalCompletionUtc": "2026-12-15T10:29:55.9594706Z"
+      }
+    }
+  ]
+}

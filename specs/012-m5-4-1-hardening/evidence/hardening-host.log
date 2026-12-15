@@ -1,14 +1,17 @@
-2026-12-15T09:15:34.7702915Z Provider preflight completed; queueEmpty=True.
-2026-12-15T09:15:35.7161461Z Model inventory completed; qwenAvailable=True; text2video=needs-validation-models; img2video=needs-validation-models.
-2026-12-15T09:15:36.3792214Z Hardening loopback host started with real configured ComfyUI; safe cleanup is ready.
-2026-12-15T09:15:36.3798417Z Starting harness-owned running blocker for attempt 1; no unrelated prompt is present.
-2026-12-15T09:15:36.6264912Z Submitting real text2img cancellation attempt 1 behind the owned blocker.
-2026-12-15T09:15:36.7190092Z Calling cancel_task for attempt 1; ownedPromptPresent=True; pending=True.
-2026-12-15T09:15:43.5630895Z Remote-cancel attempt 1 finished; status=pass; runningInterrupt=pass; blockerRemoved=True.
-2026-12-15T09:15:43.5736402Z Submitting real img2img from the existing generated PNG.
-2026-12-15T09:15:45.0009686Z Real img2img finished; status=pass.
-2026-12-15T09:15:45.0037673Z Owned-prompt cleanup checked; required=False; confirmed=True.
-2026-12-15T09:15:45.0046390Z Owned-prompt cleanup checked; required=False; confirmed=True.
-2026-12-15T09:15:45.0056592Z Owned-prompt cleanup checked; required=False; confirmed=True.
-2026-12-15T09:15:45.0276683Z Hardening host stopped.
-2026-12-15T09:15:45.0277553Z Hardening temporary listener disposed.
+2026-12-15T10:29:08.2683207Z Provider preflight completed; queueEmpty=True.
+2026-12-15T10:29:09.0520731Z Model inventory completed; qwenAvailable=True; text2video=needs-validation-models; img2video=needs-validation-models.
+2026-12-15T10:29:10.1085583Z Hardening loopback host started with real configured ComfyUI; safe cleanup is ready.
+2026-12-15T10:29:10.1091763Z Starting harness-owned running blocker for attempt 1; no unrelated prompt is present.
+2026-12-15T10:29:10.2987847Z Submitting real text2img cancellation attempt 1 behind the owned blocker.
+2026-12-15T10:29:10.3963196Z Calling cancel_task for attempt 1; ownedPromptPresent=True; pending=True.
+2026-12-15T10:29:11.3275813Z Remote-cancel attempt 1 finished; status=pass; runningInterrupt=pass; blockerRemoved=True.
+2026-12-15T10:29:11.3340219Z Submitting real img2img from the existing generated PNG.
+2026-12-15T10:29:12.6685572Z Real img2img finished; status=pass.
+2026-12-15T10:29:56.0154209Z Targeted server replacement proof attempt 1 finished; status=pass.
+2026-12-15T10:29:56.0306057Z Owned-prompt cleanup checked; required=False; confirmed=True.
+2026-12-15T10:29:56.0407509Z Owned-prompt cleanup checked; required=False; confirmed=True.
+2026-12-15T10:29:56.0586068Z Owned-prompt cleanup checked; required=False; confirmed=True.
+2026-12-15T10:29:56.0712117Z Owned-prompt cleanup checked; required=False; confirmed=True.
+2026-12-15T10:29:56.0825450Z Owned-prompt cleanup checked; required=False; confirmed=True.
+2026-12-15T10:29:56.1140254Z Hardening host stopped.
+2026-12-15T10:29:56.1141157Z Hardening temporary listener disposed.

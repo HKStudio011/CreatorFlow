@@ -9,5 +9,6 @@
   "globalNullBodyUsed": false,
   "deterministicToctouRegression": "ComfyUiClientTests.CancelPrompt_TargetCompletedAndOtherPromptStartsBeforeInterrupt_TargetsOriginalPrompt",
   "realRunningInterrupt": "pass",
+  "targetedServerCapability": "pass",
   "unrelatedNegativePromptsSubmitted": 0
 }

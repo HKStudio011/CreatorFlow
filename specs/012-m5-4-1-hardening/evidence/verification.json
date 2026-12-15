@@ -2,8 +2,8 @@
   "schemaVersion": 1,
   "task": "M5.4.1 Task 3",
   "stage": "Hardening",
-  "generatedUtc": "2026-12-15T09:15:45.1575161Z",
-  "gitHead": "55c92281e1cf6b238bf6544957bb00f4ad55f076",
+  "generatedUtc": "2026-12-15T10:29:56.3419361Z",
+  "gitHead": "d08af1e47157c66a929ad960ef950b0d317e9704",
   "overallStatus": "hardening-complete-with-model-validation",
   "priorEvidence": {
     "path": "specs/011-m5-4-mcp-server/evidence",
@@ -17,6 +17,7 @@
     "externalMcp": "pass",
     "realRemoteCancellation": "pass",
     "realRunningInterrupt": "pass",
+    "targetedServerCapability": "pass",
     "realImg2Img": "pass",
     "text2video": "needs-validation-models",
     "img2video": "needs-validation-models",
@@ -33,6 +34,7 @@
     "remoteMediaTask": "remote-cancel-media-task.json",
     "remoteCleanup": "remote-cancel-cleanup.json",
     "targetedInterruptContract": "targeted-interrupt-contract.json",
+    "targetedServerProof": "targeted-server-proof.json",
     "img2ImgResults": "img2img-results.json",
     "img2ImgExternalTask": "img2img-external-task.json",
     "img2ImgMediaTask": "img2img-media-task.json",
@@ -42,6 +44,7 @@
     "hostLog": "hardening-host.log",
     "secretScan": "secret-scan.json",
     "img2ImgGenerated": "img2img-generated.png",
+    "targetedServerPositiveControl": "targeted-server-positive-control.png",
     "preFixRunningInterruptDiagnostic": "remote-cancel-running-diagnostic.json"
   },
   "remainingValidation": [
