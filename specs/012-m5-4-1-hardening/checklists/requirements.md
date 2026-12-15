@@ -22,3 +22,10 @@
 - [x] Full old+new tests/npm/sequential builds là exit gates
 - [x] Independent spec/security review trước merge/push
 - [x] Spec sẵn sàng cho implementation review; chưa phải implementation approval
+
+## Convergence Evidence
+
+- [x] Spec review approve targeted `prompt_id`; security gate có 0 findings sau real A/B stale-ID proof, B tiếp tục và hoàn tất với output thật
+- [x] Full DEFAULT 873/873 PASS; npm và sequential Windows/Linux builds đều 0 errors
+- [x] Real pending/running cancellation và img2img có sanitized evidence; async queue confirmation và targeted TOCTOU regression được giữ làm acceptance evidence
+- [x] Giới hạn còn lại được nêu tường minh: text2video/img2video là `needs-validation-models` do thiếu WAN/CLIP Vision; không claim implementation ComfyUI nào khác đã được kiểm chứng

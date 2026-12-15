@@ -26,7 +26,7 @@
 
 - `ComfyUiClient.CancelPromptAsync(promptId, ct)` đọc `GET /queue` và so khớp chính xác `promptId`.
 - Prompt trong `queue_pending`: `POST /queue` với JSON `{"delete":["<promptId>"]}`.
-- Prompt trong `queue_running`: `POST /interrupt`.
+- Prompt trong `queue_running`: `POST /interrupt` với JSON `{"prompt_id":"<promptId>"}`. Targeted form bắt buộc: server chỉ interrupt nếu ID đó đang chạy và no-op khi prompt cũ đã hoàn tất, tránh TOCTOU giữa queue read và interrupt.
 - Prompt không còn trong queue: trả `AlreadyCompleted`, không phát request cancel nào.
 - Sau pending-delete/interrupt, đọc lại `/queue` và chỉ trả `Confirmed` khi prompt đã biến mất. Không tìm thấy sau xác nhận → sanitized error, không giả `Confirmed`.
 - Không dừng prompt khác, không PID/shell và không log prompt/workflow/secrets.
@@ -42,6 +42,7 @@
 ### FR-003 — Real hardening acceptance
 
 - Submit real `text2img`, gọi `cancel_task` khi prompt còn pending/running, xác nhận prompt biến mất khỏi `/queue`, external canceled, `remoteCancellation=confirmed`, không published output.
+- Chứng minh targeted semantics trên server thật bằng replacement race có kiểm soát: queue read ghi nhận A running, A hoàn tất và B bắt đầu trước POST `/interrupt` với `prompt_id=A`. B phải tiếp tục chạy và hoàn tất thành công; A absent. Nếu server ignore `prompt_id` và B bị interrupt, running cancel là `failed/unsupported`, không được trả `Confirmed`.
 - Nếu prompt kết thúc trước cancel, kết quả chỉ là `already_completed` và không được tính là remote-cancel PASS; có thể retry tối đa 3 lần.
 - Chạy real `img2img` từ generated PNG đã có: output mới, hash khác input, metadata/ffprobe hợp lệ, MediaTaskId/output linkage đúng.
 - Inventory ngày 2026-12-15 có Qwen nhưng không có WAN/CLIP Vision phù hợp cho text2video/img2video. Hai mode này ghi `needs-validation-models`, không submit giả và không cài model.

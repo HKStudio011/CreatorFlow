@@ -12,7 +12,7 @@
 
 ## Global Constraints
 
-- Chỉ cancel đúng `promptId` từ `/queue`; pending → `POST /queue` với `{"delete":["<promptId>"]}`, running → `POST /interrupt`, absent → `AlreadyCompleted` và không POST.
+- Chỉ cancel đúng `promptId` từ `/queue`; pending → `POST /queue` với `{"delete":["<promptId>"]}`, running → `POST /interrupt` với JSON `{"prompt_id":"<promptId>"}`, absent → `AlreadyCompleted` và không POST. Targeted interrupt bắt buộc để tránh TOCTOU giữa queue read và interrupt.
 - Xác nhận lại `/queue` trước khi trả `Confirmed`; không giả confirmed khi prompt vẫn tồn tại hoặc remote verification lỗi.
 - `IMediaProviderCancellation.CancelAsync(task, ct) → Task<ComfyUiCancellationResult>` với `Confirmed|AlreadyCompleted`; `mediaTask.Params["remoteCancellation"] = confirmed|already_completed|failed`.
 - Remote cancel timeout 10s với `CancellationToken.None`, ngoài shared lease; remote failure vẫn phải local cleanup và sanitized.
@@ -21,7 +21,7 @@
 
 ## Review Focus
 
-- Prompt A hoàn tất trước cancel và prompt B bắt đầu sau đó → không interrupt B (T001/T003).
+- Prompt A hoàn tất trước cancel và prompt B bắt đầu sau đó → targeted `prompt_id=A` no-op trên server thật, B tiếp tục và hoàn tất; nếu B bị interrupt thì running cancel là failed/unsupported, không Confirmed (T001/T003).
 - Pending-delete/interrupt trả HTTP success nhưng prompt vẫn trong queue → không `Confirmed` (T001).
 - Cancel trước Submit return, trong poll và ngay sau runner return đều gọi remote trước local compensation (T002).
 - Remote timeout/failure vẫn xóa local staging/published outputs và không lộ provider error/secrets (T002).
