@@ -211,6 +211,60 @@ public class ComfyUiClientTests
     }
 
     [Fact]
+    public async Task CancelPrompt_TargetCompletedAndOtherPromptStartsBeforeInterrupt_TargetsOriginalPrompt()
+    {
+        var requests = new List<string>();
+        string? runningPrompt = "prompt-a";
+        string? interruptBody = null;
+        var otherPromptInterrupted = false;
+        var client = new ComfyUiClient(new HttpClient(new FakeHandler(request =>
+        {
+            requests.Add($"{request.Method} {request.RequestUri!.AbsolutePath}");
+            if (request.Method == HttpMethod.Get && request.RequestUri.AbsolutePath == "/queue")
+            {
+                var running = runningPrompt is null
+                    ? "[]"
+                    : $"[[0,\"{runningPrompt}\",{{}}, {{\"client_id\":\"client\"}},[]]]";
+                return JsonResponse($"{{\"queue_running\":{running},\"queue_pending\":[]}}");
+            }
+
+            if (request.Method == HttpMethod.Post && request.RequestUri.AbsolutePath == "/interrupt")
+            {
+                interruptBody = request.Content?.ReadAsStringAsync().GetAwaiter().GetResult();
+                runningPrompt = "prompt-b";
+                if (string.IsNullOrEmpty(interruptBody))
+                {
+                    otherPromptInterrupted = true;
+                    runningPrompt = null;
+                }
+                else
+                {
+                    using var body = JsonDocument.Parse(interruptBody);
+                    if (body.RootElement.TryGetProperty("prompt_id", out var promptId) &&
+                        promptId.GetString() == runningPrompt)
+                    {
+                        runningPrompt = null;
+                    }
+                }
+                return JsonResponse("{}");
+            }
+
+            throw new InvalidOperationException("Unexpected HTTP request.");
+        })), "http://127.0.0.1:8188");
+
+        var result = await client.CancelPromptAsync("prompt-a", TestContext.Current.CancellationToken);
+
+        Assert.Equal(ComfyUiCancellationResult.Confirmed, result);
+        Assert.False(otherPromptInterrupted, "A global interrupt stopped replacement prompt B.");
+        Assert.Equal("prompt-b", runningPrompt);
+        Assert.Equal(new[] { "GET /queue", "POST /interrupt", "GET /queue" }, requests);
+        using var interrupt = JsonDocument.Parse(interruptBody!);
+        var property = Assert.Single(interrupt.RootElement.EnumerateObject());
+        Assert.Equal("prompt_id", property.Name);
+        Assert.Equal("prompt-a", property.Value.GetString());
+    }
+
+    [Fact]
     public async Task CancelPrompt_Absent_ReturnsAlreadyCompletedWithoutPost()
     {
         var requests = new List<string>();

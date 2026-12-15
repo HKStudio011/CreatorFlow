@@ -65,7 +65,7 @@ public sealed class ComfyUiClient
 
         using var response = state == PromptQueueState.Pending
             ? await _http.PostAsJsonAsync($"{_baseUrl}/queue", new { delete = new[] { promptId } }, ct)
-            : await _http.PostAsync($"{_baseUrl}/interrupt", null, ct);
+            : await _http.PostAsJsonAsync($"{_baseUrl}/interrupt", new { prompt_id = promptId }, ct);
         response.EnsureSuccessStatusCode();
 
         try

@@ -3143,6 +3143,13 @@ try
                     mediaTask = MediaTaskEvidence(blockerMedia),
                     runningInterruptStatus,
                     runningInterruptReason,
+                    targetedInterrupt = new
+                    {
+                        method = "POST",
+                        path = "/interrupt",
+                        prompt_id = blockerMedia?.PromptId,
+                        globalNullBody = false,
+                    },
                     cleanupConfirmed = blockerCleanupConfirmed,
                     newPublishedAssets = blockerNewPublishedAssets,
                 },
@@ -3355,6 +3362,18 @@ await WriteJsonAsync("remote-cancel-results.json", new
     fakeProviderUsed = false,
 });
 await WriteJsonAsync("remote-cancel-cleanup.json", new { cleanupConfirmed, hostStopped, checks = cleanupChecks });
+await WriteJsonAsync("targeted-interrupt-contract.json", new
+{
+    artifactKind = "targeted-running-interrupt-contract",
+    method = "POST",
+    path = "/interrupt",
+    body = new { prompt_id = "<owned-running-prompt-id>" },
+    targetsExactRunningPromptOnly = true,
+    globalNullBodyUsed = false,
+    deterministicToctouRegression = "ComfyUiClientTests.CancelPrompt_TargetCompletedAndOtherPromptStartsBeforeInterrupt_TargetsOriginalPrompt",
+    realRunningInterrupt = runningInterruptStatus,
+    unrelatedNegativePromptsSubmitted = 0,
+});
 await WriteJsonAsync("hardening-results.json", new
 {
     artifactKind = "m5-4-1-hardening-results",
@@ -4141,6 +4160,7 @@ try {
                     remoteExternalTask = "remote-cancel-external-task.json"
                     remoteMediaTask = "remote-cancel-media-task.json"
                     remoteCleanup = "remote-cancel-cleanup.json"
+                    targetedInterruptContract = "targeted-interrupt-contract.json"
                     img2ImgResults = "img2img-results.json"
                     img2ImgExternalTask = "img2img-external-task.json"
                     img2ImgMediaTask = "img2img-media-task.json"

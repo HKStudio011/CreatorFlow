@@ -1,15 +1,15 @@
 {
-  "id": "238ba4a93d9c4f23abdcafe3ef9f5a17",
+  "id": "749d08f743b34aca8aea88a277a5f512",
   "type": "textToImage",
   "taskStatus": "error",
   "prompt": "Hardening remote cancellation attempt 1: a detailed geometric landscape",
   "workflow": "text2img",
-  "promptId": "84c22ba5-dfa0-4298-9133-61e21eaa4785",
+  "promptId": "676bb2ef-7a7e-4508-8e1a-a52abea16b19",
   "outputPaths": [],
   "remoteCancellation": "confirmed",
   "inputAssetPath": null,
   "progressValue": null,
   "progressMax": null,
-  "createdUtc": "2026-12-15T07:46:41.2348867Z",
-  "updatedUtc": "2026-12-15T07:46:41.384683Z"
+  "createdUtc": "2026-12-15T09:15:36.6411238Z",
+  "updatedUtc": "2026-12-15T09:15:36.766097Z"
 }

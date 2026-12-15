@@ -2,8 +2,8 @@
   "schemaVersion": 1,
   "task": "M5.4.1 Task 3",
   "stage": "Hardening",
-  "generatedUtc": "2026-12-15T07:46:44.3222893Z",
-  "gitHead": "a5aec16d2d60c12494540a341c932c62a222d7ba",
+  "generatedUtc": "2026-12-15T09:15:45.1575161Z",
+  "gitHead": "55c92281e1cf6b238bf6544957bb00f4ad55f076",
   "overallStatus": "hardening-complete-with-model-validation",
   "priorEvidence": {
     "path": "specs/011-m5-4-mcp-server/evidence",
@@ -32,6 +32,7 @@
     "remoteExternalTask": "remote-cancel-external-task.json",
     "remoteMediaTask": "remote-cancel-media-task.json",
     "remoteCleanup": "remote-cancel-cleanup.json",
+    "targetedInterruptContract": "targeted-interrupt-contract.json",
     "img2ImgResults": "img2img-results.json",
     "img2ImgExternalTask": "img2img-external-task.json",
     "img2ImgMediaTask": "img2img-media-task.json",

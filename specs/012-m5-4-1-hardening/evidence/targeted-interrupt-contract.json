@@ -1,0 +1,13 @@
+{
+  "artifactKind": "targeted-running-interrupt-contract",
+  "method": "POST",
+  "path": "/interrupt",
+  "body": {
+    "prompt_id": "\u003Cowned-running-prompt-id\u003E"
+  },
+  "targetsExactRunningPromptOnly": true,
+  "globalNullBodyUsed": false,
+  "deterministicToctouRegression": "ComfyUiClientTests.CancelPrompt_TargetCompletedAndOtherPromptStartsBeforeInterrupt_TargetsOriginalPrompt",
+  "realRunningInterrupt": "pass",
+  "unrelatedNegativePromptsSubmitted": 0
+}
