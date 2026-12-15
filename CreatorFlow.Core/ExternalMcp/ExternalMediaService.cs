@@ -226,8 +226,7 @@ public sealed class ExternalMediaService
             try
             {
                 using var timeout = new CancellationTokenSource(RemoteCancellationTimeout);
-                var result = await cancellation.CancelAsync(task, timeout.Token)
-                    .WaitAsync(RemoteCancellationTimeout, CancellationToken.None).ConfigureAwait(false);
+                var result = await cancellation.CancelAsync(task, timeout.Token).ConfigureAwait(false);
                 remoteCancellation = result == ComfyUiCancellationResult.Confirmed
                     ? "confirmed"
                     : "already_completed";
