@@ -2830,6 +2830,8 @@ var cleanupChecks = new List<object>();
 var ownedPromptIds = new List<string>();
 var remoteCancelStatus = "not-run";
 var remoteCancelReason = "Not run.";
+var runningInterruptStatus = "not-run";
+var runningInterruptReason = "Not run.";
 var img2ImgStatus = "not-run";
 var img2ImgReason = "Not run.";
 var text2VideoStatus = "needs-validation-models";
@@ -2983,8 +2985,9 @@ try
         for (var attempt = 1; attempt <= 3; attempt++)
         {
             var prompt = $"Hardening remote cancellation attempt {attempt}: a detailed geometric landscape";
-            var blockerPrompt = $"Hardening owned blocker {attempt}: a detailed geometric city";
+            var blockerPrompt = $"Hardening owned blocker {attempt} {Guid.NewGuid():N}: a detailed geometric city";
             var assetsBefore = PublishedAssets(files.RootDirectory);
+            var blockerAssetsBefore = PublishedAssets(blockerFiles.RootDirectory);
             ExternalTask? external = null;
             MediaTask? media = null;
             ExternalTask? blockerExternal = null;
@@ -2996,6 +2999,7 @@ try
             var attemptStatus = "fail";
             var attemptReason = "Not completed.";
             var blockerCleanupConfirmed = true;
+            var blockerNewPublishedAssets = Array.Empty<string>();
             try
             {
                 Log($"Starting harness-owned running blocker for attempt {attempt}; no unrelated prompt is present.");
@@ -3097,6 +3101,25 @@ try
                     Log($"Owned-blocker cleanup failed ({error.GetType().Name}); raw provider error suppressed.");
                 }
             }
+            if (blockerMedia is not null && blockerExternal is not null)
+            {
+                blockerNewPublishedAssets = PublishedAssets(blockerFiles.RootDirectory)
+                    .Except(blockerAssetsBefore, StringComparer.OrdinalIgnoreCase).ToArray();
+                var blockerRemoteCancellation = RemoteCancellation(blockerMedia);
+                var blockerNoPublishedOutput = blockerMedia.OutputPaths.Count == 0 && blockerNewPublishedAssets.Length == 0 &&
+                    (string.IsNullOrWhiteSpace(blockerExternal.Output) || blockerExternal.Output == "[]");
+                var runningPassed = blockerCleanupConfirmed && blockerExternal.Status == ExternalTaskStatus.Canceled &&
+                    blockerExternal.CompletedUtc is not null && blockerRemoteCancellation == "confirmed" && blockerNoPublishedOutput;
+                runningInterruptStatus = runningPassed ? "pass" : "fail";
+                runningInterruptReason = runningPassed
+                    ? "Owned running prompt disappeared after bounded /queue polling; external canceled with CompletedUtc; remoteCancellation=confirmed; no published output."
+                    : $"Running interrupt assertion failed (external={blockerExternal.Status}, completed={blockerExternal.CompletedUtc is not null}, remote={blockerRemoteCancellation ?? "missing"}, queueAbsent={blockerCleanupConfirmed}, noOutput={blockerNoPublishedOutput}).";
+            }
+            else
+            {
+                runningInterruptStatus = "fail";
+                runningInterruptReason = "The owned running blocker did not reach a canceled terminal state.";
+            }
             if (!blockerCleanupConfirmed && attemptStatus == "pass")
             {
                 attemptStatus = remoteCancelStatus = "fail";
@@ -3118,7 +3141,10 @@ try
                     projectName = blockerProjectName,
                     externalTask = TaskEvidence(blockerExternal),
                     mediaTask = MediaTaskEvidence(blockerMedia),
+                    runningInterruptStatus,
+                    runningInterruptReason,
                     cleanupConfirmed = blockerCleanupConfirmed,
+                    newPublishedAssets = blockerNewPublishedAssets,
                 },
             });
             await WriteJsonAsync("remote-cancel-attempts.json", cancelAttempts);
@@ -3126,7 +3152,7 @@ try
             if (after is not null) await WriteJsonAsync("remote-cancel-queue-after.json", after);
             await WriteJsonAsync("remote-cancel-external-task.json", TaskEvidence(external));
             await WriteJsonAsync("remote-cancel-media-task.json", MediaTaskEvidence(media));
-            Log($"Remote-cancel attempt {attempt} finished; status={attemptStatus}; blockerRemoved={blockerCleanupConfirmed}.");
+            Log($"Remote-cancel attempt {attempt} finished; status={attemptStatus}; runningInterrupt={runningInterruptStatus}; blockerRemoved={blockerCleanupConfirmed}.");
             if (remoteCancelStatus is "pass" or "fail") break;
             if (attempt == 3 && remoteCancelStatus == "retry")
             {
@@ -3313,7 +3339,7 @@ if (!cleanupConfirmed && remoteCancelStatus == "pass")
     remoteCancelStatus = "fail";
     remoteCancelReason = "An owned prompt or host resource could not be cleaned up.";
 }
-var overallStatus = remoteCancelStatus == "fail" || img2ImgStatus == "fail" || !cleanupConfirmed || !hostStopped
+var overallStatus = remoteCancelStatus == "fail" || runningInterruptStatus == "fail" || img2ImgStatus == "fail" || !cleanupConfirmed || !hostStopped
     ? "fail"
     : remoteCancelStatus == "pass" && img2ImgStatus == "pass" ? "pass" : "needs-validation";
 await WriteJsonAsync("remote-cancel-results.json", new
@@ -3335,6 +3361,8 @@ await WriteJsonAsync("hardening-results.json", new
     status = overallStatus,
     remoteCancel = remoteCancelStatus,
     remoteCancelReason,
+    runningInterrupt = runningInterruptStatus,
+    runningInterruptReason,
     img2img = img2ImgStatus,
     img2imgReason = img2ImgReason,
     text2video = text2VideoStatus,
@@ -3361,7 +3389,7 @@ await WriteJsonAsync("settings.hardening.sanitized.json", new
     priorEvidenceWritten = false,
 });
 await File.WriteAllLinesAsync(Path.Combine(evidenceRoot, "hardening-host.log"), safeLog, utf8);
-Console.WriteLine($"Hardening harness completed: {overallStatus}; remoteCancel={remoteCancelStatus}; img2img={img2ImgStatus}.");
+Console.WriteLine($"Hardening harness completed: {overallStatus}; remoteCancel={remoteCancelStatus}; runningInterrupt={runningInterruptStatus}; img2img={img2ImgStatus}.");
 return overallStatus == "fail" ? 2 : 0;
 
 static string Text(CallToolResult result) =>
@@ -4073,16 +4101,12 @@ try {
             }
             $hardeningResults = [IO.File]::ReadAllText($resultsPath) | ConvertFrom-Json
             $hardeningStatus = if ($script:hardeningExitCode -ne 0) { "fail" } else { $hardeningResults.status }
-            $cancelAttemptEvidence = @([IO.File]::ReadAllText((Join-Path $EvidenceRoot "remote-cancel-attempts.json")) | ConvertFrom-Json)
-            $runningInterruptFailures = @($cancelAttemptEvidence | Where-Object {
-                $_.ownedBlocker.mediaTask.remoteCancellation -eq "failed"
-            }).Count
             $remainingValidation = [Collections.Generic.List[string]]::new()
             if ($hardeningResults.remoteCancel -ne "pass") { $remainingValidation.Add("Real remote cancellation: $($hardeningResults.remoteCancel).") }
             if ($hardeningResults.img2img -ne "pass") { $remainingValidation.Add("Real img2img: $($hardeningResults.img2img).") }
             if ($hardeningResults.text2video -ne "pass") { $remainingValidation.Add("text2video: $($hardeningResults.text2video); required WAN models are not submitted or installed.") }
             if ($hardeningResults.img2video -ne "pass") { $remainingValidation.Add("img2video: $($hardeningResults.img2video); required WAN/CLIP Vision models are not submitted or installed.") }
-            if ($runningInterruptFailures -gt 0) { $remainingValidation.Add("Real running /interrupt returned remoteCancellation=failed at immediate queue verification for $runningInterruptFailures owned blocker(s); bounded queue-aware cleanup later confirmed removal.") }
+            if ($hardeningResults.runningInterrupt -ne "pass") { $remainingValidation.Add("Real running /interrupt: $($hardeningResults.runningInterrupt); $($hardeningResults.runningInterruptReason)") }
             $verification = [pscustomobject]@{
                 schemaVersion = 1
                 task = "M5.4.1 Task 3"
@@ -4101,7 +4125,7 @@ try {
                     mediaTimeline = $priorVerification.stages.mediaTimeline.status
                     externalMcp = $priorVerification.stages.externalMcp.status
                     realRemoteCancellation = $hardeningResults.remoteCancel
-                    realRunningInterrupt = if ($runningInterruptFailures -gt 0) { "failed-immediate-queue-verification" } else { "not-exercised" }
+                    realRunningInterrupt = $hardeningResults.runningInterrupt
                     realImg2Img = $hardeningResults.img2img
                     text2video = $hardeningResults.text2video
                     img2video = $hardeningResults.img2video
@@ -4133,10 +4157,7 @@ try {
                 $verification.evidence | Add-Member -NotePropertyName img2ImgGenerated -NotePropertyValue "img2img-generated.png"
             }
             if (Test-Path -LiteralPath (Join-Path $EvidenceRoot "remote-cancel-running-diagnostic.json")) {
-                $verification.evidence | Add-Member -NotePropertyName runningInterruptDiagnostic -NotePropertyValue "remote-cancel-running-diagnostic.json"
-                if ($runningInterruptFailures -eq 0) {
-                    $verification.remainingValidation = @($verification.remainingValidation) + "A separate real running /interrupt attempt failed immediate queue verification; later safe cleanup removed the owned prompt. See diagnostic."
-                }
+                $verification.evidence | Add-Member -NotePropertyName preFixRunningInterruptDiagnostic -NotePropertyValue "remote-cancel-running-diagnostic.json"
             }
             Write-JsonFile -Path (Join-Path $EvidenceRoot "verification.json") -Value $verification
 
@@ -4160,7 +4181,7 @@ try {
                 throw "Hardening acceptance failed; inspect sanitized hardening-results.json."
             }
             Write-Output "Stage Hardening status: $hardeningStatus"
-            Write-Output "Remote cancel: $($hardeningResults.remoteCancel); img2img: $($hardeningResults.img2img); text2video: $($hardeningResults.text2video); img2video: $($hardeningResults.img2video)"
+            Write-Output "Remote cancel: $($hardeningResults.remoteCancel); running interrupt: $($hardeningResults.runningInterrupt); img2img: $($hardeningResults.img2img); text2video: $($hardeningResults.text2video); img2video: $($hardeningResults.img2video)"
         }
     }
     Write-Output "Sanitized evidence: $EvidenceRoot"

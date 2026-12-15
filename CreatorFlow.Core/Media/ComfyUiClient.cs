@@ -68,8 +68,16 @@ public sealed class ComfyUiClient
             : await _http.PostAsync($"{_baseUrl}/interrupt", null, ct);
         response.EnsureSuccessStatusCode();
 
-        if (await GetQueuePromptStateAsync(promptId, ct) is not null)
+        try
+        {
+            // ComfyUI may remove an interrupted prompt asynchronously; the caller's token bounds confirmation.
+            while (await GetQueuePromptStateAsync(promptId, ct) is not null)
+                await Task.Delay(TimeSpan.FromMilliseconds(50), ct);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
             throw new InvalidOperationException("ComfyUI prompt cancellation was not confirmed by the queue.");
+        }
 
         return ComfyUiCancellationResult.Confirmed;
     }

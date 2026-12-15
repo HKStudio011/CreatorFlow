@@ -2,8 +2,8 @@
   "schemaVersion": 1,
   "task": "M5.4.1 Task 3",
   "stage": "Hardening",
-  "generatedUtc": "2026-12-15T06:50:45.6359594Z",
-  "gitHead": "ac67c0a08dba8337eb79d7887b890598e6f26fce",
+  "generatedUtc": "2026-12-15T07:46:44.3222893Z",
+  "gitHead": "a5aec16d2d60c12494540a341c932c62a222d7ba",
   "overallStatus": "hardening-complete-with-model-validation",
   "priorEvidence": {
     "path": "specs/011-m5-4-mcp-server/evidence",
@@ -16,7 +16,7 @@
     "mediaTimeline": "pass",
     "externalMcp": "pass",
     "realRemoteCancellation": "pass",
-    "realRunningInterrupt": "failed-immediate-queue-verification",
+    "realRunningInterrupt": "pass",
     "realImg2Img": "pass",
     "text2video": "needs-validation-models",
     "img2video": "needs-validation-models",
@@ -41,12 +41,11 @@
     "hostLog": "hardening-host.log",
     "secretScan": "secret-scan.json",
     "img2ImgGenerated": "img2img-generated.png",
-    "runningInterruptDiagnostic": "remote-cancel-running-diagnostic.json"
+    "preFixRunningInterruptDiagnostic": "remote-cancel-running-diagnostic.json"
   },
   "remainingValidation": [
     "text2video: needs-validation-models; required WAN models are not submitted or installed.",
-    "img2video: needs-validation-models; required WAN/CLIP Vision models are not submitted or installed.",
-    "Real running /interrupt returned remoteCancellation=failed at immediate queue verification for 1 owned blocker(s); bounded queue-aware cleanup later confirmed removal."
+    "img2video: needs-validation-models; required WAN/CLIP Vision models are not submitted or installed."
   ],
   "acceptanceCommitPendingAtGeneration": true
 }

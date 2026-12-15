@@ -1,17 +1,17 @@
 {
-  "id": "d659d4923e8a41e8ae459e79109c9310",
+  "id": "6437962d4b7b4c1e85df3c5001c981cc",
   "projectName": "stage-hardening",
   "type": "media",
   "taskStatus": "canceled",
-  "createdUtc": "2026-12-15T06:50:43.3725126Z",
-  "startedUtc": "2026-12-15T06:50:43.3761722Z",
-  "completedUtc": "2026-12-15T06:50:43.5229915Z",
+  "createdUtc": "2026-12-15T07:46:41.224559Z",
+  "startedUtc": "2026-12-15T07:46:41.2284254Z",
+  "completedUtc": "2026-12-15T07:46:41.4036781Z",
   "progress": 0.1,
   "output": "",
   "hasError": false,
   "failureReason": "canceled",
   "mediaTaskId": null,
   "cancellationRequested": true,
-  "clientIdHashPrefix": "bd8b3117301f",
+  "clientIdHashPrefix": "5a0bc8fda5f2",
   "clientIp": "127.0.0.1"
 }

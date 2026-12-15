@@ -3,6 +3,8 @@
   "status": "pass",
   "remoteCancel": "pass",
   "remoteCancelReason": "Owned pending prompt disappeared from /queue; external canceled with CompletedUtc; remoteCancellation=confirmed; no published output.",
+  "runningInterrupt": "pass",
+  "runningInterruptReason": "Owned running prompt disappeared after bounded /queue polling; external canceled with CompletedUtc; remoteCancellation=confirmed; no published output.",
   "img2img": "pass",
   "img2imgReason": "Real img2img produced a new ffprobe-readable PNG with a different hash and correct MediaTaskId/output linkage.",
   "text2video": "needs-validation-models",
