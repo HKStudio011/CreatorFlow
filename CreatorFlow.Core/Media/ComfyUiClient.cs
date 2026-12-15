@@ -53,6 +53,58 @@ public sealed class ComfyUiClient
         return doc.RootElement.GetProperty("prompt_id").GetString()!;
     }
 
+    /// <summary>Cancels a queued or running prompt after confirming its queue state.</summary>
+    public async Task<ComfyUiCancellationResult> CancelPromptAsync(string promptId, CancellationToken ct = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(promptId);
+        ct.ThrowIfCancellationRequested();
+
+        var state = await GetQueuePromptStateAsync(promptId, ct);
+        if (state is null)
+            return ComfyUiCancellationResult.AlreadyCompleted;
+
+        using var response = state == PromptQueueState.Pending
+            ? await _http.PostAsJsonAsync($"{_baseUrl}/queue", new { delete = new[] { promptId } }, ct)
+            : await _http.PostAsync($"{_baseUrl}/interrupt", null, ct);
+        response.EnsureSuccessStatusCode();
+
+        if (await GetQueuePromptStateAsync(promptId, ct) is not null)
+            throw new InvalidOperationException("ComfyUI prompt cancellation was not confirmed by the queue.");
+
+        return ComfyUiCancellationResult.Confirmed;
+    }
+
+    private async Task<PromptQueueState?> GetQueuePromptStateAsync(string promptId, CancellationToken ct)
+    {
+        using var queue = await _http.GetFromJsonAsync<JsonDocument>($"{_baseUrl}/queue", ct)
+            ?? throw new JsonException("ComfyUI returned an empty queue response.");
+
+        if (ContainsPrompt(queue.RootElement.GetProperty("queue_pending"), promptId))
+            return PromptQueueState.Pending;
+        if (ContainsPrompt(queue.RootElement.GetProperty("queue_running"), promptId))
+            return PromptQueueState.Running;
+        return null;
+    }
+
+    private static bool ContainsPrompt(JsonElement entries, string promptId)
+    {
+        foreach (var entry in entries.EnumerateArray())
+        {
+            if (entry.GetArrayLength() > 1
+                && entry[1].ValueKind == JsonValueKind.String
+                && string.Equals(entry[1].GetString(), promptId, StringComparison.Ordinal))
+                return true;
+        }
+
+        return false;
+    }
+
+    private enum PromptQueueState
+    {
+        Pending,
+        Running,
+    }
+
     /// <summary>
     /// Returns output file paths of a completed prompt in the form
     /// <c>subfolder/filename (type)</c> (e.g. <c>/image_0001.png (output)</c>).

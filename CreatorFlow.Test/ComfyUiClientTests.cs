@@ -119,6 +119,181 @@ public class ComfyUiClientTests
     }
 
     [Fact]
+    public async Task CancelPrompt_Pending_DeletesOnlyTargetAndConfirmsAfterQueueRead()
+    {
+        var requests = new List<string>();
+        string? deleteBody = null;
+        var queueReads = 0;
+        var client = new ComfyUiClient(new HttpClient(new FakeHandler(request =>
+        {
+            requests.Add($"{request.Method} {request.RequestUri!.AbsolutePath}");
+            if (request.Method == HttpMethod.Get && request.RequestUri.AbsolutePath == "/queue")
+            {
+                queueReads++;
+                return JsonResponse(queueReads == 1
+                    ? "{\"queue_running\":[],\"queue_pending\":[[0,\"prompt-a\",{\"workflow\":\"secret-a\"},{\"client_id\":\"client\"},[]],[1,\"prompt-b\",{}, {\"client_id\":\"client\"},[]]]}"
+                    : "{\"queue_running\":[],\"queue_pending\":[[1,\"prompt-b\",{}, {\"client_id\":\"client\"},[]]]}");
+            }
+
+            if (request.Method == HttpMethod.Post && request.RequestUri.AbsolutePath == "/queue")
+            {
+                deleteBody = request.Content!.ReadAsStringAsync().GetAwaiter().GetResult();
+                return JsonResponse("{}");
+            }
+
+            throw new InvalidOperationException("Unexpected HTTP request.");
+        })), "http://127.0.0.1:8188");
+
+        var result = await client.CancelPromptAsync("prompt-a", TestContext.Current.CancellationToken);
+
+        Assert.Equal(ComfyUiCancellationResult.Confirmed, result);
+        Assert.Equal(new[] { "GET /queue", "POST /queue", "GET /queue" }, requests);
+        using var body = JsonDocument.Parse(deleteBody!);
+        var deletedIds = body.RootElement.GetProperty("delete");
+        Assert.Equal(1, deletedIds.GetArrayLength());
+        Assert.Equal("prompt-a", deletedIds[0].GetString());
+    }
+
+    [Fact]
+    public async Task CancelPrompt_Running_InterruptsAndConfirmsAfterQueueRead()
+    {
+        var requests = new List<string>();
+        var queueReads = 0;
+        var client = new ComfyUiClient(new HttpClient(new FakeHandler(request =>
+        {
+            requests.Add($"{request.Method} {request.RequestUri!.AbsolutePath}");
+            if (request.Method == HttpMethod.Get && request.RequestUri.AbsolutePath == "/queue")
+            {
+                queueReads++;
+                return JsonResponse(queueReads == 1
+                    ? "{\"queue_running\":[[0,\"prompt-a\",{}, {\"client_id\":\"client\"},[]]],\"queue_pending\":[]}"
+                    : "{\"queue_running\":[],\"queue_pending\":[]}");
+            }
+
+            if (request.Method == HttpMethod.Post && request.RequestUri.AbsolutePath == "/interrupt")
+                return JsonResponse("{}");
+
+            throw new InvalidOperationException("Unexpected HTTP request.");
+        })), "http://127.0.0.1:8188");
+
+        var result = await client.CancelPromptAsync("prompt-a", TestContext.Current.CancellationToken);
+
+        Assert.Equal(ComfyUiCancellationResult.Confirmed, result);
+        Assert.Equal(new[] { "GET /queue", "POST /interrupt", "GET /queue" }, requests);
+    }
+
+    [Fact]
+    public async Task CancelPrompt_Absent_ReturnsAlreadyCompletedWithoutPost()
+    {
+        var requests = new List<string>();
+        var client = new ComfyUiClient(new HttpClient(new FakeHandler(request =>
+        {
+            requests.Add($"{request.Method} {request.RequestUri!.AbsolutePath}");
+            return JsonResponse("{\"queue_running\":[],\"queue_pending\":[]}");
+        })), "http://127.0.0.1:8188");
+
+        var result = await client.CancelPromptAsync("prompt-a", TestContext.Current.CancellationToken);
+
+        Assert.Equal(ComfyUiCancellationResult.AlreadyCompleted, result);
+        Assert.Equal(new[] { "GET /queue" }, requests);
+    }
+
+    [Fact]
+    public async Task CancelPrompt_StillPresentAfterSuccessfulDelete_ThrowsWithoutSensitiveDetails()
+    {
+        var requests = new List<string>();
+        var client = new ComfyUiClient(new HttpClient(new FakeHandler(request =>
+        {
+            requests.Add($"{request.Method} {request.RequestUri!.AbsolutePath}");
+            if (request.Method == HttpMethod.Get)
+                return JsonResponse("{\"queue_running\":[],\"queue_pending\":[[0,\"prompt-a-secret\",{\"workflow\":\"workflow-secret\"},{\"client_id\":\"client\"},[]]]}");
+            return JsonResponse("{}");
+        })), "http://127.0.0.1:8188");
+
+        var ex = await Assert.ThrowsAsync<InvalidOperationException>(
+            () => client.CancelPromptAsync("prompt-a-secret", TestContext.Current.CancellationToken));
+
+        Assert.Equal(new[] { "GET /queue", "POST /queue", "GET /queue" }, requests);
+        Assert.DoesNotContain("prompt-a-secret", ex.Message);
+        Assert.DoesNotContain("workflow-secret", ex.Message);
+    }
+
+    [Fact]
+    public async Task CancelPrompt_TargetAbsentWhileOtherPromptRunning_DoesNotInterruptOtherPrompt()
+    {
+        var requests = new List<string>();
+        var client = new ComfyUiClient(new HttpClient(new FakeHandler(request =>
+        {
+            requests.Add($"{request.Method} {request.RequestUri!.AbsolutePath}");
+            if (request.Method == HttpMethod.Post && request.RequestUri.AbsolutePath == "/interrupt")
+                return JsonResponse("{}");
+            return JsonResponse("{\"queue_running\":[[0,\"prompt-a-other\",{}, {\"client_id\":\"client\"},[]]],\"queue_pending\":[]}");
+        })), "http://127.0.0.1:8188");
+
+        var result = await client.CancelPromptAsync("prompt-a", TestContext.Current.CancellationToken);
+
+        Assert.Equal(ComfyUiCancellationResult.AlreadyCompleted, result);
+        Assert.Equal(new[] { "GET /queue" }, requests);
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData("   ")]
+    public async Task CancelPrompt_InvalidPromptId_ThrowsWithoutHttp(string? promptId)
+    {
+        var requestCount = 0;
+        var client = new ComfyUiClient(new HttpClient(new FakeHandler(_ =>
+        {
+            requestCount++;
+            return JsonResponse("{\"queue_running\":[],\"queue_pending\":[]}");
+        })), "http://127.0.0.1:8188");
+
+        await Assert.ThrowsAnyAsync<ArgumentException>(
+            () => client.CancelPromptAsync(promptId!, TestContext.Current.CancellationToken));
+
+        Assert.Equal(0, requestCount);
+    }
+
+    [Fact]
+    public async Task CancelPrompt_PreCanceled_ThrowsWithoutHttp()
+    {
+        var requestCount = 0;
+        var client = new ComfyUiClient(new HttpClient(new FakeHandler(_ =>
+        {
+            requestCount++;
+            return JsonResponse("{\"queue_running\":[],\"queue_pending\":[]}");
+        })), "http://127.0.0.1:8188");
+        using var cts = new CancellationTokenSource();
+        await cts.CancelAsync();
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(
+            () => client.CancelPromptAsync("prompt-a", cts.Token));
+
+        Assert.Equal(0, requestCount);
+    }
+
+    [Fact]
+    public async Task CancelPrompt_HttpFailure_DoesNotExposeResponseBody()
+    {
+        var client = ClientReturning(HttpStatusCode.InternalServerError,
+            "{\"error\":\"prompt-a-secret workflow-secret api-key-secret\"}");
+
+        var ex = await Assert.ThrowsAsync<HttpRequestException>(
+            () => client.CancelPromptAsync("prompt-a-secret", TestContext.Current.CancellationToken));
+
+        Assert.DoesNotContain("prompt-a-secret", ex.Message);
+        Assert.DoesNotContain("workflow-secret", ex.Message);
+        Assert.DoesNotContain("api-key-secret", ex.Message);
+    }
+
+    private static HttpResponseMessage JsonResponse(string body)
+        => new(HttpStatusCode.OK)
+        {
+            Content = new StringContent(body, Encoding.UTF8, "application/json"),
+        };
+
+    [Fact]
     public async Task Provider_Download_CreatesAssetsDirectoryAndSavesFile()
     {
         var root = Path.Combine(Path.GetTempPath(), "cf-media-" + Guid.NewGuid().ToString("N"));
