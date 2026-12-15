@@ -29,3 +29,4 @@
 - [x] Full DEFAULT 873/873 PASS; npm và sequential Windows/Linux builds đều 0 errors
 - [x] Real pending/running cancellation và img2img có sanitized evidence; async queue confirmation và targeted TOCTOU regression được giữ làm acceptance evidence
 - [x] Giới hạn còn lại được nêu tường minh: text2video/img2video là `needs-validation-models` do thiếu WAN/CLIP Vision; không claim implementation ComfyUI nào khác đã được kiểm chứng
+- [x] Cooperative 10s remote deadline giữ token sống tới khi provider hoàn tất theo contract; outer `WaitAsync` dư thừa đã bị loại bỏ sau merged-test race, regression lặp lại 5/5 và full DEFAULT 873/873 PASS

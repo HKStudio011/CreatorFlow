@@ -1,7 +1,7 @@
 # M5.4.1 — Final spec/security review và convergence
 
 - **Branch:** `012-m5-4-1-hardening`
-- **Code được review cuối:** `79301518240188c8af8b0ea4d0c0a73f1040dbb6` (`7930151`)
+- **Code được review cuối:** `9c20a0610ad9035a31f28a2ff20935f0a53eb10b` (`9c20a06`)
 - **Phạm vi:** remote ComfyUI cancellation, media cleanup, real pending/running/img2img acceptance và targeted stale-ID ownership proof.
 - **Quyết định convergence:** **APPROVED**. Spec review approve targeted `prompt_id`; security gate có **0 findings** sau real A/B replacement proof. **T001–T004 đã hoàn thành** trong phạm vi đã kiểm chứng.
 - **Bằng chứng chính:** `specs/012-m5-4-1-hardening/evidence/verification.json`, `targeted-interrupt-contract.json`, `targeted-server-proof.json`, `remote-cancel-results.json`, `img2img-results.json` và `secret-scan.json`.
@@ -13,7 +13,7 @@
 | **T001 — Queue-aware client** | `ComfyUiClient.CancelPromptAsync` phân biệt pending/running/absent: pending dùng `POST /queue` với delete đúng ID; running dùng targeted `POST /interrupt` với `{"prompt_id":"<promptId>"}`; absent trả `AlreadyCompleted` và không POST. Các regression bao phủ ownership, pending/running/absent và post-cancel verification. |
 | **T002 — External cancellation integration** | `IMediaProviderCancellation` được gọi trước local compensation. Remote cancel có giới hạn 10 giây, không giữ shared lease trong remote HTTP, vẫn cleanup khi timeout/failure và chỉ ghi `remoteCancellation=confirmed|already_completed|failed` sanitized. |
 | **T003 — Real hardening acceptance** | Real pending và running cancellation đều PASS; prompt sở hữu biến mất khỏi `/queue`, ExternalTask canceled sau cleanup và không published output cho cancel. Real img2img tạo PNG mới khác hash input, ffprobe đọc được và MediaTask/output linkage đúng. Evidence được sanitize và secret scan PASS. |
-| **T004 — Verification và convergence** | Full DEFAULT 873/873 PASS, npm PASS, sequential Windows/Linux builds 0 errors. Spec/security reviews đã đóng; tài liệu convergence giữ nguyên các giới hạn validation còn lại. |
+| **T004 — Verification và convergence** | Full DEFAULT 873/873 PASS, npm PASS, sequential Windows/Linux builds 0 errors. Spec/security reviews đã đóng; tài liệu convergence giữ nguyên các giới hạn validation còn lại. Deadline regression cũng được lặp lại 5/5 sau khi loại bỏ race outer wait. |
 
 ## 2. Queue-aware cancel và async confirmation
 
@@ -56,7 +56,13 @@ Security gate đạt **0 findings sau proof này**. Spec review approve targeted
 | Spec review | **APPROVED** targeted `prompt_id` |
 | Security gate | **0 findings** |
 
-## 6. Remaining validation — không chuyển thành PASS
+## 6. Cooperative remote-cancellation deadline
+
+Merged verification phát hiện race: outer `WaitAsync(10s, CancellationToken.None)` có thể hoàn tất trước callback `CancelAfter`, dispose CTS và khiến provider không bao giờ thấy token bị hủy. Commit `9c20a06` bỏ outer wait dư thừa và giữ trực tiếp `await cancellation.CancelAsync(task, timeout.Token)` với cùng deadline 10s. Remote vẫn chạy trước local compensation; mọi failure vẫn được catch và cleanup tiếp tục.
+
+Regression timeout lặp lại **5/5** xác nhận `CancelTokenCanceled=true`, focused media/client **98/98**, full DEFAULT **873/873** và real Hardening PASS. Đây là **cooperative deadline**, không phải hard wall-clock timeout: provider ngoài cooperative-cancellation contract có thể làm await kéo dài; built-in ComfyUI truyền token qua HTTP, polling và delay nên tuân thủ contract.
+
+## 7. Remaining validation — không chuyển thành PASS
 
 - `text2video`: **`needs-validation-models`** vì inventory không có WAN models phù hợp; không submit giả và không cài model.
 - `img2video`: **`needs-validation-models`** vì thiếu WAN/CLIP Vision phù hợp; không submit giả và không cài model.
