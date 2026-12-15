@@ -19,6 +19,13 @@ public interface IMediaInputProvider
     Task<string> UploadInputAsync(string absolutePath, CancellationToken ct = default);
 }
 
+/// <summary>Optional provider capability for cancelling a submitted generation.</summary>
+public interface IMediaProviderCancellation
+{
+    /// <summary>Cancels the provider-side prompt, or reports that it already completed.</summary>
+    Task<ComfyUiCancellationResult> CancelAsync(MediaTask task, CancellationToken ct = default);
+}
+
 /// <summary>Exposes completion of provider-owned progress listeners for ordered task cleanup.</summary>
 public interface IMediaProviderListener
 {

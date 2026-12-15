@@ -210,15 +210,55 @@ public sealed class ExternalMediaServiceTests
         Assert.False(Directory.Exists(Path.Combine(harness.ProjectDirectory("project-a"), "externalTasks")));
     }
 
-    [Fact]
-    public async Task CancelMediaTask_DownloadBlocked_ReleasesLeaseAndPublishesNoOutputOrSecret()
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData("   ")]
+    public async Task Provider_Cancel_MissingPromptId_ReturnsAlreadyCompletedWithoutHttp(string? promptId)
+    {
+        var root = Path.Combine(Path.GetTempPath(), "cf-media-cancel-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        try
+        {
+            var requestCount = 0;
+            var files = new WorkspaceFiles(root);
+            var client = new ComfyUiClient(new HttpClient(new AsyncFakeHandler((_, _) =>
+            {
+                requestCount++;
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK));
+            })), "http://127.0.0.1:8188");
+            var provider = new ComfyUiMediaProvider(client, new MediaTaskStore(files), files);
+
+            var result = await provider.CancelAsync(
+                new MediaTask { PromptId = promptId }, TestContext.Current.CancellationToken);
+
+            Assert.Equal(ComfyUiCancellationResult.AlreadyCompleted, result);
+            Assert.Equal(0, requestCount);
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task CancelMediaTask_DownloadBlocked_RemoteFailureOrTimeoutStillCompensates(
+        bool remoteTimesOut)
     {
         await using var harness = new Harness();
         harness.CreateProject("project-a");
         harness.AllowMedia();
         harness.Provider.DownloadHandler = async (task, files, ct) =>
         {
+            await files.MkdirAsync("assets/.staging", ct);
+            await files.MkdirAsync($"assets/.staging/{task.Id}", ct);
             await files.WriteBytesAsync("assets/partial.png", new byte[] { 9, 9 }, exclusive: true, ct);
+            await files.WriteBytesAsync(
+                $"assets/.staging/{task.Id}/partial.png", new byte[] { 8, 8 }, exclusive: true, ct);
+            task.OutputPaths = ["assets/partial.png"];
+            await new MediaTaskStore(files).SaveAsync(task);
             harness.Provider.DownloadStarted.TrySetResult();
             try
             {
@@ -230,6 +270,31 @@ public sealed class ExternalMediaServiceTests
             }
 
             return [];
+        };
+        harness.Provider.CancelHandler = async (task, ct) =>
+        {
+            harness.Provider.CancelSawOutputs = File.Exists(Path.Combine(
+                harness.ProjectDirectory("project-a"), "assets", "partial.png")) &&
+                Directory.Exists(Path.Combine(
+                    harness.ProjectDirectory("project-a"), "assets", ".staging", task.Id));
+            using (await harness.Automation.AcquireAgentRunLockAsync(TestContext.Current.CancellationToken)
+                .WaitAsync(TimeSpan.FromSeconds(1), TestContext.Current.CancellationToken))
+            {
+                harness.Provider.CancelAcquiredLease = true;
+            }
+
+            if (!remoteTimesOut) throw new InvalidOperationException(ProviderSecret);
+            try
+            {
+                await Task.Delay(Timeout.InfiniteTimeSpan, ct);
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                harness.Provider.CancelTokenCanceled = true;
+                throw;
+            }
+
+            return ComfyUiCancellationResult.Confirmed;
         };
         var started = await harness.Tools.StartMediaGenerationAsync(
             "project-a", "image", "text2img", "wait",
@@ -245,8 +310,14 @@ public sealed class ExternalMediaServiceTests
         }
 
         var canceled = DeserializeTask(await harness.Tools.CancelTaskAsync(
-            "project-a", taskId, TestContext.Current.CancellationToken));
+            "project-a", taskId, TestContext.Current.CancellationToken).WaitAsync(
+                TimeSpan.FromSeconds(15), TestContext.Current.CancellationToken));
 
+        Assert.Equal(1, harness.Provider.CancelCalls);
+        Assert.True(harness.Provider.CancelSawOutputs);
+        Assert.True(harness.Provider.CancelAcquiredLease);
+        Assert.False(harness.Provider.CancelTokenStartedCanceled);
+        Assert.Equal(remoteTimesOut, harness.Provider.CancelTokenCanceled);
         Assert.Equal(ExternalTaskStatus.Canceled, canceled.Status);
         Assert.True(canceled.CancellationRequested);
         Assert.NotNull(canceled.CompletedUtc);
@@ -258,6 +329,12 @@ public sealed class ExternalMediaServiceTests
         var mediaTasks = await new MediaTaskStore(harness.Files("project-a")).ListAsync();
         var mediaTask = Assert.Single(mediaTasks);
         Assert.Empty(mediaTask.OutputPaths);
+        Assert.Equal("failed", mediaTask.Params["remoteCancellation"]);
+        Assert.DoesNotContain(ProviderSecret, mediaTask.ErrorMessage ?? "", StringComparison.Ordinal);
+        Assert.False(File.Exists(Path.Combine(
+            harness.ProjectDirectory("project-a"), "assets", "partial.png")));
+        Assert.False(Directory.Exists(Path.Combine(
+            harness.ProjectDirectory("project-a"), "assets", ".staging", mediaTask.Id)));
         using var leaseAfterCancel = await harness.Automation.AcquireAgentRunLockAsync(
             TestContext.Current.CancellationToken).WaitAsync(
                 TimeSpan.FromSeconds(1), TestContext.Current.CancellationToken);
@@ -277,20 +354,48 @@ public sealed class ExternalMediaServiceTests
         if (!OperatingSystem.IsWindows()) return;
         await using var server = ControlledWebSocketServer.Start();
         MediaTaskStore? store = null;
+        AutomationManager? automation = null;
+        var remoteLeaseAcquired = false;
+        var queueReads = 0;
+        var requests = new List<string>();
         var promptSubmitted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var client = new ComfyUiClient(new HttpClient(new AsyncFakeHandler((_, _) =>
+        var client = new ComfyUiClient(new HttpClient(new AsyncFakeHandler(async (request, _) =>
         {
-            promptSubmitted.TrySetResult();
-            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+            var path = request.RequestUri!.AbsolutePath;
+            requests.Add($"{request.Method} {path}");
+            if (path == "/prompt") promptSubmitted.TrySetResult();
+            if (path is "/queue" or "/interrupt")
             {
-                Content = new StringContent("{\"prompt_id\":\"abc-123\"}", Encoding.UTF8, "application/json"),
-            });
+                using var lease = await automation!.AcquireAgentRunLockAsync(TestContext.Current.CancellationToken)
+                    .WaitAsync(TimeSpan.FromSeconds(1), TestContext.Current.CancellationToken);
+                remoteLeaseAcquired = true;
+            }
+
+            return path switch
+            {
+                "/prompt" => new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent("{\"prompt_id\":\"abc-123\"}", Encoding.UTF8, "application/json"),
+                },
+                "/queue" => new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent(queueReads++ == 0
+                        ? "{\"queue_running\":[[0,\"abc-123\",{}, {\"client_id\":\"client\"},[]]],\"queue_pending\":[]}"
+                        : "{\"queue_running\":[],\"queue_pending\":[]}", Encoding.UTF8, "application/json"),
+                },
+                "/interrupt" => new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent("{}", Encoding.UTF8, "application/json"),
+                },
+                _ => new HttpResponseMessage(HttpStatusCode.NotFound),
+            };
         })), server.BaseUrl);
         await using var harness = new Harness(providerFactory: (files, leaseFactory) =>
         {
             store = new MediaTaskStore(files);
             return new ComfyUiMediaProvider(client, store, files, leaseFactory);
         });
+        automation = harness.Automation;
         harness.CreateProject("project-a");
         harness.AllowMedia();
         var started = await harness.Tools.StartMediaGenerationAsync(
@@ -306,9 +411,14 @@ public sealed class ExternalMediaServiceTests
         await Task.Delay(100, TestContext.Current.CancellationToken);
 
         Assert.Equal(ExternalTaskStatus.Canceled, canceled.Status);
+        Assert.True(remoteLeaseAcquired);
+        Assert.Equal(
+            ["GET /queue", "POST /interrupt", "GET /queue"],
+            requests.TakeLast(3).ToArray());
         var mediaTask = Assert.Single(await store!.ListAsync());
         Assert.NotEqual(MediaTaskStatus.Done, mediaTask.Status);
         Assert.Empty(mediaTask.OutputPaths);
+        Assert.Equal("confirmed", mediaTask.Params["remoteCancellation"]);
     }
 
     [Fact]
@@ -397,6 +507,15 @@ public sealed class ExternalMediaServiceTests
                 return Task.CompletedTask;
             });
         tools = harness.Tools;
+        harness.Provider.CancelHandler = async (_, _) =>
+        {
+            harness.Provider.CancelSawOutputs = File.Exists(Path.Combine(
+                harness.ProjectDirectory("project-a"), "assets", "generated.png"));
+            using var lease = await harness.Automation.AcquireAgentRunLockAsync(TestContext.Current.CancellationToken)
+                .WaitAsync(TimeSpan.FromSeconds(1), TestContext.Current.CancellationToken);
+            harness.Provider.CancelAcquiredLease = true;
+            return ComfyUiCancellationResult.AlreadyCompleted;
+        };
         harness.CreateProject("project-a");
         harness.AllowMedia();
         var started = await harness.Tools.StartMediaGenerationAsync(
@@ -410,9 +529,16 @@ public sealed class ExternalMediaServiceTests
             TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken));
 
         Assert.Equal(ExternalTaskStatus.Canceled, canceled.Status);
+        Assert.NotNull(canceled.CompletedUtc);
+        Assert.Equal("", canceled.Output);
+        Assert.Null(canceled.MediaTaskId);
+        Assert.Equal(1, harness.Provider.CancelCalls);
+        Assert.True(harness.Provider.CancelSawOutputs);
+        Assert.True(harness.Provider.CancelAcquiredLease);
         var mediaTask = Assert.Single(await new MediaTaskStore(harness.Files("project-a")).ListAsync());
         Assert.NotEqual(MediaTaskStatus.Done, mediaTask.Status);
         Assert.Empty(mediaTask.OutputPaths);
+        Assert.Equal("already_completed", mediaTask.Params["remoteCancellation"]);
         Assert.False(File.Exists(Path.Combine(harness.ProjectDirectory("project-a"), "assets", "generated.png")));
     }
 
@@ -458,17 +584,31 @@ public sealed class ExternalMediaServiceTests
         public Task<IReadOnlyList<ExternalTask>> ListAsync(CancellationToken ct = default) => _inner.ListAsync(ct);
     }
 
-    private sealed class FakeMediaProvider : IMediaProvider, IMediaInputProvider
+    private sealed class FakeMediaProvider : IMediaProvider, IMediaInputProvider, IMediaProviderCancellation
     {
         public int SubmitCalls { get; private set; }
         public int DownloadCalls { get; private set; }
         public int UploadCalls { get; private set; }
+        public int CancelCalls { get; private set; }
+        public bool CancelSawOutputs { get; set; }
+        public bool CancelAcquiredLease { get; set; }
+        public bool CancelTokenStartedCanceled { get; private set; }
+        public bool CancelTokenCanceled { get; set; }
         public List<string> Events { get; } = [];
         public MediaTaskType SubmittedType { get; private set; }
         public string SubmittedPrompt { get; private set; } = "";
         public string WorkflowJson { get; private set; } = "";
         public TaskCompletionSource DownloadStarted { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public Func<MediaTask, IWorkspaceFiles, CancellationToken, Task<IReadOnlyList<string>>>? DownloadHandler { get; set; }
+        public Func<MediaTask, CancellationToken, Task<ComfyUiCancellationResult>>? CancelHandler { get; set; }
+
+        public Task<ComfyUiCancellationResult> CancelAsync(MediaTask task, CancellationToken ct = default)
+        {
+            CancelCalls++;
+            Events.Add("cancel");
+            CancelTokenStartedCanceled = ct.IsCancellationRequested;
+            return CancelHandler?.Invoke(task, ct) ?? Task.FromResult(ComfyUiCancellationResult.Confirmed);
+        }
 
         public Task<string> UploadInputAsync(string absolutePath, CancellationToken ct = default)
         {

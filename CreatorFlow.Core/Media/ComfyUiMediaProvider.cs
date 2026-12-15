@@ -9,7 +9,7 @@ namespace CreatorFlow.Core.Media;
 /// Coordinates a ComfyUI generation: submit workflow, listen to WebSocket
 /// progress, and download resulting assets into the project's <c>assets/</c>.
 /// </summary>
-public sealed class ComfyUiMediaProvider : IMediaProvider, IMediaInputProvider, IMediaProviderListener
+public sealed class ComfyUiMediaProvider : IMediaProvider, IMediaInputProvider, IMediaProviderListener, IMediaProviderCancellation
 {
     private static readonly IDisposable NoopLease = new NoopDisposable();
     private readonly ComfyUiClient _client;
@@ -87,6 +87,15 @@ public sealed class ComfyUiMediaProvider : IMediaProvider, IMediaInputProvider, 
             }
             throw;
         }
+    }
+
+    /// <inheritdoc />
+    public Task<ComfyUiCancellationResult> CancelAsync(MediaTask task, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(task);
+        return string.IsNullOrWhiteSpace(task.PromptId)
+            ? Task.FromResult(ComfyUiCancellationResult.AlreadyCompleted)
+            : _client.CancelPromptAsync(task.PromptId, ct);
     }
 
     /// <inheritdoc />

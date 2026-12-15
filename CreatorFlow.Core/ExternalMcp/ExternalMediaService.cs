@@ -27,6 +27,7 @@ public sealed class ExternalMediaService
         ".png", ".jpg", ".jpeg", ".webp", ".bmp",
     };
     private static readonly TimeSpan PollInterval = TimeSpan.FromMilliseconds(200);
+    private static readonly TimeSpan RemoteCancellationTimeout = TimeSpan.FromSeconds(10);
     private static readonly HttpClient ProviderHttpClient = new();
     private readonly AppSettings _settings;
     private readonly ExternalMediaProviderFactory _providerFactory;
@@ -181,7 +182,7 @@ public sealed class ExternalMediaService
                 MediaTaskId = mediaTask.Id,
             };
             context.RegisterCancellationFinalizer(
-                _ => CompensateFailedGenerationAsync(context, store, mediaTask));
+                _ => CompensateCanceledGenerationAsync(context, provider, store, mediaTask));
             completed = true;
             return result;
         }
@@ -197,10 +198,48 @@ public sealed class ExternalMediaService
                 finally
                 {
                     if (store is not null && mediaTask is not null)
-                        await CompensateFailedGenerationAsync(context, store, mediaTask).ConfigureAwait(false);
+                    {
+                        if (cancellationToken.IsCancellationRequested)
+                        {
+                            await CompensateCanceledGenerationAsync(context, provider!, store, mediaTask)
+                                .ConfigureAwait(false);
+                        }
+                        else
+                        {
+                            await CompensateFailedGenerationAsync(context, store, mediaTask).ConfigureAwait(false);
+                        }
+                    }
                 }
             }
         }
+    }
+
+    private static async Task CompensateCanceledGenerationAsync(
+        ExternalTaskExecutionContext context,
+        IMediaProvider provider,
+        MediaTaskStore store,
+        MediaTask task)
+    {
+        var remoteCancellation = "failed";
+        if (provider is IMediaProviderCancellation cancellation)
+        {
+            try
+            {
+                using var timeout = new CancellationTokenSource(RemoteCancellationTimeout);
+                var result = await cancellation.CancelAsync(task, timeout.Token)
+                    .WaitAsync(RemoteCancellationTimeout, CancellationToken.None).ConfigureAwait(false);
+                remoteCancellation = result == ComfyUiCancellationResult.Confirmed
+                    ? "confirmed"
+                    : "already_completed";
+            }
+            catch (Exception)
+            {
+                // Remote cancellation is best-effort; local compensation must still complete.
+            }
+        }
+
+        task.Params["remoteCancellation"] = remoteCancellation;
+        await CompensateFailedGenerationAsync(context, store, task).ConfigureAwait(false);
     }
 
     private static async Task CompensateFailedGenerationAsync(
@@ -217,6 +256,8 @@ public sealed class ExternalMediaService
         latest.Status = MediaTaskStatus.Error;
         latest.ErrorMessage = "Media generation did not complete.";
         latest.OutputPaths = [];
+        if (task.Params.TryGetValue("remoteCancellation", out var remoteCancellation))
+            latest.Params["remoteCancellation"] = remoteCancellation;
         await store.SaveAsync(latest).ConfigureAwait(false);
         task.Status = MediaTaskStatus.Error;
         task.ErrorMessage = latest.ErrorMessage;
