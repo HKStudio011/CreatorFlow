@@ -1,0 +1,19 @@
+{
+    "programs": [
+
+    ],
+    "stream_groups": [
+
+    ],
+    "streams": [
+        {
+            "codec_name": "png",
+            "codec_type": "video",
+            "width": 1024,
+            "height": 1024
+        }
+    ],
+    "format": {
+        "size": "2722763"
+    }
+}

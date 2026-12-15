@@ -1,0 +1,21 @@
+{
+  "cleanupConfirmed": true,
+  "hostStopped": true,
+  "checks": [
+    {
+      "promptId": "884f8f89-4bda-4f7e-9b76-6bb39d9da8fd",
+      "required": false,
+      "confirmed": true
+    },
+    {
+      "promptId": "af0168cf-b84f-4a5f-b9bd-676c77316f04",
+      "required": false,
+      "confirmed": true
+    },
+    {
+      "promptId": "585c0530-a11b-4f1a-8ebc-4bd4428f8cb2",
+      "required": false,
+      "confirmed": true
+    }
+  ]
+}

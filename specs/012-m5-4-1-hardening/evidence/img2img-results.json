@@ -1,0 +1,15 @@
+{
+  "status": "pass",
+  "reason": "Real img2img produced a new ffprobe-readable PNG with a different hash and correct MediaTaskId/output linkage.",
+  "provider": "real-configured-comfyui",
+  "workflow": "img2img",
+  "inputEvidence": "specs/011-m5-4-mcp-server/evidence/media-generated.png",
+  "inputSha256": "1428eba0b7a5fb47180d83be36ea95bbe0b499ee8dd693ff589ae8910e731224",
+  "outputEvidence": "img2img-generated.png",
+  "outputSha256": "ba7b014bd472a7d74f415051d3019f2ce754e65eb32e5410c47e16c1d20c4017",
+  "differentHash": true,
+  "ffprobeReadable": true,
+  "mediaTaskOutputLinked": true,
+  "outputPath": "assets/CreatorFlow_Qwen21_00003_.png",
+  "fakeProviderUsed": false
+}

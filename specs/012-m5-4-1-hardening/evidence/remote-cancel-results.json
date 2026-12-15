@@ -1,0 +1,10 @@
+{
+  "status": "pass",
+  "reason": "Owned pending prompt disappeared from /queue; external canceled with CompletedUtc; remoteCancellation=confirmed; no published output.",
+  "provider": "real-configured-comfyui",
+  "workflow": "text2img",
+  "attempts": 1,
+  "alreadyCompletedAttempts": 0,
+  "maxAttempts": 3,
+  "fakeProviderUsed": false
+}

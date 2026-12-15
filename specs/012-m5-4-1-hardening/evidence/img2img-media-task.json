@@ -1,0 +1,17 @@
+{
+  "id": "9d2ff48f375e4fec9ba6cf9ea21f5172",
+  "type": "imageToImage",
+  "taskStatus": "done",
+  "prompt": "Hardening img2img: transform the source into a vivid geometric sunset while retaining its main composition",
+  "workflow": "img2img",
+  "promptId": "585c0530-a11b-4f1a-8ebc-4bd4428f8cb2",
+  "outputPaths": [
+    "assets/CreatorFlow_Qwen21_00003_.png"
+  ],
+  "remoteCancellation": null,
+  "inputAssetPath": "assets/hardening-input.png",
+  "progressValue": null,
+  "progressMax": null,
+  "createdUtc": "2026-12-15T06:50:44.2569886Z",
+  "updatedUtc": "2026-12-15T06:50:44.5950747Z"
+}

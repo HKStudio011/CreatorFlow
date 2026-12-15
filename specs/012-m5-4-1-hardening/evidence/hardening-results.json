@@ -1,0 +1,27 @@
+{
+  "artifactKind": "m5-4-1-hardening-results",
+  "status": "pass",
+  "remoteCancel": "pass",
+  "remoteCancelReason": "Owned pending prompt disappeared from /queue; external canceled with CompletedUtc; remoteCancellation=confirmed; no published output.",
+  "img2img": "pass",
+  "img2imgReason": "Real img2img produced a new ffprobe-readable PNG with a different hash and correct MediaTaskId/output linkage.",
+  "text2video": "needs-validation-models",
+  "text2videoMissingModels": [
+    "wan2.1_t2v_1.3B_bf16.safetensors",
+    "umt5_xxl_fp8_e4m3fn_scaled.safetensors",
+    "wan_2.1_vae.safetensors"
+  ],
+  "img2video": "needs-validation-models",
+  "img2videoMissingModels": [
+    "wan2.1_i2v_480p_14B_bf16.safetensors",
+    "umt5_xxl_fp8_e4m3fn_scaled.safetensors",
+    "wan_2.1_vae.safetensors",
+    "clip_vision_h.safetensors"
+  ],
+  "videoWorkflowsSubmitted": 0,
+  "modelsInstalled": 0,
+  "cleanupConfirmed": true,
+  "hostStopped": true,
+  "priorStagesRerun": false,
+  "fakeProviderUsed": false
+}

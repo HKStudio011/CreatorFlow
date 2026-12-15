@@ -1,0 +1,17 @@
+{
+  "id": "d659d4923e8a41e8ae459e79109c9310",
+  "projectName": "stage-hardening",
+  "type": "media",
+  "taskStatus": "canceled",
+  "createdUtc": "2026-12-15T06:50:43.3725126Z",
+  "startedUtc": "2026-12-15T06:50:43.3761722Z",
+  "completedUtc": "2026-12-15T06:50:43.5229915Z",
+  "progress": 0.1,
+  "output": "",
+  "hasError": false,
+  "failureReason": "canceled",
+  "mediaTaskId": null,
+  "cancellationRequested": true,
+  "clientIdHashPrefix": "bd8b3117301f",
+  "clientIp": "127.0.0.1"
+}

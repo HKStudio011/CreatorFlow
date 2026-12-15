@@ -1,0 +1,11 @@
+{
+  "workspace": "\u003Ctemporary-outside-repo\u003E",
+  "settings": "\u003Ctemporary-outside-repo\u003E",
+  "token": "\u003Credacted\u003E",
+  "comfyUiUrl": "\u003Cconfigured-local-url-redacted\u003E",
+  "ffprobe": "\u003Cconfigured\u003E",
+  "loopbackPort": 53412,
+  "projectName": "stage-hardening",
+  "generatedInput": "specs/011-m5-4-mcp-server/evidence/media-generated.png (read-only)",
+  "priorEvidenceWritten": false
+}

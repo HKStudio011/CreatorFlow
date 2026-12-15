@@ -1,9 +1,10 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory = $true)]
-    [ValidateSet("Network", "ProjectAgent", "MediaTimeline", "ExternalMcp")]
+    [ValidateSet("Network", "ProjectAgent", "MediaTimeline", "ExternalMcp", "Hardening")]
     [string]$Stage,
-    [string]$EvidenceRoot = ""
+    [Alias("EvidenceRoot")]
+    [string]$EvidenceDirectory = ""
 )
 
 Set-StrictMode -Version Latest
@@ -12,6 +13,7 @@ $PSNativeCommandUseErrorActionPreference = $false
 
 $specRoot = $PSScriptRoot
 $repoRoot = (Resolve-Path (Join-Path $specRoot "../..")).Path
+$EvidenceRoot = $EvidenceDirectory
 if ([string]::IsNullOrWhiteSpace($EvidenceRoot)) {
     $EvidenceRoot = Join-Path $specRoot "evidence"
 }
@@ -22,6 +24,7 @@ $script:networkExitCode = 1
 $script:projectAgentExitCode = 1
 $script:mediaTimelineExitCode = 1
 $script:externalMcpExitCode = 1
+$script:hardeningExitCode = 1
 
 function Write-JsonFile {
     param([string]$Path, [object]$Value, [int]$Depth = 8)
@@ -2754,15 +2757,890 @@ internal sealed class UnusedChatClient : IChatClient
     $script:externalMcpExitCode = $LASTEXITCODE
 }
 
+function Invoke-HardeningStage {
+    param([string]$TempRoot)
+
+    $projectRoot = Join-Path $TempRoot "hardening-harness"
+    $null = New-Item -ItemType Directory -Path $projectRoot -Force
+    $serverProject = Join-Path $repoRoot "CreatorFlow.McpServer/CreatorFlow.McpServer.csproj"
+    $serverProjectXml = [Security.SecurityElement]::Escape($serverProject)
+    $csproj = @"
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+  <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+    <ProjectReference Include="$serverProjectXml" />
+  </ItemGroup>
+</Project>
+"@
+    [IO.File]::WriteAllText((Join-Path $projectRoot "Acceptance.csproj"), $csproj, $utf8)
+
+    $program = @'
+using System.Diagnostics;
+using System.Globalization;
+using System.Net;
+using System.Net.Http.Headers;
+using System.Net.Http.Json;
+using System.Net.Sockets;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+using CreatorFlow.Core.Automations;
+using CreatorFlow.Core.ExternalMcp;
+using CreatorFlow.Core.Media;
+using CreatorFlow.Core.Workspace;
+using CreatorFlow.McpServer;
+using Microsoft.Extensions.AI;
+using ModelContextProtocol.Client;
+using ModelContextProtocol.Protocol;
+
+if (args.Length != 4)
+{
+    Console.Error.WriteLine("Hardening harness requires temporary-root, evidence-root, configured-settings, and generated-input arguments.");
+    return 2;
+}
+
+var tempRoot = Path.GetFullPath(args[0]);
+var evidenceRoot = Path.GetFullPath(args[1]);
+var configuredSettingsPath = Path.GetFullPath(args[2]);
+var generatedInputPath = Path.GetFullPath(args[3]);
+var settingsPath = Path.Combine(tempRoot, "settings", "settings.json");
+var workspaceRoot = Path.Combine(tempRoot, "workspaces");
+Directory.CreateDirectory(Path.GetDirectoryName(settingsPath)!);
+Directory.CreateDirectory(workspaceRoot);
+Directory.CreateDirectory(evidenceRoot);
+
+const string projectName = "stage-hardening";
+const string blockerProjectName = "stage-hardening-owned-blocker";
+var jsonOptions = new JsonSerializerOptions(JsonSerializerDefaults.Web)
+{
+    WriteIndented = true,
+    Converters = { new JsonStringEnumConverter(JsonNamingPolicy.CamelCase) },
+};
+var utf8 = new UTF8Encoding(false);
+var safeLog = new List<string>();
+var cancelAttempts = new List<object>();
+var cleanupChecks = new List<object>();
+var ownedPromptIds = new List<string>();
+var remoteCancelStatus = "not-run";
+var remoteCancelReason = "Not run.";
+var img2ImgStatus = "not-run";
+var img2ImgReason = "Not run.";
+var text2VideoStatus = "needs-validation-models";
+var img2VideoStatus = "needs-validation-models";
+var text2VideoMissing = Array.Empty<string>();
+var img2VideoMissing = Array.Empty<string>();
+var cleanupConfirmed = true;
+var hostStopped = false;
+var port = 0;
+var providerUrl = "";
+var host = (McpServerHost?)null;
+var client = (McpClient?)null;
+var transport = (HttpClientTransport?)null;
+var mcpHttp = (HttpClient?)null;
+using var providerHttp = new HttpClient { Timeout = TimeSpan.FromSeconds(20) };
+
+void Log(string message) => safeLog.Add($"{DateTime.UtcNow:O} {message}");
+
+async Task WriteJsonAsync(string name, object value) =>
+    await File.WriteAllTextAsync(
+        Path.Combine(evidenceRoot, name),
+        JsonSerializer.Serialize(value, jsonOptions) + Environment.NewLine,
+        utf8);
+
+try
+{
+    if (!File.Exists(generatedInputPath))
+        throw new FileNotFoundException("The existing generated PNG evidence is missing.");
+
+    var configured = AppSettings.Load(configuredSettingsPath);
+    providerUrl = configured.ComfyUiUrl;
+    var appSettings = AppSettings.Load(settingsPath);
+    appSettings.ComfyUiUrl = configured.ComfyUiUrl;
+    appSettings.FFprobePath = configured.FFprobePath;
+    appSettings.McpServers = [];
+    if (!IsLoopbackProvider(providerUrl))
+        throw new InvalidOperationException("Hardening acceptance requires a loopback ComfyUI provider.");
+
+    var preflightQueue = await GetQueueSnapshotAsync(providerHttp, providerUrl, CancellationToken.None);
+    await WriteJsonAsync("remote-queue-preflight.json", preflightQueue);
+    var providerQueueEmpty = preflightQueue.PendingPromptIds.Length == 0 && preflightQueue.RunningPromptIds.Length == 0;
+    Log($"Provider preflight completed; queueEmpty={providerQueueEmpty}.");
+
+    using var objectInfo = await providerHttp.GetFromJsonAsync<JsonDocument>(
+        providerUrl.TrimEnd('/') + "/object_info", CancellationToken.None)
+        ?? throw new JsonException("ComfyUI returned empty object information.");
+    var unetModels = GetModelOptions(objectInfo.RootElement, "UNETLoader", "unet_name");
+    var clipModels = GetModelOptions(objectInfo.RootElement, "CLIPLoader", "clip_name");
+    var vaeModels = GetModelOptions(objectInfo.RootElement, "VAELoader", "vae_name");
+    var clipVisionModels = GetModelOptions(objectInfo.RootElement, "CLIPVisionLoader", "clip_name");
+    var qwenMissing = MissingModels(
+        (unetModels, "qwen_image_2.1_int8_convrot.safetensors"),
+        (clipModels, "qwen3.5_9b_qwen_image_2.1_pe_t2i.int8_convrot.safetensors"),
+        (vaeModels, "qwen_image_2.1_vae_bf16.safetensors")).ToList();
+    foreach (var node in new[] { "TextEncodeQwenImage21", "LoadImage", "VAEEncode", "VAEDecode" })
+    {
+        if (!objectInfo.RootElement.TryGetProperty(node, out _)) qwenMissing.Add("node:" + node);
+    }
+    text2VideoMissing = MissingModels(
+        (unetModels, "wan2.1_t2v_1.3B_bf16.safetensors"),
+        (clipModels, "umt5_xxl_fp8_e4m3fn_scaled.safetensors"),
+        (vaeModels, "wan_2.1_vae.safetensors"));
+    var img2VideoMissingList = MissingModels(
+        (unetModels, "wan2.1_i2v_480p_14B_bf16.safetensors"),
+        (clipModels, "umt5_xxl_fp8_e4m3fn_scaled.safetensors"),
+        (vaeModels, "wan_2.1_vae.safetensors"),
+        (clipVisionModels, "clip_vision_h.safetensors")).ToList();
+    foreach (var node in new[] { "CLIPVisionLoader", "CLIPVisionEncode", "WanImageToVideo" })
+    {
+        if (!objectInfo.RootElement.TryGetProperty(node, out _)) img2VideoMissingList.Add("node:" + node);
+    }
+    img2VideoMissing = img2VideoMissingList.ToArray();
+    text2VideoStatus = text2VideoMissing.Length == 0 ? "needs-validation-not-exercised" : "needs-validation-models";
+    img2VideoStatus = img2VideoMissing.Length == 0 ? "needs-validation-not-exercised" : "needs-validation-models";
+    await WriteJsonAsync("model-inventory.json", new
+    {
+        artifactKind = "sanitized-comfyui-required-model-inventory",
+        source = "GET /object_info; required allowlisted values only",
+        qwen = new { available = qwenMissing.Count == 0, missing = qwenMissing },
+        text2video = new { status = text2VideoStatus, missing = text2VideoMissing },
+        img2video = new { status = img2VideoStatus, missing = img2VideoMissing },
+        videoWorkflowsSubmitted = 0,
+        modelsInstalled = 0,
+    });
+    Log($"Model inventory completed; qwenAvailable={qwenMissing.Count == 0}; text2video={text2VideoStatus}; img2video={img2VideoStatus}.");
+
+    if (!providerQueueEmpty)
+    {
+        remoteCancelStatus = img2ImgStatus = "needs-validation-provider-busy";
+        remoteCancelReason = img2ImgReason = "Provider queue was not empty at preflight; no prompt was submitted or interrupted.";
+        Log(remoteCancelReason);
+    }
+    else if (qwenMissing.Count > 0)
+    {
+        remoteCancelStatus = img2ImgStatus = "needs-validation-models";
+        remoteCancelReason = img2ImgReason = "Required Qwen models or nodes are absent; no image workflow was submitted.";
+        Log(remoteCancelReason);
+    }
+    else
+    {
+        var store = new McpServerSettingsStore(appSettings);
+        var projects = new ProjectStore(workspaceRoot);
+        await projects.CreateProjectAsync(projectName);
+        await projects.CreateProjectAsync(blockerProjectName);
+        var files = projects.OpenProject(projectName);
+        var blockerFiles = projects.OpenProject(blockerProjectName);
+        await using var automation = new AutomationManager(projects, new UnusedChatClient());
+        host = new McpServerHost(store, projects, automation, appSettings);
+        port = GetAvailablePort();
+        store.Save(new McpServerSettings
+        {
+            Enabled = true,
+            BindAddress = "127.0.0.1",
+            Port = port,
+            Projects =
+            [
+                new McpProjectPermission
+                {
+                    ProjectName = projectName,
+                    Read = true,
+                    Write = true,
+                    Media = true,
+                },
+                new McpProjectPermission
+                {
+                    ProjectName = blockerProjectName,
+                    Read = true,
+                    Write = true,
+                    Media = true,
+                },
+            ],
+            EnabledTools = ["start_media_generation", "get_task_status", "cancel_task"],
+        });
+        var token = store.Get().Token;
+        var endpoint = await host.StartAsync()
+            ?? throw new InvalidOperationException("Hardening host did not start.");
+        mcpHttp = new HttpClient { Timeout = TimeSpan.FromSeconds(60) };
+        transport = new HttpClientTransport(new HttpClientTransportOptions
+        {
+            Endpoint = new Uri(endpoint.Url),
+            TransportMode = HttpTransportMode.StreamableHttp,
+            ConnectionTimeout = TimeSpan.FromSeconds(10),
+            AdditionalHeaders = new Dictionary<string, string> { ["Authorization"] = $"Bearer {token}" },
+        }, mcpHttp, loggerFactory: null, ownsHttpClient: false);
+        using var connectTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        client = await McpClient.CreateAsync(transport, cancellationToken: connectTimeout.Token);
+        var mediaStore = new MediaTaskStore(files);
+        var blockerMediaStore = new MediaTaskStore(blockerFiles);
+        Log("Hardening loopback host started with real configured ComfyUI; safe cleanup is ready.");
+
+        for (var attempt = 1; attempt <= 3; attempt++)
+        {
+            var prompt = $"Hardening remote cancellation attempt {attempt}: a detailed geometric landscape";
+            var blockerPrompt = $"Hardening owned blocker {attempt}: a detailed geometric city";
+            var assetsBefore = PublishedAssets(files.RootDirectory);
+            ExternalTask? external = null;
+            MediaTask? media = null;
+            ExternalTask? blockerExternal = null;
+            MediaTask? blockerMedia = null;
+            string? blockerExternalTaskId = null;
+            QueueSnapshot? before = null;
+            QueueSnapshot? after = null;
+            var newPublishedAssets = Array.Empty<string>();
+            var attemptStatus = "fail";
+            var attemptReason = "Not completed.";
+            var blockerCleanupConfirmed = true;
+            try
+            {
+                Log($"Starting harness-owned running blocker for attempt {attempt}; no unrelated prompt is present.");
+                var blockerStarted = await CallCheckedToolAsync(client, "start_media_generation", new Dictionary<string, object?>
+                {
+                    ["projectName"] = blockerProjectName,
+                    ["kind"] = "image",
+                    ["workflowId"] = "text2img",
+                    ["prompt"] = blockerPrompt,
+                });
+                blockerExternalTaskId = ParseTaskId(Text(blockerStarted));
+                blockerMedia = await WaitForMediaTaskAsync(blockerMediaStore, blockerPrompt, TimeSpan.FromSeconds(60));
+                ownedPromptIds.Add(blockerMedia.PromptId!);
+                await WaitForPromptRunningAsync(providerHttp, providerUrl, blockerMedia.PromptId!, TimeSpan.FromSeconds(30));
+
+                Log($"Submitting real text2img cancellation attempt {attempt} behind the owned blocker.");
+                var started = await CallCheckedToolAsync(client, "start_media_generation", new Dictionary<string, object?>
+                {
+                    ["projectName"] = projectName,
+                    ["kind"] = "image",
+                    ["workflowId"] = "text2img",
+                    ["prompt"] = prompt,
+                });
+                var externalTaskId = ParseTaskId(Text(started));
+                media = await WaitForMediaTaskAsync(mediaStore, prompt, TimeSpan.FromSeconds(60));
+                ownedPromptIds.Add(media.PromptId!);
+                before = await GetQueueSnapshotAsync(providerHttp, providerUrl, CancellationToken.None);
+                Log($"Calling cancel_task for attempt {attempt}; ownedPromptPresent={before.Contains(media.PromptId!)}; pending={before.PendingPromptIds.Contains(media.PromptId!, StringComparer.Ordinal)}.");
+                await CallCheckedToolAsync(client, "cancel_task", new Dictionary<string, object?>
+                {
+                    ["projectName"] = projectName,
+                    ["taskId"] = externalTaskId,
+                });
+                external = await GetTaskAsync(client, projectName, externalTaskId, CancellationToken.None);
+                after = await GetQueueSnapshotAsync(providerHttp, providerUrl, CancellationToken.None);
+                media = await mediaStore.LoadAsync(media.Id);
+                newPublishedAssets = PublishedAssets(files.RootDirectory).Except(assetsBefore, StringComparer.OrdinalIgnoreCase).ToArray();
+                var remoteCancellation = RemoteCancellation(media);
+                var noPublishedOutput = media.OutputPaths.Count == 0 && newPublishedAssets.Length == 0 &&
+                    (string.IsNullOrWhiteSpace(external.Output) || external.Output == "[]");
+                if (remoteCancellation == "already_completed" || (!before.Contains(media.PromptId!) && external.Status == ExternalTaskStatus.Done))
+                {
+                    attemptStatus = "already_completed";
+                    attemptReason = "Prompt completed before remote cancellation could be confirmed; this attempt is not a PASS.";
+                    remoteCancelStatus = attempt == 3 ? "needs-validation" : "retry";
+                    remoteCancelReason = attemptReason;
+                }
+                else
+                {
+                    var passed = before.Contains(media.PromptId!) && !after.Contains(media.PromptId!) &&
+                        external.Status == ExternalTaskStatus.Canceled && external.CompletedUtc is not null &&
+                        remoteCancellation == "confirmed" && noPublishedOutput;
+                    attemptStatus = passed ? "pass" : "fail";
+                    attemptReason = passed
+                        ? "Owned pending prompt disappeared from /queue; external canceled with CompletedUtc; remoteCancellation=confirmed; no published output."
+                        : $"Cancellation assertion failed (queueBefore={before.Contains(media.PromptId!)}, queueAfter={after.Contains(media.PromptId!)}, external={external.Status}, completed={external.CompletedUtc is not null}, remote={remoteCancellation ?? "missing"}, noOutput={noPublishedOutput}).";
+                    remoteCancelStatus = attemptStatus;
+                    remoteCancelReason = attemptReason;
+                }
+            }
+            catch (Exception error)
+            {
+                attemptStatus = remoteCancelStatus = "fail";
+                attemptReason = remoteCancelReason = $"Remote-cancel attempt aborted ({error.GetType().Name}); raw provider error suppressed.";
+                Log(attemptReason);
+            }
+
+            if (blockerMedia is not null && blockerExternalTaskId is not null)
+            {
+                try
+                {
+                    await CallCheckedToolAsync(client, "cancel_task", new Dictionary<string, object?>
+                    {
+                        ["projectName"] = blockerProjectName,
+                        ["taskId"] = blockerExternalTaskId,
+                    });
+                    blockerExternal = await GetTaskAsync(client, blockerProjectName, blockerExternalTaskId, CancellationToken.None);
+                    blockerMedia = await blockerMediaStore.LoadAsync(blockerMedia.Id);
+                    blockerCleanupConfirmed = await WaitForPromptAbsenceAsync(
+                        providerHttp, providerUrl, blockerMedia.PromptId!, TimeSpan.FromSeconds(10));
+                    if (!blockerCleanupConfirmed)
+                    {
+                        try
+                        {
+                            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+                            await new ComfyUiClient(providerHttp, providerUrl).CancelPromptAsync(blockerMedia.PromptId!, timeout.Token);
+                        }
+                        catch (InvalidOperationException)
+                        {
+                            // A running interrupt can be asynchronous; the bounded queue re-read below is authoritative.
+                        }
+                        blockerCleanupConfirmed = await WaitForPromptAbsenceAsync(
+                            providerHttp, providerUrl, blockerMedia.PromptId!, TimeSpan.FromSeconds(10));
+                    }
+                }
+                catch (Exception error)
+                {
+                    blockerCleanupConfirmed = false;
+                    Log($"Owned-blocker cleanup failed ({error.GetType().Name}); raw provider error suppressed.");
+                }
+            }
+            if (!blockerCleanupConfirmed && attemptStatus == "pass")
+            {
+                attemptStatus = remoteCancelStatus = "fail";
+                attemptReason = remoteCancelReason = "The harness-owned blocker could not be removed from /queue.";
+            }
+
+            cancelAttempts.Add(new
+            {
+                attempt,
+                status = attemptStatus,
+                reason = attemptReason,
+                queueBefore = before,
+                queueAfter = after,
+                externalTask = TaskEvidence(external),
+                mediaTask = MediaTaskEvidence(media),
+                newPublishedAssets,
+                ownedBlocker = new
+                {
+                    projectName = blockerProjectName,
+                    externalTask = TaskEvidence(blockerExternal),
+                    mediaTask = MediaTaskEvidence(blockerMedia),
+                    cleanupConfirmed = blockerCleanupConfirmed,
+                },
+            });
+            await WriteJsonAsync("remote-cancel-attempts.json", cancelAttempts);
+            if (before is not null) await WriteJsonAsync("remote-cancel-queue-before.json", before);
+            if (after is not null) await WriteJsonAsync("remote-cancel-queue-after.json", after);
+            await WriteJsonAsync("remote-cancel-external-task.json", TaskEvidence(external));
+            await WriteJsonAsync("remote-cancel-media-task.json", MediaTaskEvidence(media));
+            Log($"Remote-cancel attempt {attempt} finished; status={attemptStatus}; blockerRemoved={blockerCleanupConfirmed}.");
+            if (remoteCancelStatus is "pass" or "fail") break;
+            if (attempt == 3 && remoteCancelStatus == "retry")
+            {
+                remoteCancelStatus = "needs-validation";
+                remoteCancelReason = "All three prompts completed before remote cancellation could be confirmed.";
+            }
+        }
+
+        if (remoteCancelStatus != "fail")
+        {
+            try
+            {
+                await files.MkdirAsync("assets");
+                const string inputAssetPath = "assets/hardening-input.png";
+                var inputAbsolute = WorkspacePaths.ResolveWithin(files.RootDirectory, inputAssetPath);
+                File.Copy(generatedInputPath, inputAbsolute, overwrite: true);
+                var inputHash = Sha256(inputAbsolute);
+                var prompt = "Hardening img2img: transform the source into a vivid geometric sunset while retaining its main composition";
+                Log("Submitting real img2img from the existing generated PNG.");
+                var started = await CallCheckedToolAsync(client, "start_media_generation", new Dictionary<string, object?>
+                {
+                    ["projectName"] = projectName,
+                    ["kind"] = "image",
+                    ["workflowId"] = "img2img",
+                    ["prompt"] = prompt,
+                    ["inputAssetPath"] = inputAssetPath,
+                });
+                var externalTaskId = ParseTaskId(Text(started));
+                var submittedMedia = await WaitForMediaTaskAsync(mediaStore, prompt, TimeSpan.FromSeconds(60));
+                ownedPromptIds.Add(submittedMedia.PromptId!);
+                var external = await WaitForTaskAsync(client, projectName, externalTaskId, TimeSpan.FromSeconds(900));
+                var media = !string.IsNullOrWhiteSpace(external.MediaTaskId)
+                    ? await mediaStore.LoadAsync(external.MediaTaskId)
+                    : await mediaStore.LoadAsync(submittedMedia.Id);
+                await WriteJsonAsync("img2img-external-task.json", TaskEvidence(external));
+                await WriteJsonAsync("img2img-media-task.json", MediaTaskEvidence(media));
+                if (external.Status != ExternalTaskStatus.Done || media.Status != MediaTaskStatus.Done || media.OutputPaths.Count != 1)
+                    throw new InvalidOperationException("Real img2img did not produce exactly one completed output.");
+                var outputPath = media.OutputPaths[0];
+                var outputAbsolute = WorkspacePaths.ResolveWithin(files.RootDirectory, outputPath);
+                if (!File.Exists(outputAbsolute) || new FileInfo(outputAbsolute).Length == 0)
+                    throw new InvalidOperationException("Real img2img output is missing or empty.");
+                const string outputEvidenceName = "img2img-generated.png";
+                File.Copy(outputAbsolute, Path.Combine(evidenceRoot, outputEvidenceName), overwrite: true);
+                var outputHash = Sha256(outputAbsolute);
+                var probeText = await ProbeJsonAsync(appSettings.FFprobePath, evidenceRoot, outputEvidenceName);
+                await File.WriteAllTextAsync(Path.Combine(evidenceRoot, "img2img-ffprobe.json"), probeText, utf8);
+                using var probe = JsonDocument.Parse(probeText);
+                var imageStream = probe.RootElement.GetProperty("streams").EnumerateArray()
+                    .FirstOrDefault(stream => stream.GetProperty("codec_type").GetString() == "video");
+                var probeable = imageStream.ValueKind == JsonValueKind.Object &&
+                    imageStream.GetProperty("codec_name").GetString() == "png" &&
+                    imageStream.GetProperty("width").GetInt32() > 0 && imageStream.GetProperty("height").GetInt32() > 0;
+                var linked = external.MediaTaskId == media.Id && media.OutputPaths.Contains(outputPath, StringComparer.Ordinal);
+                var different = !string.Equals(inputHash, outputHash, StringComparison.OrdinalIgnoreCase);
+                img2ImgStatus = probeable && linked && different ? "pass" : "fail";
+                img2ImgReason = img2ImgStatus == "pass"
+                    ? "Real img2img produced a new ffprobe-readable PNG with a different hash and correct MediaTaskId/output linkage."
+                    : $"Img2img assertion failed (probeable={probeable}, linked={linked}, differentHash={different}).";
+                await WriteJsonAsync("img2img-results.json", new
+                {
+                    status = img2ImgStatus,
+                    reason = img2ImgReason,
+                    provider = "real-configured-comfyui",
+                    workflow = "img2img",
+                    inputEvidence = "specs/011-m5-4-mcp-server/evidence/media-generated.png",
+                    inputSha256 = inputHash,
+                    outputEvidence = outputEvidenceName,
+                    outputSha256 = outputHash,
+                    differentHash = different,
+                    ffprobeReadable = probeable,
+                    mediaTaskOutputLinked = linked,
+                    outputPath,
+                    fakeProviderUsed = false,
+                });
+            }
+            catch (Exception error)
+            {
+                img2ImgStatus = "fail";
+                img2ImgReason = $"Real img2img aborted ({error.GetType().Name}); raw provider/process error suppressed.";
+                await WriteJsonAsync("img2img-results.json", new
+                {
+                    status = img2ImgStatus,
+                    reason = img2ImgReason,
+                    provider = "real-configured-comfyui",
+                    workflow = "img2img",
+                    fakeProviderUsed = false,
+                });
+            }
+            Log($"Real img2img finished; status={img2ImgStatus}.");
+        }
+        else
+        {
+            img2ImgStatus = "fail";
+            img2ImgReason = "Skipped because remote-cancel cleanup did not establish a safe provider state.";
+            await WriteJsonAsync("img2img-results.json", new { status = img2ImgStatus, reason = img2ImgReason, fakeProviderUsed = false });
+        }
+    }
+}
+catch (Exception error)
+{
+    if (remoteCancelStatus is "not-run" or "retry") remoteCancelStatus = "fail";
+    if (img2ImgStatus == "not-run") img2ImgStatus = "fail";
+    remoteCancelReason = remoteCancelStatus == "fail"
+        ? $"Hardening preflight/execution aborted ({error.GetType().Name}); raw exception suppressed."
+        : remoteCancelReason;
+    if (img2ImgStatus == "fail" && img2ImgReason == "Not run.") img2ImgReason = "Not reached after the hardening failure.";
+    Log($"Hardening harness aborted ({error.GetType().Name}); raw exception suppressed.");
+}
+finally
+{
+    if (!string.IsNullOrWhiteSpace(providerUrl))
+    {
+        var cleanupClient = new ComfyUiClient(providerHttp, providerUrl);
+        foreach (var promptId in ownedPromptIds.Distinct(StringComparer.Ordinal))
+        {
+            var required = false;
+            var confirmed = false;
+            try
+            {
+                var before = await GetQueueSnapshotAsync(providerHttp, providerUrl, CancellationToken.None);
+                required = before.Contains(promptId);
+                if (required)
+                {
+                    using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+                    await cleanupClient.CancelPromptAsync(promptId, timeout.Token);
+                }
+                var after = await GetQueueSnapshotAsync(providerHttp, providerUrl, CancellationToken.None);
+                confirmed = !after.Contains(promptId);
+            }
+            catch (Exception error)
+            {
+                Log($"Owned-prompt cleanup failed ({error.GetType().Name}); raw provider error suppressed.");
+            }
+            cleanupChecks.Add(new { promptId, required, confirmed });
+            cleanupConfirmed &= confirmed;
+            Log($"Owned-prompt cleanup checked; required={required}; confirmed={confirmed}.");
+        }
+    }
+
+    try
+    {
+        if (client is not null) await client.DisposeAsync();
+        if (transport is not null) await transport.DisposeAsync();
+    }
+    catch (Exception error)
+    {
+        cleanupConfirmed = false;
+        Log($"MCP client cleanup failed ({error.GetType().Name}); raw exception suppressed.");
+    }
+    mcpHttp?.Dispose();
+    if (host is not null)
+    {
+        try
+        {
+            await host.StopAsync();
+            hostStopped = true;
+            Log("Hardening host stopped.");
+        }
+        catch (Exception error)
+        {
+            cleanupConfirmed = false;
+            Log($"Hardening host stop failed ({error.GetType().Name}); raw exception suppressed.");
+        }
+        try
+        {
+            await host.DisposeAsync();
+            Log("Hardening temporary listener disposed.");
+        }
+        catch (Exception error)
+        {
+            cleanupConfirmed = false;
+            Log($"Hardening host disposal failed ({error.GetType().Name}); raw exception suppressed.");
+        }
+    }
+    else
+    {
+        hostStopped = true;
+    }
+}
+
+if (!cleanupConfirmed && remoteCancelStatus == "pass")
+{
+    remoteCancelStatus = "fail";
+    remoteCancelReason = "An owned prompt or host resource could not be cleaned up.";
+}
+var overallStatus = remoteCancelStatus == "fail" || img2ImgStatus == "fail" || !cleanupConfirmed || !hostStopped
+    ? "fail"
+    : remoteCancelStatus == "pass" && img2ImgStatus == "pass" ? "pass" : "needs-validation";
+await WriteJsonAsync("remote-cancel-results.json", new
+{
+    status = remoteCancelStatus,
+    reason = remoteCancelReason,
+    provider = "real-configured-comfyui",
+    workflow = "text2img",
+    attempts = cancelAttempts.Count,
+    alreadyCompletedAttempts = cancelAttempts.Count(attempt =>
+        attempt.GetType().GetProperty("status")?.GetValue(attempt)?.ToString() == "already_completed"),
+    maxAttempts = 3,
+    fakeProviderUsed = false,
+});
+await WriteJsonAsync("remote-cancel-cleanup.json", new { cleanupConfirmed, hostStopped, checks = cleanupChecks });
+await WriteJsonAsync("hardening-results.json", new
+{
+    artifactKind = "m5-4-1-hardening-results",
+    status = overallStatus,
+    remoteCancel = remoteCancelStatus,
+    remoteCancelReason,
+    img2img = img2ImgStatus,
+    img2imgReason = img2ImgReason,
+    text2video = text2VideoStatus,
+    text2videoMissingModels = text2VideoMissing,
+    img2video = img2VideoStatus,
+    img2videoMissingModels = img2VideoMissing,
+    videoWorkflowsSubmitted = 0,
+    modelsInstalled = 0,
+    cleanupConfirmed,
+    hostStopped,
+    priorStagesRerun = false,
+    fakeProviderUsed = false,
+});
+await WriteJsonAsync("settings.hardening.sanitized.json", new
+{
+    workspace = "<temporary-outside-repo>",
+    settings = "<temporary-outside-repo>",
+    token = "<redacted>",
+    comfyUiUrl = "<configured-local-url-redacted>",
+    ffprobe = "<configured>",
+    loopbackPort = port,
+    projectName,
+    generatedInput = "specs/011-m5-4-mcp-server/evidence/media-generated.png (read-only)",
+    priorEvidenceWritten = false,
+});
+await File.WriteAllLinesAsync(Path.Combine(evidenceRoot, "hardening-host.log"), safeLog, utf8);
+Console.WriteLine($"Hardening harness completed: {overallStatus}; remoteCancel={remoteCancelStatus}; img2img={img2ImgStatus}.");
+return overallStatus == "fail" ? 2 : 0;
+
+static string Text(CallToolResult result) =>
+    string.Join("\n", result.Content.OfType<TextContentBlock>().Select(block => block.Text));
+
+static string ParseTaskId(string json)
+{
+    using var document = JsonDocument.Parse(json);
+    return document.RootElement.GetProperty("taskId").GetString()
+        ?? throw new InvalidOperationException("Started task id was null.");
+}
+
+static async Task<CallToolResult> CallCheckedToolAsync(
+    McpClient client,
+    string tool,
+    IReadOnlyDictionary<string, object?> arguments)
+{
+    var result = await client.CallToolAsync(tool, arguments);
+    if (result.IsError == true) throw new InvalidOperationException($"MCP tool {tool} returned an error.");
+    return result;
+}
+
+static async Task<ExternalTask> GetTaskAsync(
+    McpClient client,
+    string projectName,
+    string taskId,
+    CancellationToken ct)
+{
+    var result = await CallCheckedToolAsync(client, "get_task_status", new Dictionary<string, object?>
+    {
+        ["projectName"] = projectName,
+        ["taskId"] = taskId,
+    });
+    return JsonSerializer.Deserialize<ExternalTask>(Text(result), JsonOptions())
+        ?? throw new InvalidOperationException("Task status response was empty.");
+}
+
+static async Task<ExternalTask> WaitForTaskAsync(
+    McpClient client,
+    string projectName,
+    string taskId,
+    TimeSpan timeout)
+{
+    using var deadline = new CancellationTokenSource(timeout);
+    while (true)
+    {
+        var task = await GetTaskAsync(client, projectName, taskId, deadline.Token);
+        if (task.Status is ExternalTaskStatus.Done or ExternalTaskStatus.Error or ExternalTaskStatus.Canceled)
+            return task;
+        await Task.Delay(1000, deadline.Token);
+    }
+}
+
+static async Task<MediaTask> WaitForMediaTaskAsync(MediaTaskStore store, string prompt, TimeSpan timeout)
+{
+    using var deadline = new CancellationTokenSource(timeout);
+    while (true)
+    {
+        var media = (await store.ListAsync()).FirstOrDefault(task =>
+            task.Prompt == prompt && !string.IsNullOrWhiteSpace(task.PromptId));
+        if (media is not null) return media;
+        await Task.Delay(50, deadline.Token);
+    }
+}
+
+static JsonSerializerOptions JsonOptions() => new(JsonSerializerDefaults.Web)
+{
+    Converters = { new JsonStringEnumConverter(JsonNamingPolicy.CamelCase) },
+};
+
+static async Task<QueueSnapshot> GetQueueSnapshotAsync(HttpClient http, string baseUrl, CancellationToken ct)
+{
+    using var queue = await http.GetFromJsonAsync<JsonDocument>(baseUrl.TrimEnd('/') + "/queue", ct)
+        ?? throw new JsonException("ComfyUI returned an empty queue response.");
+    return new QueueSnapshot(
+        DateTime.UtcNow,
+        PromptIds(queue.RootElement.GetProperty("queue_pending")),
+        PromptIds(queue.RootElement.GetProperty("queue_running")));
+}
+
+static async Task WaitForPromptRunningAsync(
+    HttpClient http,
+    string baseUrl,
+    string promptId,
+    TimeSpan timeout)
+{
+    using var deadline = new CancellationTokenSource(timeout);
+    while (true)
+    {
+        var queue = await GetQueueSnapshotAsync(http, baseUrl, deadline.Token);
+        if (queue.RunningPromptIds.Contains(promptId, StringComparer.Ordinal)) return;
+        await Task.Delay(50, deadline.Token);
+    }
+}
+
+static async Task<bool> WaitForPromptAbsenceAsync(
+    HttpClient http,
+    string baseUrl,
+    string promptId,
+    TimeSpan timeout)
+{
+    using var deadline = new CancellationTokenSource(timeout);
+    try
+    {
+        while (true)
+        {
+            var queue = await GetQueueSnapshotAsync(http, baseUrl, deadline.Token);
+            if (!queue.Contains(promptId)) return true;
+            await Task.Delay(100, deadline.Token);
+        }
+    }
+    catch (OperationCanceledException)
+    {
+        return false;
+    }
+}
+
+static string[] PromptIds(JsonElement entries) => entries.EnumerateArray()
+    .Select(entry => entry.GetArrayLength() > 1 && entry[1].ValueKind == JsonValueKind.String
+        ? entry[1].GetString() ?? ""
+        : "")
+    .Where(id => id.Length > 0)
+    .ToArray();
+
+static string[] GetModelOptions(JsonElement objectInfo, string node, string field)
+{
+    if (!objectInfo.TryGetProperty(node, out var definition) ||
+        !definition.GetProperty("input").GetProperty("required").TryGetProperty(field, out var values) ||
+        values.GetArrayLength() == 0 || values[0].ValueKind != JsonValueKind.Array)
+        return [];
+    return values[0].EnumerateArray().Select(value => value.GetString() ?? "").ToArray();
+}
+
+static string[] MissingModels(params (string[] Available, string Required)[] models) => models
+    .Where(model => !model.Available.Contains(model.Required, StringComparer.Ordinal))
+    .Select(model => model.Required)
+    .ToArray();
+
+static string[] PublishedAssets(string root)
+{
+    var assets = Path.Combine(root, "assets");
+    if (!Directory.Exists(assets)) return [];
+    return Directory.GetFiles(assets, "*", SearchOption.AllDirectories)
+        .Select(path => Path.GetRelativePath(root, path).Replace('\\', '/'))
+        .Where(path => !path.StartsWith("assets/.staging/", StringComparison.Ordinal))
+        .Order(StringComparer.OrdinalIgnoreCase)
+        .ToArray();
+}
+
+static string? RemoteCancellation(MediaTask task) => task.Params.TryGetValue("remoteCancellation", out var value)
+    ? value
+    : null;
+
+static object TaskEvidence(ExternalTask? task) => new
+{
+    id = task?.Id,
+    projectName = task?.ProjectName,
+    type = task?.Type,
+    taskStatus = task?.Status,
+    createdUtc = task?.CreatedUtc,
+    startedUtc = task?.StartedUtc,
+    completedUtc = task?.CompletedUtc,
+    progress = task?.Progress,
+    output = task?.Output,
+    hasError = !string.IsNullOrWhiteSpace(task?.Error),
+    failureReason = task?.FailureReason,
+    mediaTaskId = task?.MediaTaskId,
+    cancellationRequested = task?.CancellationRequested,
+    clientIdHashPrefix = task is not null && task.ClientIdHash.Length >= 12 ? task.ClientIdHash[..12] : "",
+    clientIp = task?.ClientIp,
+};
+
+static object MediaTaskEvidence(MediaTask? task)
+{
+    if (task is null) return new { id = (string?)null, taskStatus = (MediaTaskStatus?)null };
+    return new
+    {
+        id = task.Id,
+        type = task.Type,
+        taskStatus = task.Status,
+        prompt = task.Prompt,
+        workflow = task.Workflow,
+        promptId = task.PromptId,
+        outputPaths = task.OutputPaths,
+        remoteCancellation = RemoteCancellation(task),
+        inputAssetPath = task.Params.TryGetValue("inputAssetPath", out var input) ? input : null,
+        progressValue = task.ProgressValue,
+        progressMax = task.ProgressMax,
+        createdUtc = task.CreatedUtc,
+        updatedUtc = task.UpdatedUtc,
+    };
+}
+
+static string Sha256(string path) => Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(path))).ToLowerInvariant();
+
+static async Task<string> ProbeJsonAsync(string ffprobe, string workingDirectory, string fileName)
+{
+    var startInfo = new ProcessStartInfo(ffprobe)
+    {
+        UseShellExecute = false,
+        RedirectStandardOutput = true,
+        RedirectStandardError = true,
+        CreateNoWindow = true,
+        WorkingDirectory = workingDirectory,
+    };
+    foreach (var argument in new[]
+    {
+        "-v", "error", "-show_entries", "stream=codec_name,codec_type,width,height:format=size",
+        "-of", "json", fileName,
+    })
+    {
+        startInfo.ArgumentList.Add(argument);
+    }
+    var result = await new ProcessRunner().RunAsync(startInfo, CancellationToken.None);
+    if (result.ExitCode != 0) throw new InvalidOperationException("FFprobe failed to read the img2img output.");
+    return result.StandardOutput;
+}
+
+static bool IsLoopbackProvider(string baseUrl) =>
+    Uri.TryCreate(baseUrl, UriKind.Absolute, out var uri) && uri.IsLoopback;
+
+static int GetAvailablePort()
+{
+    var listener = new TcpListener(IPAddress.Loopback, 0);
+    listener.Start();
+    var port = ((IPEndPoint)listener.LocalEndpoint).Port;
+    listener.Stop();
+    return port;
+}
+
+internal sealed record QueueSnapshot(DateTime CapturedUtc, string[] PendingPromptIds, string[] RunningPromptIds)
+{
+    public bool Contains(string promptId) => PendingPromptIds.Contains(promptId, StringComparer.Ordinal) ||
+        RunningPromptIds.Contains(promptId, StringComparer.Ordinal);
+}
+
+internal sealed class UnusedChatClient : IChatClient
+{
+    public Task<ChatResponse> GetResponseAsync(
+        IEnumerable<ChatMessage> messages,
+        ChatOptions? options = null,
+        CancellationToken cancellationToken = default) => throw new NotSupportedException();
+
+    public IAsyncEnumerable<ChatResponseUpdate> GetStreamingResponseAsync(
+        IEnumerable<ChatMessage> messages,
+        ChatOptions? options = null,
+        CancellationToken cancellationToken = default) => throw new NotSupportedException();
+
+    public object? GetService(Type serviceType, object? serviceKey = null) => null;
+    public void Dispose() { }
+}
+'@
+    [IO.File]::WriteAllText((Join-Path $projectRoot "Program.cs"), $program, $utf8)
+
+    $configuredSettings = Join-Path $repoRoot "data/settings.json"
+    $generatedInput = Join-Path $repoRoot "specs/011-m5-4-mcp-server/evidence/media-generated.png"
+    if (-not (Test-Path -LiteralPath $configuredSettings)) {
+        throw "Configured ComfyUI settings are missing at data/settings.json."
+    }
+    if (-not (Test-Path -LiteralPath $generatedInput)) {
+        throw "Existing generated PNG evidence is missing from specs/011."
+    }
+    & dotnet run --project (Join-Path $projectRoot "Acceptance.csproj") --configuration Release -- $TempRoot $EvidenceRoot $configuredSettings $generatedInput
+    $script:hardeningExitCode = $LASTEXITCODE
+}
+
 function Test-ArtifactSecrets {
     param([string]$TempRoot)
 
     $findings = [Collections.Generic.List[object]]::new()
     $targets = [Collections.Generic.List[object]]::new()
     $targets.Add((Get-Item $PSCommandPath))
-    $reportPath = Join-Path $repoRoot ".superpowers/sdd/plan/task-10-report.md"
-    if (Test-Path -LiteralPath $reportPath) {
-        $targets.Add((Get-Item $reportPath))
+    foreach ($reportPath in @(
+        (Join-Path $repoRoot ".superpowers/sdd/plan/task-10-report.md"),
+        (Join-Path $repoRoot ".superpowers/sdd/plan/task-3-report.md")
+    )) {
+        if (Test-Path -LiteralPath $reportPath) {
+            $targets.Add((Get-Item $reportPath))
+        }
     }
     foreach ($file in Get-ChildItem -Path $EvidenceRoot -Recurse -File) {
         if ($file.Name -ne "secret-scan.json") { $targets.Add($file) }
@@ -2813,6 +3691,15 @@ function Test-ArtifactSecrets {
     $configuredSettingsPath = Join-Path $repoRoot "data/settings.json"
     if (Test-Path -LiteralPath $configuredSettingsPath) {
         $configuredSettings = [IO.File]::ReadAllText($configuredSettingsPath) | ConvertFrom-Json
+        foreach ($entry in @(
+            @{ Name = "configured-llmApiKey"; Property = "llmApiKey" },
+            @{ Name = "configured-comfyUiUrl"; Property = "comfyUiUrl" }
+        )) {
+            $property = $configuredSettings.PSObject.Properties[$entry.Property]
+            if ($null -ne $property -and $property.Value -is [string] -and $property.Value.Length -ge 8) {
+                $secrets.Add(@{ Kind = "raw-$($entry.Name)"; Value = $property.Value })
+            }
+        }
         $serversProperty = $configuredSettings.PSObject.Properties["mcpServers"]
         if ($null -ne $serversProperty) {
             foreach ($server in @($serversProperty.Value)) {
@@ -2858,7 +3745,7 @@ function Test-ArtifactSecrets {
         artifactKind = "secret-scan"
         generatedUtc = [DateTime]::UtcNow.ToString("O")
         status = if ($findings.Count -eq 0) { "pass" } else { "fail" }
-        methods = @("exact temporary token/TLS-password/LLM-key/ComfyUI-URL comparison", "exact configured+temporary external header/environment comparison", "private-key markers", "common provider-token patterns")
+        methods = @("exact temporary token/TLS-password/LLM-key/ComfyUI-URL comparison", "exact configured LLM-key/ComfyUI-URL and configured+temporary external header/environment comparison", "private-key markers", "common provider-token patterns")
         scannedArtifacts = @($scanned)
         findings = @($findings)
     }
@@ -3156,6 +4043,124 @@ try {
             }
             Write-Output "Stage D ExternalMcp status: $externalStatus"
             Write-Output "Checks: $externalPassedCount/$externalCheckCount; denied zero-outbound: $externalDeniedZero"
+        }
+
+        "Hardening" {
+            $expectedEvidenceRoot = [IO.Path]::GetFullPath((Join-Path $repoRoot "specs/012-m5-4-1-hardening/evidence"))
+            if (-not [string]::Equals($EvidenceRoot, $expectedEvidenceRoot, [StringComparison]::OrdinalIgnoreCase)) {
+                throw "Hardening requires -EvidenceDirectory specs/012-m5-4-1-hardening/evidence; 011 evidence is read-only."
+            }
+            $priorEvidenceRoot = Join-Path $specRoot "evidence"
+            $priorVerificationPath = Join-Path $priorEvidenceRoot "verification.json"
+            if (-not (Test-Path -LiteralPath $priorVerificationPath)) {
+                throw "011 verification.json is required for the not-exercised preflight."
+            }
+            $priorVerification = [IO.File]::ReadAllText($priorVerificationPath) | ConvertFrom-Json
+            $priorRemoteProperty = $priorVerification.finalMatrix.PSObject.Properties["remoteComfyUiCancellation"]
+            if ($null -eq $priorRemoteProperty -or $priorRemoteProperty.Value -ne "not-exercised") {
+                throw "011 evidence must record remoteComfyUiCancellation=not-exercised before Hardening."
+            }
+            $priorHashes = @{}
+            foreach ($file in Get-ChildItem -LiteralPath $priorEvidenceRoot -Recurse -File) {
+                $relative = [IO.Path]::GetRelativePath($priorEvidenceRoot, $file.FullName)
+                $priorHashes[$relative] = (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash
+            }
+
+            Invoke-HardeningStage -TempRoot $tempRoot
+            $resultsPath = Join-Path $EvidenceRoot "hardening-results.json"
+            if (-not (Test-Path -LiteralPath $resultsPath)) {
+                throw "Hardening results were not created."
+            }
+            $hardeningResults = [IO.File]::ReadAllText($resultsPath) | ConvertFrom-Json
+            $hardeningStatus = if ($script:hardeningExitCode -ne 0) { "fail" } else { $hardeningResults.status }
+            $cancelAttemptEvidence = @([IO.File]::ReadAllText((Join-Path $EvidenceRoot "remote-cancel-attempts.json")) | ConvertFrom-Json)
+            $runningInterruptFailures = @($cancelAttemptEvidence | Where-Object {
+                $_.ownedBlocker.mediaTask.remoteCancellation -eq "failed"
+            }).Count
+            $remainingValidation = [Collections.Generic.List[string]]::new()
+            if ($hardeningResults.remoteCancel -ne "pass") { $remainingValidation.Add("Real remote cancellation: $($hardeningResults.remoteCancel).") }
+            if ($hardeningResults.img2img -ne "pass") { $remainingValidation.Add("Real img2img: $($hardeningResults.img2img).") }
+            if ($hardeningResults.text2video -ne "pass") { $remainingValidation.Add("text2video: $($hardeningResults.text2video); required WAN models are not submitted or installed.") }
+            if ($hardeningResults.img2video -ne "pass") { $remainingValidation.Add("img2video: $($hardeningResults.img2video); required WAN/CLIP Vision models are not submitted or installed.") }
+            if ($runningInterruptFailures -gt 0) { $remainingValidation.Add("Real running /interrupt returned remoteCancellation=failed at immediate queue verification for $runningInterruptFailures owned blocker(s); bounded queue-aware cleanup later confirmed removal.") }
+            $verification = [pscustomobject]@{
+                schemaVersion = 1
+                task = "M5.4.1 Task 3"
+                stage = "Hardening"
+                generatedUtc = [DateTime]::UtcNow.ToString("O")
+                gitHead = (& git -C $repoRoot rev-parse HEAD).Trim()
+                overallStatus = if ($hardeningStatus -eq "pass") { "hardening-complete-with-model-validation" } elseif ($hardeningStatus -eq "needs-validation") { "hardening-needs-validation" } else { "hardening-failed" }
+                priorEvidence = [pscustomobject]@{
+                    path = "specs/011-m5-4-mcp-server/evidence"
+                    remoteComfyUiCancellation = "not-exercised"
+                    preservedBySha256 = $true
+                }
+                finalMatrix = [pscustomobject]@{
+                    network = $priorVerification.stages.network.status
+                    projectAgent = $priorVerification.stages.projectAgent.status
+                    mediaTimeline = $priorVerification.stages.mediaTimeline.status
+                    externalMcp = $priorVerification.stages.externalMcp.status
+                    realRemoteCancellation = $hardeningResults.remoteCancel
+                    realRunningInterrupt = if ($runningInterruptFailures -gt 0) { "failed-immediate-queue-verification" } else { "not-exercised" }
+                    realImg2Img = $hardeningResults.img2img
+                    text2video = $hardeningResults.text2video
+                    img2video = $hardeningResults.img2video
+                    secretScan = "pending"
+                }
+                evidence = [pscustomobject]@{
+                    hardeningResults = "hardening-results.json"
+                    remoteCancelResults = "remote-cancel-results.json"
+                    remoteCancelAttempts = "remote-cancel-attempts.json"
+                    remoteQueuePreflight = "remote-queue-preflight.json"
+                    remoteQueueBefore = "remote-cancel-queue-before.json"
+                    remoteQueueAfter = "remote-cancel-queue-after.json"
+                    remoteExternalTask = "remote-cancel-external-task.json"
+                    remoteMediaTask = "remote-cancel-media-task.json"
+                    remoteCleanup = "remote-cancel-cleanup.json"
+                    img2ImgResults = "img2img-results.json"
+                    img2ImgExternalTask = "img2img-external-task.json"
+                    img2ImgMediaTask = "img2img-media-task.json"
+                    img2ImgFfprobe = "img2img-ffprobe.json"
+                    modelInventory = "model-inventory.json"
+                    settings = "settings.hardening.sanitized.json"
+                    hostLog = "hardening-host.log"
+                    secretScan = "secret-scan.json"
+                }
+                remainingValidation = @($remainingValidation)
+                acceptanceCommitPendingAtGeneration = $true
+            }
+            if (Test-Path -LiteralPath (Join-Path $EvidenceRoot "img2img-generated.png")) {
+                $verification.evidence | Add-Member -NotePropertyName img2ImgGenerated -NotePropertyValue "img2img-generated.png"
+            }
+            if (Test-Path -LiteralPath (Join-Path $EvidenceRoot "remote-cancel-running-diagnostic.json")) {
+                $verification.evidence | Add-Member -NotePropertyName runningInterruptDiagnostic -NotePropertyValue "remote-cancel-running-diagnostic.json"
+                if ($runningInterruptFailures -eq 0) {
+                    $verification.remainingValidation = @($verification.remainingValidation) + "A separate real running /interrupt attempt failed immediate queue verification; later safe cleanup removed the owned prompt. See diagnostic."
+                }
+            }
+            Write-JsonFile -Path (Join-Path $EvidenceRoot "verification.json") -Value $verification
+
+            $secretScan = Test-ArtifactSecrets -TempRoot $tempRoot
+            $verification.finalMatrix.secretScan = $secretScan.status
+            Write-JsonFile -Path (Join-Path $EvidenceRoot "verification.json") -Value $verification
+            $secretScan = Test-ArtifactSecrets -TempRoot $tempRoot
+            foreach ($file in Get-ChildItem -LiteralPath $priorEvidenceRoot -Recurse -File) {
+                $relative = [IO.Path]::GetRelativePath($priorEvidenceRoot, $file.FullName)
+                if (-not $priorHashes.ContainsKey($relative) -or $priorHashes[$relative] -ne (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash) {
+                    throw "011 evidence changed during Hardening."
+                }
+            }
+            if ((Get-ChildItem -LiteralPath $priorEvidenceRoot -Recurse -File).Count -ne $priorHashes.Count) {
+                throw "011 evidence file count changed during Hardening."
+            }
+            if ($secretScan.status -ne "pass") {
+                throw "Secret scan failed; inspect secret-scan.json without printing matched secrets."
+            }
+            if ($hardeningStatus -eq "fail") {
+                throw "Hardening acceptance failed; inspect sanitized hardening-results.json."
+            }
+            Write-Output "Stage Hardening status: $hardeningStatus"
+            Write-Output "Remote cancel: $($hardeningResults.remoteCancel); img2img: $($hardeningResults.img2img); text2video: $($hardeningResults.text2video); img2video: $($hardeningResults.img2video)"
         }
     }
     Write-Output "Sanitized evidence: $EvidenceRoot"

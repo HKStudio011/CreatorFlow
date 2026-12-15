@@ -1,0 +1,68 @@
+{
+  "artifactKind": "real-running-interrupt-diagnostic",
+  "status": "failed-immediate-queue-verification",
+  "note": "The first real running /interrupt attempt returned remoteCancellation=failed while the owned prompt was still present immediately afterward. A later queue-aware cleanup confirmed removal. This is not counted as remote-cancel PASS.",
+  "attempt": {
+    "attempt": 1,
+    "status": "fail",
+    "reason": "Cancellation assertion failed (queueBefore=True, queueAfter=True, external=Canceled, completed=True, remote=failed, noOutput=True).",
+    "queueBefore": {
+      "capturedUtc": "2026-12-15T06:14:48.5815731Z",
+      "pendingPromptIds": [],
+      "runningPromptIds": [
+        "9eaae00f-aa1f-499f-b54d-659facaead20"
+      ]
+    },
+    "queueAfter": {
+      "capturedUtc": "2026-12-15T06:14:49.3319715Z",
+      "pendingPromptIds": [],
+      "runningPromptIds": [
+        "9eaae00f-aa1f-499f-b54d-659facaead20"
+      ]
+    },
+    "externalTask": {
+      "id": "e54e4e13e2bc48a789545e7ec9bf63c7",
+      "projectName": "stage-hardening",
+      "type": "media",
+      "taskStatus": "canceled",
+      "createdUtc": "2026-12-15T06:14:47.7705866Z",
+      "startedUtc": "2026-12-15T06:14:47.8386904Z",
+      "completedUtc": "2026-12-15T06:14:49.2728312Z",
+      "progress": 0.1,
+      "output": "",
+      "hasError": false,
+      "failureReason": "canceled",
+      "mediaTaskId": null,
+      "cancellationRequested": true,
+      "clientIdHashPrefix": "9401462eda84",
+      "clientIp": "127.0.0.1"
+    },
+    "mediaTask": {
+      "id": "4ab71ecd9b69474aa607ccf20ad2ed0e",
+      "type": "textToImage",
+      "taskStatus": "error",
+      "prompt": "Hardening remote cancellation attempt 1: a detailed geometric landscape",
+      "workflow": "text2img",
+      "promptId": "9eaae00f-aa1f-499f-b54d-659facaead20",
+      "outputPaths": [],
+      "remoteCancellation": "failed",
+      "inputAssetPath": null,
+      "progressValue": null,
+      "progressMax": null,
+      "createdUtc": "2026-12-15T06:14:47.8803659Z",
+      "updatedUtc": "2026-12-15T06:14:49.260301Z"
+    },
+    "newPublishedAssets": []
+  },
+  "cleanup": {
+    "cleanupConfirmed": true,
+    "hostStopped": true,
+    "checks": [
+      {
+        "promptId": "9eaae00f-aa1f-499f-b54d-659facaead20",
+        "required": true,
+        "confirmed": true
+      }
+    ]
+  }
+}

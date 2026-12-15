@@ -1,0 +1,27 @@
+{
+  "artifactKind": "sanitized-comfyui-required-model-inventory",
+  "source": "GET /object_info; required allowlisted values only",
+  "qwen": {
+    "available": true,
+    "missing": []
+  },
+  "text2video": {
+    "status": "needs-validation-models",
+    "missing": [
+      "wan2.1_t2v_1.3B_bf16.safetensors",
+      "umt5_xxl_fp8_e4m3fn_scaled.safetensors",
+      "wan_2.1_vae.safetensors"
+    ]
+  },
+  "img2video": {
+    "status": "needs-validation-models",
+    "missing": [
+      "wan2.1_i2v_480p_14B_bf16.safetensors",
+      "umt5_xxl_fp8_e4m3fn_scaled.safetensors",
+      "wan_2.1_vae.safetensors",
+      "clip_vision_h.safetensors"
+    ]
+  },
+  "videoWorkflowsSubmitted": 0,
+  "modelsInstalled": 0
+}

@@ -1,0 +1,52 @@
+{
+  "schemaVersion": 1,
+  "task": "M5.4.1 Task 3",
+  "stage": "Hardening",
+  "generatedUtc": "2026-12-15T06:50:45.6359594Z",
+  "gitHead": "ac67c0a08dba8337eb79d7887b890598e6f26fce",
+  "overallStatus": "hardening-complete-with-model-validation",
+  "priorEvidence": {
+    "path": "specs/011-m5-4-mcp-server/evidence",
+    "remoteComfyUiCancellation": "not-exercised",
+    "preservedBySha256": true
+  },
+  "finalMatrix": {
+    "network": "pass",
+    "projectAgent": "pass",
+    "mediaTimeline": "pass",
+    "externalMcp": "pass",
+    "realRemoteCancellation": "pass",
+    "realRunningInterrupt": "failed-immediate-queue-verification",
+    "realImg2Img": "pass",
+    "text2video": "needs-validation-models",
+    "img2video": "needs-validation-models",
+    "secretScan": "pass"
+  },
+  "evidence": {
+    "hardeningResults": "hardening-results.json",
+    "remoteCancelResults": "remote-cancel-results.json",
+    "remoteCancelAttempts": "remote-cancel-attempts.json",
+    "remoteQueuePreflight": "remote-queue-preflight.json",
+    "remoteQueueBefore": "remote-cancel-queue-before.json",
+    "remoteQueueAfter": "remote-cancel-queue-after.json",
+    "remoteExternalTask": "remote-cancel-external-task.json",
+    "remoteMediaTask": "remote-cancel-media-task.json",
+    "remoteCleanup": "remote-cancel-cleanup.json",
+    "img2ImgResults": "img2img-results.json",
+    "img2ImgExternalTask": "img2img-external-task.json",
+    "img2ImgMediaTask": "img2img-media-task.json",
+    "img2ImgFfprobe": "img2img-ffprobe.json",
+    "modelInventory": "model-inventory.json",
+    "settings": "settings.hardening.sanitized.json",
+    "hostLog": "hardening-host.log",
+    "secretScan": "secret-scan.json",
+    "img2ImgGenerated": "img2img-generated.png",
+    "runningInterruptDiagnostic": "remote-cancel-running-diagnostic.json"
+  },
+  "remainingValidation": [
+    "text2video: needs-validation-models; required WAN models are not submitted or installed.",
+    "img2video: needs-validation-models; required WAN/CLIP Vision models are not submitted or installed.",
+    "Real running /interrupt returned remoteCancellation=failed at immediate queue verification for 1 owned blocker(s); bounded queue-aware cleanup later confirmed removal."
+  ],
+  "acceptanceCommitPendingAtGeneration": true
+}
