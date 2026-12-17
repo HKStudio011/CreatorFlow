@@ -7,6 +7,7 @@
 @using CreatorFlow.Core.Canvas
 @using CreatorFlow.Core.FileHandlers
 @using CreatorFlow.Core.Workspace
+@using CreatorFlow.PluginSdk
 @using CreatorFlow.UI.Components.Canvas
 @inject ProjectStore ProjectStore
 @inject FileHandlerRegistry FileHandlers
@@ -161,7 +162,7 @@
         }
     }
 
-    private async Task BuildAssetUrlsAsync(IWorkspaceFiles files, int generation)
+    private async Task BuildAssetUrlsAsync(WorkspaceFiles files, int generation)
     {
         foreach (var node in _document.Nodes.Where(n => n.Data.AssetPath is not null))
         {
@@ -169,6 +170,10 @@
             var path = node.Data.AssetPath!;
             try
             {
+                var preview = await FileHandlers.PreviewAsync(files, path);
+                if (preview.Kind == FilePreviewKind.Unsupported)
+                    continue;
+
                 var full = WorkspacePaths.ResolveWithin(files.RootDirectory, path);
                 if (new FileInfo(full).Length > PreviewMaxBytes)
                     continue; // skip preview for very large assets (memory)
@@ -230,7 +235,8 @@
                 _diagram.Nodes.Add(model);
 
                 var full = WorkspacePaths.ResolveWithin(files.RootDirectory, assetPath);
-                if (new FileInfo(full).Length <= PreviewMaxBytes)
+                if (preview.Kind != FilePreviewKind.Unsupported
+                    && new FileInfo(full).Length <= PreviewMaxBytes)
                 {
                     var bytes = await files.ReadBytesAsync(assetPath);
                     model.AssetUrl = $"data:{MimeType(assetPath)};base64,{Convert.ToBase64String(bytes)}";

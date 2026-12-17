@@ -17,6 +17,7 @@ public sealed class CanvasPageRenderingTests
 {
     private const string OnePixelPng =
         "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+    private const string OnePixelGif = "R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==";
 
     [Theory]
     [InlineData("pixel.png", CanvasNodeType.Image)]
@@ -58,6 +59,37 @@ public sealed class CanvasPageRenderingTests
             var image = page.Find("img.cf-node-media");
             Assert.Equal("assets/pixel.png", image.GetAttribute("alt"));
             Assert.Equal($"data:image/png;base64,{OnePixelPng}", image.GetAttribute("src"));
+        });
+    }
+
+    [Fact]
+    public async Task ImportGif_KeepsImageNodeWithoutDataUriPreview()
+    {
+        await using var harness = new PageHarness();
+        await harness.CreateProjectAsync();
+        var page = harness.Render();
+
+        harness.Upload(page, InputFileContent.CreateFromBinary(
+            Convert.FromBase64String(OnePixelGif), "animation.gif"));
+        harness.Save(page);
+
+        var document = await new CanvasStore(harness.Projects.OpenProject("demo")).LoadAsync();
+        var node = Assert.Single(document.Nodes);
+        Assert.Equal(CanvasNodeType.Image, node.Type);
+        Assert.Equal("assets/animation.gif", node.Data.AssetPath);
+        AssertGifFallback(page);
+
+        var reloaded = harness.Render();
+        AssertGifFallback(reloaded);
+    }
+
+    private static void AssertGifFallback(IRenderedComponent<Canvas> page)
+    {
+        page.WaitForAssertion(() =>
+        {
+            Assert.Empty(page.FindAll("img.cf-node-media"));
+            Assert.Equal("assets/animation.gif", page.Find(".cf-node-image small").TextContent);
+            Assert.DoesNotContain("data:image/gif;base64", page.Markup, StringComparison.Ordinal);
         });
     }
 
