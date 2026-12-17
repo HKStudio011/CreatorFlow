@@ -1,3 +1,4 @@
+using CreatorFlow.Core.Workspace;
 using CreatorFlow.PluginSdk;
 
 namespace CreatorFlow.Core.FileHandlers;
@@ -35,6 +36,9 @@ public sealed class FileHandlerRegistry
     /// <param name="ct">The cancellation token.</param>
     /// <returns>The selected handler's preview.</returns>
     public Task<FilePreview> PreviewAsync(
-        ITextFileReader files, string path, CancellationToken ct = default) =>
-        GetHandler(path).PreviewAsync(files, path, ct);
+        ITextFileReader files, string path, CancellationToken ct = default)
+    {
+        WorkspacePaths.ResolveWithinNoReparsePoints(files.RootDirectory, path);
+        return GetHandler(path).PreviewAsync(files, path, ct);
+    }
 }

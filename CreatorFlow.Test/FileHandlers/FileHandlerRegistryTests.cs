@@ -162,30 +162,38 @@ public sealed class FileHandlerRegistryTests : IDisposable
     [Theory]
     [InlineData("../outside.txt")]
     [InlineData("..\\outside.md")]
+    [InlineData("../outside.png")]
+    [InlineData("../outside.xyz")]
     public async Task PreviewAsync_PathEscape_UsesWorkspaceGuard(string path)
     {
         await Assert.ThrowsAsync<ArgumentException>(() => _registry.PreviewAsync(
             _files, path, TestContext.Current.CancellationToken));
     }
 
-    [Fact]
-    public async Task PreviewAsync_AbsolutePath_UsesWorkspaceGuard()
+    [Theory]
+    [InlineData("outside.txt")]
+    [InlineData("outside.png")]
+    [InlineData("outside.xyz")]
+    public async Task PreviewAsync_AbsolutePath_UsesWorkspaceGuard(string fileName)
     {
-        var path = Path.Combine(Path.GetTempPath(), "outside.txt");
+        var path = Path.Combine(Path.GetTempPath(), fileName);
 
         await Assert.ThrowsAsync<ArgumentException>(() => _registry.PreviewAsync(
             _files, path, TestContext.Current.CancellationToken));
     }
 
-    [Fact]
-    public async Task PreviewAsync_ReparsePoint_UsesWorkspaceGuardWithoutReadingTarget()
+    [Theory]
+    [InlineData("secret.txt")]
+    [InlineData("secret.png")]
+    [InlineData("secret.xyz")]
+    public async Task PreviewAsync_ReparsePoint_UsesWorkspaceGuardWithoutReadingTarget(string fileName)
     {
         var outside = Path.Combine(
             Path.GetTempPath(), "cf-file-handlers-outside-" + Guid.NewGuid().ToString("N"));
         var link = Path.Combine(_root, "linked");
         Directory.CreateDirectory(outside);
         await File.WriteAllTextAsync(
-            Path.Combine(outside, "secret.txt"),
+            Path.Combine(outside, fileName),
             "outside-content-must-not-be-returned",
             TestContext.Current.CancellationToken);
 
@@ -194,7 +202,7 @@ public sealed class FileHandlerRegistryTests : IDisposable
             CreateJunctionOrDirectorySymlinkOrSkip(link, outside);
 
             await Assert.ThrowsAsync<ArgumentException>(() => _registry.PreviewAsync(
-                _files, "linked/secret.txt", TestContext.Current.CancellationToken));
+                _files, "linked/" + fileName, TestContext.Current.CancellationToken));
         }
         finally
         {
