@@ -1,4 +1,5 @@
 using System.Text.Json;
+using CreatorFlow.PluginSdk;
 
 namespace CreatorFlow.Core.Workspace;
 
@@ -7,7 +8,7 @@ namespace CreatorFlow.Core.Workspace;
 /// Writes are atomic (temp file + rename) and every path is guarded by
 /// <see cref="WorkspacePaths.ResolveWithin"/>.
 /// </summary>
-public sealed class WorkspaceFiles : IWorkspaceFiles
+public sealed class WorkspaceFiles : IWorkspaceFiles, ITextFileReader
 {
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
@@ -98,7 +99,8 @@ public sealed class WorkspaceFiles : IWorkspaceFiles
         return buffer.ToArray();
     }
 
-    private async Task<FileStream> OpenReadAsync(string path, CancellationToken ct)
+    /// <inheritdoc />
+    public async Task<Stream> OpenReadAsync(string path, CancellationToken ct = default)
     {
         const int maximumAttempts = 50;
         for (var attempt = 1; ; attempt++)
