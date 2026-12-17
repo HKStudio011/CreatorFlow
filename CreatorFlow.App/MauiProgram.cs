@@ -37,7 +37,7 @@ namespace CreatorFlow.App
                 : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "CreatorFlow", "settings.json");
 
             builder.Services.AddSingleton(new ProjectStore(workspaceRoot));
-            builder.Services.AddSingleton<FileHandlerRegistry>();
+            builder.Services.AddSingleton(_ => new FileHandlerRegistry());
             builder.Services.AddSingleton(AppSettings.LoadOrDefault(settingsPath));
             builder.Services.AddSingleton<McpServerSettingsStore>();
             builder.Services.AddSingleton<McpServerHost>();

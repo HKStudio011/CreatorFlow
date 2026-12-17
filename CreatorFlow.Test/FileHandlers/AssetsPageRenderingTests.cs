@@ -1,6 +1,7 @@
 using Bunit;
 using CreatorFlow.Core.FileHandlers;
 using CreatorFlow.Core.Workspace;
+using CreatorFlow.PluginSdk;
 using CreatorFlow.UI.Components.Pages;
 using Microsoft.Extensions.DependencyInjection;
 
@@ -10,6 +11,19 @@ public sealed class AssetsPageRenderingTests
 {
     private const string OnePixelPng =
         "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+
+    [Fact]
+    public void ServiceCollection_FileHandlerRegistryRegistration_PreservesBuiltInsAndSingleton()
+    {
+        var services = new ServiceCollection();
+        services.AddSingleton(_ => new FileHandlerRegistry());
+        using var provider = services.BuildServiceProvider();
+
+        var registry = provider.GetRequiredService<FileHandlerRegistry>();
+
+        Assert.Equal(FilePreviewKind.Image, registry.GetHandler("assets/pixel.png").Kind);
+        Assert.Same(registry, provider.GetRequiredService<FileHandlerRegistry>());
+    }
 
     [Fact]
     public async Task Page_UppercaseImageAndVideo_PreserveDataUriAndClipIcon()

@@ -75,6 +75,7 @@
 
     <ItemGroup>
       <ProjectReference Include="..\CreatorFlow.McpServer\CreatorFlow.McpServer.csproj" />
+      <ProjectReference Include="..\CreatorFlow.PluginSdk\CreatorFlow.PluginSdk.csproj" />
       <ProjectReference Include="..\CreatorFlow.UI\CreatorFlow.UI.csproj" />
     </ItemGroup>
 
