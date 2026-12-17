@@ -5,9 +5,11 @@
 @using Blazor.Diagrams.Core.Models
 @using Blazor.Diagrams.Components
 @using CreatorFlow.Core.Canvas
+@using CreatorFlow.Core.FileHandlers
 @using CreatorFlow.Core.Workspace
 @using CreatorFlow.UI.Components.Canvas
 @inject ProjectStore ProjectStore
+@inject FileHandlerRegistry FileHandlers
 
 <div class="canvas-page" style="position:relative;height:85vh">
     <div class="cf-overlay cf-overlay-topleft cf-overlay-menu">
@@ -220,12 +222,13 @@
                 await using var input = file.OpenReadStream(maxAllowedSize: 100 * 1024 * 1024);
                 var assetPath = await _store.AddAssetStreamAsync(file.Name, input);
 
-                var node = _store.AddNode(_document, NodeTypeFor(file.Name), x: 120, y: 120);
+                var files = ProjectStore.OpenProject(ProjectName!);
+                var preview = await FileHandlers.PreviewAsync(files, assetPath);
+                var node = _store.AddNode(_document, preview.NodeType, x: 120, y: 120);
                 node.Data.AssetPath = assetPath;
                 var model = new CanvasNodeModel(node);
                 _diagram.Nodes.Add(model);
 
-                var files = ProjectStore.OpenProject(ProjectName!);
                 var full = WorkspacePaths.ResolveWithin(files.RootDirectory, assetPath);
                 if (new FileInfo(full).Length <= PreviewMaxBytes)
                 {
@@ -336,17 +339,6 @@
             (sia.Node as CanvasNodeModel)?.Node.Id,
         _ => null,
     };
-
-    private static CanvasNodeType NodeTypeFor(string fileName)
-    {
-        var ext = Path.GetExtension(fileName).ToLowerInvariant();
-        return ext switch
-        {
-            ".mp4" or ".webm" or ".mov" or ".mkv" => CanvasNodeType.Video,
-            ".mp3" or ".wav" or ".ogg" or ".m4a" or ".flac" => CanvasNodeType.Audio,
-            _ => CanvasNodeType.Image,
-        };
-    }
 
     private static string MimeType(string path) => Path.GetExtension(path).ToLowerInvariant() switch
     {
