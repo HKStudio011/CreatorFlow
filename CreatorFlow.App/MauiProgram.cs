@@ -1,5 +1,6 @@
 ﻿using CreatorFlow.Core.Platform;
 using CreatorFlow.Core.ExternalMcp;
+using CreatorFlow.Core.FileHandlers;
 using CreatorFlow.Core.Workspace;
 using CreatorFlow.McpServer;
 using CreatorFlow.Core.Agents;
@@ -36,6 +37,7 @@ namespace CreatorFlow.App
                 : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "CreatorFlow", "settings.json");
 
             builder.Services.AddSingleton(new ProjectStore(workspaceRoot));
+            builder.Services.AddSingleton<FileHandlerRegistry>();
             builder.Services.AddSingleton(AppSettings.LoadOrDefault(settingsPath));
             builder.Services.AddSingleton<McpServerSettingsStore>();
             builder.Services.AddSingleton<McpServerHost>();

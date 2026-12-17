@@ -1,6 +1,9 @@
 @page "/assets"
+@using CreatorFlow.Core.FileHandlers
 @using CreatorFlow.Core.Workspace
+@using CreatorFlow.PluginSdk
 @inject ProjectStore ProjectStore
+@inject FileHandlerRegistry FileHandlers
 
 <div class="flex items-center justify-between">
     <h1 class="text-2xl font-bold">Asset library</h1>
@@ -19,13 +22,17 @@
     {
         <div class="rounded border border-[var(--cf-border)] bg-[var(--cf-panel)] p-3">
             <div class="flex h-24 items-center justify-center rounded bg-[#17191E] cf-muted text-xs">
-                @if (asset.IsImage)
+                @if (asset.Preview.Kind == FilePreviewKind.Image)
                 {
                     <img src="@asset.DataUri" alt="@asset.Name" style="max-height:100%;max-width:100%" />
                 }
+                else if (asset.Preview.TextContent is not null)
+                {
+                    <pre class="max-h-full max-w-full overflow-auto whitespace-pre-wrap break-words text-left">@asset.Preview.TextContent</pre>
+                }
                 else
                 {
-                    <span>@asset.Icon</span>
+                    <span>@(asset.Preview.Error ?? asset.Icon)</span>
                 }
             </div>
             <div class="mt-2 text-sm">@asset.Name</div>
@@ -45,7 +52,7 @@
     private readonly List<AssetCard> assets = [];
     private string? projectName;
 
-    private sealed record AssetCard(string Name, string Kind, string Icon, bool IsImage, string? DataUri);
+    private sealed record AssetCard(string Name, string Kind, string Icon, FilePreview Preview, string? DataUri);
 
     private IEnumerable<AssetCard> GetVisibleAssets()
     {
@@ -70,21 +77,24 @@
             var (_, entries) = await files.ListAsync("assets");
             foreach (var entry in entries.Where(e => e.Type == WorkspaceEntryType.File))
             {
-                var ext = Path.GetExtension(entry.Name).ToLowerInvariant();
-                var kind = ext switch
-                {
-                    ".mp4" or ".webm" or ".mov" or ".mkv" => "Clips",
-                    _ => "Bối cảnh",
-                };
+                var preview = await FileHandlers.PreviewAsync(files, entry.Path);
                 string? dataUri = null;
-                var isImage = kind == "Bối cảnh" && ext is ".png" or ".jpg" or ".jpeg" or ".webp" or ".gif";
-                if (isImage)
+                if (preview.Kind == FilePreviewKind.Image)
                 {
                     var bytes = await files.ReadBytesAsync(entry.Path);
-                    dataUri = $"data:image/{ext.TrimStart('.')};base64,{Convert.ToBase64String(bytes)}";
+                    dataUri = $"data:{preview.MimeType};base64,{Convert.ToBase64String(bytes)}";
                 }
 
-                assets.Add(new AssetCard(entry.Name, kind, isImage ? "" : "▶", isImage, dataUri));
+                var kind = preview.Kind == FilePreviewKind.Video ? "Clips" : "Bối cảnh";
+                var icon = preview.Kind switch
+                {
+                    FilePreviewKind.Video => "▶",
+                    FilePreviewKind.Audio => "♫",
+                    FilePreviewKind.Text => "TXT",
+                    FilePreviewKind.Markdown => "MD",
+                    _ => "",
+                };
+                assets.Add(new AssetCard(entry.Name, kind, icon, preview, dataUri));
             }
         }
         catch (DirectoryNotFoundException) { }
