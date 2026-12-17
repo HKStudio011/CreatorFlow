@@ -17,7 +17,7 @@
 - `FilePreview(Path, Kind, NodeType, MimeType, TextContent, Error)` là record duy nhất cho previews.
 - Text/Markdown preview cap 65,536 bytes; đọc tối đa 65,537, trả `Error=preview_too_large` và `TextContent=null`. Unknown extension: `Kind=Unsupported`, `NodeType=Image`, `Error=unsupported_extension`.
 - Media previews giữ data URI và `PreviewMaxBytes = 25 MiB` hiện có. Không ALC, plugin marketplace, Razor plugin UI hoặc auto-expose cho agent/MCP.
-- `WorkspaceFiles` implement `ITextFileReader.RootDirectory/OpenReadAsync` hiện có; no-escape/no-reparse guards không đổi.
+- `WorkspaceFiles` implement `ITextFileReader.RootDirectory/OpenReadAsync` hiện có; no-escape/no-reparse guards không đổi. Built-in handlers và `FilePreview.Error` dùng exact allowlist từ spec; `.gif` cố ý là `unsupported_extension` (không thêm special case vào Razor hoặc mở rộng ngoài scope).
 - Full old+new tests, npm, sequential Windows/Linux builds 0 errors; không merge/push nếu user chưa chọn.
 
 ## Review Focus

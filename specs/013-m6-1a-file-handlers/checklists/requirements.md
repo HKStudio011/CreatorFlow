@@ -21,4 +21,4 @@
 - [x] Functional requirements có exact files, interfaces và owning tasks
 - [x] Full old+new tests/npm/sequential builds là exit gates
 - [x] Independent spec/security review trước merge/push
-- [x] Spec sẵn sàng cho implementation review; chưa phải implementation approval
+- [x] Implementation đã qua independent spec/security review; convergence ghi rõ giới hạn validation còn lại

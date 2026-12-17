@@ -9,7 +9,7 @@ Xây extension seam đầu tiên cho M6 mà chưa load code bên thứ ba: previ
 - Thứ tự đã chọn: **built-in handlers → plugin loader → previs**.
 - `CreatorFlow.PluginSdk` là project net10 thuần chứa contracts, không MAUI/ASP.NET/IO side effects.
 - Không AssemblyLoadContext, plugin marketplace, Razor plugin UI, auto-load hoặc auto-expose cho agent/MCP trong M6.1A.
-- Built-in handlers giữ nguyên extension allowlist hiện có và thêm `.txt`, `.md`, `.markdown`; comparison là ordinal case-insensitive.
+- Built-in handlers giữ nguyên extension allowlist hiện có và thêm `.txt`, `.md`, `.markdown`; comparison là ordinal case-insensitive. **`.gif` cố ý nằm ngoài allowlist và trả `unsupported_extension` thay vì render image**, giữ đúng extension set đã duyệt.
 - Text preview giới hạn **65,536 bytes**, đọc tối đa 65,537 và trả `Error=preview_too_large` khi vượt giới hạn; media preview giữ nguyên cơ chế data URI và `PreviewMaxBytes = 25 MiB` hiện có trên Canvas.
 - Evidence bằng real sample files/previews và tests, không yêu cầu screenshots.
 
