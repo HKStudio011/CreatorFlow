@@ -19,7 +19,18 @@
     <ProjectReference Include="..\CreatorFlow.McpServer\CreatorFlow.McpServer.csproj" />
     <ProjectReference Include="..\CreatorFlow.UI\CreatorFlow.UI.csproj" />
     <ProjectReference Include="..\CreatorFlow.McpTestServer\CreatorFlow.McpTestServer.csproj" ReferenceOutputAssembly="false" />
+    <ProjectReference Include="..\CreatorFlow.SamplePlugin\CreatorFlow.SamplePlugin.csproj" ReferenceOutputAssembly="false" />
   </ItemGroup>
+
+  <Target Name="CopySamplePluginPackage" AfterTargets="Build">
+    <ItemGroup>
+      <SamplePluginFiles Include="..\CreatorFlow.SamplePlugin\bin\$(Configuration)\net10.0\**\*" />
+    </ItemGroup>
+    <Copy
+      SourceFiles="@(SamplePluginFiles)"
+      DestinationFolder="$(OutDir)sample.cfnote\%(RecursiveDir)"
+      SkipUnchangedFiles="true" />
+  </Target>
 
   <ItemGroup>
     <Using Include="Xunit" />

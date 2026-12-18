@@ -7,6 +7,7 @@
   <Project Path="CreatorFlow.McpServer/CreatorFlow.McpServer.csproj" />
   <Project Path="CreatorFlow.McpTestServer/CreatorFlow.McpTestServer.csproj" />
   <Project Path="CreatorFlow.PluginSdk/CreatorFlow.PluginSdk.csproj" />
+  <Project Path="CreatorFlow.SamplePlugin/CreatorFlow.SamplePlugin.csproj" />
   <Project Path="CreatorFlow.Test/CreatorFlow.Test.csproj" />
   <Project Path="CreatorFlow.UI/CreatorFlow.UI.csproj" />
 </Solution>

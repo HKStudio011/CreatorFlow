@@ -1,0 +1,41 @@
+{
+  "id": "sample.cfnote",
+  "version": "1.0.0",
+  "sdkVersion": 1,
+  "entryAssembly": "Sample.CfNote.dll",
+  "entryType": "Sample.CfNote.CfNotePlugin",
+  "fileHandlers": ["cfnote"],
+  "nodes": [
+    {
+      "id": "note",
+      "schemaVersion": 1,
+      "title": "Note",
+      "fields": [
+        { "id": "body", "type": "text", "title": "Body", "required": true },
+        { "id": "asset_path", "type": "assetPath", "title": "Asset path", "required": false }
+      ]
+    }
+  ],
+  "tools": [
+    {
+      "id": "create_note",
+      "description": "Create a note asset and plugin node.",
+      "readOnly": false,
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "name": { "type": "string", "minLength": 1, "maxLength": 80 },
+          "body": { "type": "string" }
+        },
+        "required": ["name", "body"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "id": "slow_note",
+      "description": "Wait cooperatively until cancelled; used to verify live unload.",
+      "readOnly": true,
+      "inputSchema": { "type": "object", "additionalProperties": false }
+    }
+  ]
+}
