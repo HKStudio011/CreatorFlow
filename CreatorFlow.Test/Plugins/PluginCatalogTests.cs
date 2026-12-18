@@ -124,6 +124,37 @@ public class PluginCatalogTests
     }
 
     [Fact]
+    public async Task LoadAsync_BuiltInReservedExtension_FailsClosed()
+    {
+        var package = CopySamplePackage();
+        var catalog = new PluginCatalog(TimeSpan.FromMilliseconds(200));
+        try
+        {
+            File.Copy(
+                Path.Combine(AppContext.BaseDirectory, "CreatorFlow.Test.dll"),
+                Path.Combine(package, "CreatorFlow.Test.dll"));
+            await EditManifestAsync(package, manifest =>
+            {
+                manifest["entryAssembly"] = "CreatorFlow.Test.dll";
+                manifest["entryType"] = typeof(ReservedExtensionPlugin).FullName;
+                manifest["fileHandlers"] = new JsonArray("reserved_png");
+                manifest["nodes"] = new JsonArray();
+                manifest["tools"] = new JsonArray();
+            });
+
+            var error = await Assert.ThrowsAsync<InvalidDataException>(() => catalog.LoadAsync(package));
+
+            Assert.Equal("plugin_conflict", error.Message);
+            Assert.Empty(catalog.Current.Handlers);
+            Assert.Equal(PluginStatus.Faulted, catalog.Current.Plugins[PluginId].Status);
+        }
+        finally
+        {
+            await CleanupAsync(catalog, package);
+        }
+    }
+
+    [Fact]
     public async Task LoadAsync_DuplicateExtension_DoesNotAffectLoadedPlugin()
     {
         var otherPackage = CopySamplePackage();
@@ -313,7 +344,8 @@ public class PluginCatalogTests
         lease.Dispose();
         lease = null!;
 
-        Assert.Equal(PluginStatus.Unloaded, await unload);
+        _ = await unload;
+        Assert.Equal(PluginStatus.Unloaded, await AwaitUnloadedAsync(catalog));
     }
 
     [Fact]
@@ -334,7 +366,8 @@ public class PluginCatalogTests
             await callbackCalled.Task.WaitAsync(TimeSpan.FromSeconds(2));
             lease.Dispose();
 
-            Assert.Equal(PluginStatus.Unloaded, await unload.WaitAsync(TimeSpan.FromSeconds(5)));
+            _ = await unload.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.Equal(PluginStatus.Unloaded, await AwaitUnloadedAsync(catalog));
         }
         finally
         {
@@ -503,5 +536,28 @@ public class PluginCatalogTests
         GC.Collect();
         GC.WaitForPendingFinalizers();
         if (Directory.Exists(package)) Directory.Delete(package, recursive: true);
+    }
+}
+
+public sealed class ReservedExtensionPlugin : ICreatorFlowPlugin
+{
+    public PluginContributions CreateContributions() => new([new PngHandler()], []);
+
+    private sealed class PngHandler : IFileHandler
+    {
+        public string Id => "reserved_png";
+
+        public IReadOnlyCollection<string> Extensions { get; } = [".png"];
+
+        public FilePreviewKind Kind => FilePreviewKind.Image;
+
+        public bool CanHandle(string path) =>
+            string.Equals(Path.GetExtension(path), ".png", StringComparison.OrdinalIgnoreCase);
+
+        public Task<FilePreview> PreviewAsync(
+            ITextFileReader files,
+            string path,
+            CancellationToken ct = default) =>
+            throw new NotSupportedException();
     }
 }

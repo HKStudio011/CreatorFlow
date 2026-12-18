@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using CreatorFlow.Core.Canvas;
 using CreatorFlow.Core.FileHandlers;
+using CreatorFlow.Core.Plugins;
 using CreatorFlow.Core.Workspace;
 using CreatorFlow.PluginSdk;
 
@@ -8,6 +9,8 @@ namespace CreatorFlow.Test.FileHandlers;
 
 public sealed class FileHandlerRegistryTests : IDisposable
 {
+    private const string PluginId = "sample.cfnote";
+    private static readonly string SamplePackage = Path.Combine(AppContext.BaseDirectory, "sample.cfnote");
     private readonly string _root = Path.Combine(
         Path.GetTempPath(), "cf-file-handlers-" + Guid.NewGuid().ToString("N"));
     private readonly WorkspaceFiles _files;
@@ -208,6 +211,120 @@ public sealed class FileHandlerRegistryTests : IDisposable
         {
             if (Directory.Exists(link)) Directory.Delete(link);
             if (Directory.Exists(outside)) Directory.Delete(outside, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task PreviewAsync_PluginLifecycle_ComposesLiveHandlerAndPreservesBuiltIns()
+    {
+        const string notePath = "assets/note.cfnote";
+        const string imagePath = "assets/pixel.png";
+        const string content = "Live plugin preview";
+        var catalog = new PluginCatalog(TimeSpan.FromMilliseconds(300));
+        var registry = new FileHandlerRegistry(catalog);
+        await WriteSampleAsync(notePath, System.Text.Encoding.UTF8.GetBytes(content));
+        await WriteSampleAsync("assets/oversize.cfnote", Enumerable.Repeat((byte)'a', 65_537).ToArray());
+        await WriteSampleAsync(imagePath, Array.Empty<byte>());
+
+        try
+        {
+            Assert.Equal("unsupported", registry.GetHandler(notePath).Id);
+            var before = await registry.PreviewAsync(
+                _files, notePath, TestContext.Current.CancellationToken);
+            Assert.Equal(FilePreviewKind.Unsupported, before.Kind);
+            Assert.Equal("unsupported_extension", before.Error);
+            Assert.Equal("image", registry.GetHandler(imagePath).Id);
+
+            await catalog.LoadAsync(SamplePackage, TestContext.Current.CancellationToken);
+
+            Assert.Equal("cfnote", registry.GetHandler(notePath).Id);
+            Assert.Equal("image", registry.GetHandler(imagePath).Id);
+            var loaded = await registry.PreviewAsync(
+                _files, notePath, TestContext.Current.CancellationToken);
+            Assert.Equal(FilePreviewKind.Text, loaded.Kind);
+            Assert.Equal(content, loaded.TextContent);
+            Assert.Null(loaded.Error);
+            var oversize = await registry.PreviewAsync(
+                _files, "assets/oversize.cfnote", TestContext.Current.CancellationToken);
+            Assert.Null(oversize.TextContent);
+            Assert.Equal("preview_too_large", oversize.Error);
+
+            _ = await catalog.UnloadAsync(PluginId, TestContext.Current.CancellationToken);
+
+            Assert.Equal("unsupported", registry.GetHandler(notePath).Id);
+            var after = await registry.PreviewAsync(
+                _files, notePath, TestContext.Current.CancellationToken);
+            Assert.Equal(FilePreviewKind.Unsupported, after.Kind);
+            Assert.Equal("unsupported_extension", after.Error);
+            Assert.Equal("image", registry.GetHandler(imagePath).Id);
+        }
+        finally
+        {
+            _ = await catalog.UnloadAsync(PluginId, TestContext.Current.CancellationToken)
+                .WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+        }
+    }
+
+    [Fact]
+    public async Task PreviewAsync_UnloadDuringPluginRead_CancelsAndReleasesOperation()
+    {
+        const string path = "assets/blocking.cfnote";
+        var catalog = new PluginCatalog(TimeSpan.FromMilliseconds(300));
+        var registry = new FileHandlerRegistry(catalog);
+        var files = new BlockingOpenFileReader(_root);
+        using var cancellation = new CancellationTokenSource();
+
+        try
+        {
+            await catalog.LoadAsync(SamplePackage, TestContext.Current.CancellationToken);
+            var preview = registry.PreviewAsync(files, path, cancellation.Token);
+            await files.OpenStarted.Task.WaitAsync(
+                TimeSpan.FromSeconds(2), TestContext.Current.CancellationToken);
+
+            var unload = catalog.UnloadAsync(PluginId, TestContext.Current.CancellationToken);
+
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+                preview.WaitAsync(TimeSpan.FromSeconds(2), TestContext.Current.CancellationToken));
+            preview = null!;
+            _ = await unload.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+            unload = null!;
+            await AwaitUnloadedAsync(catalog);
+            Assert.Equal("unsupported", registry.GetHandler(path).Id);
+            var fallback = await registry.PreviewAsync(
+                _files, path, TestContext.Current.CancellationToken);
+            Assert.Equal(FilePreviewKind.Unsupported, fallback.Kind);
+        }
+        finally
+        {
+            cancellation.Cancel();
+            _ = await catalog.UnloadAsync(PluginId, TestContext.Current.CancellationToken)
+                .WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+        }
+    }
+
+    private static async Task AwaitUnloadedAsync(PluginCatalog catalog)
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        while (true)
+        {
+            var status = await catalog.UnloadAsync(PluginId, timeout.Token);
+            if (status == PluginStatus.Unloaded) return;
+            await Task.Delay(10, timeout.Token);
+        }
+    }
+
+    private sealed class BlockingOpenFileReader(string rootDirectory) : ITextFileReader
+    {
+        public string RootDirectory { get; } = rootDirectory;
+
+        public TaskCompletionSource OpenStarted { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public async Task<Stream> OpenReadAsync(string path, CancellationToken ct = default)
+        {
+            OpenStarted.TrySetResult();
+            await Task.Delay(Timeout.Infinite, ct);
+            throw new UnreachableException();
         }
     }
 
