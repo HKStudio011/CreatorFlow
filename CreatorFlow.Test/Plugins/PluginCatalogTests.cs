@@ -226,10 +226,10 @@ public class PluginCatalogTests
     }
 
     [Fact]
-    public async Task UnloadAsync_FaultedLoad_ReturnsPendingInsteadOfClaimingCollection()
+    public async Task UnloadAsync_FaultedLoad_ObservesFailedCandidateAndPublishesUnloadedAfterCollection()
     {
         var package = CopySamplePackage();
-        var catalog = new PluginCatalog(TimeSpan.FromMilliseconds(100));
+        var catalog = new PluginCatalog(TimeSpan.FromMilliseconds(1_000));
         try
         {
             await EditManifestAsync(package, manifest =>
@@ -242,8 +242,12 @@ public class PluginCatalogTests
 
             var status = await catalog.UnloadAsync(PluginId);
 
-            Assert.Equal(PluginStatus.UnloadPending, status);
-            Assert.Equal(PluginStatus.Faulted, catalog.Current.Plugins[PluginId].Status);
+            Assert.Equal(PluginStatus.Unloaded, status);
+            var descriptor = catalog.Current.Plugins[PluginId];
+            Assert.Equal(PluginStatus.Unloaded, descriptor.Status);
+            var contextReference = GetFaultedContextReference(descriptor);
+            Assert.NotNull(contextReference);
+            await AssertCollectedAsync(contextReference);
         }
         finally
         {
@@ -312,6 +316,69 @@ public class PluginCatalogTests
         Assert.Equal(PluginStatus.Unloaded, await unload);
     }
 
+    [Fact]
+    public async Task UnloadAsync_ThrowingCancellationCallback_IsIsolated()
+    {
+        var catalog = new PluginCatalog(TimeSpan.FromMilliseconds(300));
+        await catalog.LoadAsync(SamplePackage);
+        var lease = catalog.AcquireTool("plugin__sample.cfnote__slow_note");
+        var callbackCalled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var registration = lease.CancellationToken.Register(() =>
+        {
+            callbackCalled.TrySetResult();
+            throw new InvalidOperationException("raw_callback_failure");
+        });
+        try
+        {
+            var unload = catalog.UnloadAsync(PluginId);
+            await callbackCalled.Task.WaitAsync(TimeSpan.FromSeconds(2));
+            lease.Dispose();
+
+            Assert.Equal(PluginStatus.Unloaded, await unload.WaitAsync(TimeSpan.FromSeconds(5)));
+        }
+        finally
+        {
+            registration.Dispose();
+            lease.Dispose();
+        }
+    }
+
+    [Fact]
+    public async Task UnloadAsync_BlockingCancellationCallback_DoesNotBypassBoundedPending()
+    {
+        var catalog = new PluginCatalog(TimeSpan.FromMilliseconds(100));
+        await catalog.LoadAsync(SamplePackage);
+        var lease = catalog.AcquireTool("plugin__sample.cfnote__slow_note");
+        var callbackEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseCallback = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var registration = lease.CancellationToken.Register(() =>
+        {
+            callbackEntered.TrySetResult();
+#pragma warning disable xUnit1031 // Deliberately blocking callback for the lifecycle regression.
+            releaseCallback.Task.GetAwaiter().GetResult();
+#pragma warning restore xUnit1031
+        });
+        var unload = Task.Run(() => catalog.UnloadAsync(PluginId));
+        try
+        {
+            await callbackEntered.Task.WaitAsync(TimeSpan.FromSeconds(2));
+
+            var status = await unload.WaitAsync(TimeSpan.FromSeconds(2));
+
+            Assert.Equal(PluginStatus.UnloadPending, status);
+            var unavailable = Assert.Throws<InvalidOperationException>(() =>
+                catalog.AcquireTool("plugin__sample.cfnote__slow_note"));
+            Assert.Equal("plugin_unavailable", unavailable.Message);
+        }
+        finally
+        {
+            releaseCallback.TrySetResult();
+            registration.Dispose();
+            lease.Dispose();
+            _ = await AwaitUnloadedAsync(catalog);
+        }
+    }
+
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static void AssertPublishedSnapshot(PluginCatalog catalog)
     {
@@ -334,6 +401,11 @@ public class PluginCatalogTests
         Assert.True(snapshot.Tools.Single(tool => tool.Id == "slow_note").ReadOnly);
         Assert.Equal(PluginStatus.Loaded, snapshot.Plugins[PluginId].Status);
     }
+
+    private static WeakReference? GetFaultedContextReference(PluginDescriptor descriptor) =>
+        typeof(PluginDescriptor)
+            .GetProperty("LoadContextReference", BindingFlags.Instance | BindingFlags.NonPublic)?
+            .GetValue(descriptor) as WeakReference;
 
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static WeakReference CaptureContext(PluginCatalog catalog, string toolName)

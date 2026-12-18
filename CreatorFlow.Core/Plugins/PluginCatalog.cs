@@ -76,9 +76,10 @@ public sealed class PluginCatalog
             }
 
             PluginRuntime? candidate = null;
+            WeakReference? failedContextReference = null;
             try
             {
-                candidate = LoadRuntime(manifest, packageDirectory, ct);
+                candidate = LoadRuntime(manifest, packageDirectory, ct, out failedContextReference);
                 PluginDescriptor loaded;
                 lock (_sync)
                 {
@@ -96,7 +97,7 @@ public sealed class PluginCatalog
             catch (Exception error) when (error is not OutOfMemoryException)
             {
                 if (candidate is not null)
-                    await candidate.AbortAsync().ConfigureAwait(false);
+                    failedContextReference = await candidate.AbortAsync().ConfigureAwait(false);
 
                 var errorCode = error is InvalidDataException
                     && error.Message is "plugin_contribution_invalid" or "plugin_conflict" or "plugin_load_failed"
@@ -105,7 +106,10 @@ public sealed class PluginCatalog
                 lock (_sync)
                 {
                     _descriptors[manifest.Id] = new PluginDescriptor(
-                        manifest.Id, manifest.Version, PluginStatus.Faulted, errorCode);
+                        manifest.Id, manifest.Version, PluginStatus.Faulted, errorCode)
+                    {
+                        LoadContextReference = failedContextReference,
+                    };
                     PublishLocked();
                 }
 
@@ -136,18 +140,18 @@ public sealed class PluginCatalog
             if (runtime is not null)
                 return await UnloadRuntimeAsync(runtime, ct).ConfigureAwait(false);
 
+            PluginDescriptor? faultedDescriptor = null;
             var changed = false;
             lock (_sync)
             {
-                if (_descriptors.TryGetValue(pluginId, out var descriptor)
-                    && descriptor.Status == PluginStatus.Faulted)
+                _descriptors.TryGetValue(pluginId, out var descriptor);
+                if (descriptor?.Status is PluginStatus.Faulted or PluginStatus.UnloadPending)
                 {
-                    // shortcut: failed loads retain no weak ALC observer, so stay pending rather than fake collection;
-                    // upgrade when fault descriptors retain that observer.
-                    return PluginStatus.UnloadPending;
+                    if (descriptor.LoadContextReference is null)
+                        return PluginStatus.UnloadPending;
+                    faultedDescriptor = descriptor;
                 }
-
-                if (descriptor is not null && descriptor.Status != PluginStatus.Unloaded)
+                else if (descriptor is not null && descriptor.Status != PluginStatus.Unloaded)
                 {
                     _descriptors[pluginId] = descriptor with
                     {
@@ -156,6 +160,20 @@ public sealed class PluginCatalog
                     };
                     PublishLocked();
                     changed = true;
+                }
+            }
+
+            if (faultedDescriptor is not null)
+            {
+                var observation = CompleteFaultedUnloadAsync(faultedDescriptor);
+                try
+                {
+                    return await observation.WaitAsync(_unloadObservationTimeout, ct).ConfigureAwait(false);
+                }
+                catch (TimeoutException)
+                {
+                    SetFaultedStatus(faultedDescriptor, PluginStatus.UnloadPending);
+                    return PluginStatus.UnloadPending;
                 }
             }
 
@@ -245,31 +263,77 @@ public sealed class PluginCatalog
         {
             await runtime.Drained.ConfigureAwait(false);
             var contextReference = await runtime.DisposeAndUnloadAsync().ConfigureAwait(false);
-            using var timeout = new CancellationTokenSource(_unloadObservationTimeout);
-            while (contextReference.IsAlive)
-            {
-                GC.Collect(2, GCCollectionMode.Forced, blocking: true);
-                GC.WaitForPendingFinalizers();
-                if (!contextReference.IsAlive) break;
-                try
-                {
-                    await Task.Delay(10, timeout.Token).ConfigureAwait(false);
-                }
-                catch (OperationCanceledException) when (timeout.IsCancellationRequested)
-                {
-                    SetRuntimeStatus(runtime, PluginStatus.UnloadPending);
-                    return PluginStatus.UnloadPending;
-                }
-            }
-
-            SetRuntimeStatus(runtime, PluginStatus.Unloaded);
-            return PluginStatus.Unloaded;
+            var status = await ObserveContextAsync(contextReference).ConfigureAwait(false);
+            SetRuntimeStatus(runtime, status);
+            return status;
         }
         catch (Exception error) when (error is not OutOfMemoryException)
         {
             SetRuntimeStatus(runtime, PluginStatus.UnloadPending);
             return PluginStatus.UnloadPending;
         }
+    }
+
+    private async Task<PluginStatus> CompleteFaultedUnloadAsync(PluginDescriptor descriptor)
+    {
+        try
+        {
+            var status = await ObserveContextAsync(descriptor.LoadContextReference!).ConfigureAwait(false);
+            SetFaultedStatus(descriptor, status);
+            return status;
+        }
+        catch (Exception error) when (error is not OutOfMemoryException)
+        {
+            SetFaultedStatus(descriptor, PluginStatus.UnloadPending);
+            return PluginStatus.UnloadPending;
+        }
+    }
+
+    private async Task<PluginStatus> ObserveContextAsync(WeakReference contextReference)
+    {
+        using var timeout = new CancellationTokenSource(_unloadObservationTimeout);
+        while (contextReference.IsAlive)
+        {
+            GC.Collect(2, GCCollectionMode.Forced, blocking: true);
+            GC.WaitForPendingFinalizers();
+            if (!contextReference.IsAlive) break;
+            try
+            {
+                await Task.Delay(10, timeout.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (timeout.IsCancellationRequested)
+            {
+                return PluginStatus.UnloadPending;
+            }
+        }
+
+        return PluginStatus.Unloaded;
+    }
+
+    private void SetFaultedStatus(PluginDescriptor descriptor, PluginStatus status)
+    {
+        var changed = false;
+        lock (_sync)
+        {
+            if (!_descriptors.TryGetValue(descriptor.Id, out var current)
+                || current.Status == PluginStatus.Unloaded
+                || !ReferenceEquals(current.LoadContextReference, descriptor.LoadContextReference))
+            {
+                return;
+            }
+
+            var error = status == PluginStatus.Unloaded ? null : current.Error;
+            if (current.Status == status && current.Error == error) return;
+            _descriptors[descriptor.Id] = current with
+            {
+                Status = status,
+                Error = error,
+            };
+            PublishLocked();
+            changed = true;
+        }
+
+        if (changed) RaiseChanged();
     }
 
     private void SetRuntimeStatus(PluginRuntime runtime, PluginStatus status)
@@ -301,8 +365,10 @@ public sealed class PluginCatalog
     private static PluginRuntime LoadRuntime(
         PluginManifest manifest,
         string packageDirectory,
-        CancellationToken ct)
+        CancellationToken ct,
+        out WeakReference? failedContextReference)
     {
+        failedContextReference = null;
         var entryPath = WorkspacePaths.ResolveWithinNoReparsePoints(
             packageDirectory,
             manifest.EntryAssembly);
@@ -316,6 +382,7 @@ public sealed class PluginCatalog
         }
         catch (Exception error) when (error is not OutOfMemoryException)
         {
+            failedContextReference = new WeakReference(context);
             context.Unload();
             if (error is OperationCanceledException) throw;
             if (error is InvalidDataException
@@ -647,7 +714,19 @@ public sealed class PluginCatalog
             lock (_sync) _status = status;
         }
 
-        internal void CancelOperations() => _drainCancellation.Cancel();
+        internal void CancelOperations() => _ = Task.Run(CancelCallbacks);
+
+        private void CancelCallbacks()
+        {
+            try
+            {
+                _drainCancellation.Cancel();
+            }
+            catch (Exception error) when (error is not OutOfMemoryException)
+            {
+                // Plugin cancellation callbacks are isolated from the bounded host lifecycle.
+            }
+        }
 
         internal async Task<WeakReference> DisposeAndUnloadAsync()
         {
@@ -683,10 +762,10 @@ public sealed class PluginCatalog
             return reference;
         }
 
-        internal async Task AbortAsync()
+        internal async Task<WeakReference> AbortAsync()
         {
             SetStatus(PluginStatus.Faulted);
-            _ = await DisposeAndUnloadAsync().ConfigureAwait(false);
+            return await DisposeAndUnloadAsync().ConfigureAwait(false);
         }
 
         private void Release()

@@ -9,4 +9,7 @@ public sealed record PluginDescriptor(
     string Id,
     string Version,
     PluginStatus Status,
-    string? Error);
+    string? Error)
+{
+    internal WeakReference? LoadContextReference { get; init; }
+}
