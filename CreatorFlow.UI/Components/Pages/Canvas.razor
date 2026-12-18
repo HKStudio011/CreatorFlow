@@ -1,4 +1,5 @@
 @page "/canvas/{ProjectName}"
+@implements IDisposable
 @using System.Text.Json
 @using Blazor.Diagrams
 @using Blazor.Diagrams.Core.Geometry
@@ -6,11 +7,13 @@
 @using Blazor.Diagrams.Components
 @using CreatorFlow.Core.Canvas
 @using CreatorFlow.Core.FileHandlers
+@using CreatorFlow.Core.Plugins
 @using CreatorFlow.Core.Workspace
 @using CreatorFlow.PluginSdk
 @using CreatorFlow.UI.Components.Canvas
 @inject ProjectStore ProjectStore
 @inject FileHandlerRegistry FileHandlers
+@inject PluginCatalog Plugins
 
 <div class="canvas-page" style="position:relative;height:85vh">
     <div class="cf-overlay cf-overlay-topleft cf-overlay-menu">
@@ -39,6 +42,11 @@
                 + Asset
                 <InputFile OnChange="AddAssetAsync" class="hidden" accept="image/*,video/*,audio/*" />
             </label>
+            @foreach (var pluginNode in Plugins.Current.NodeSchemas)
+            {
+                <button class="cf-btn" disabled="@_loading" data-plugin-type="@pluginNode.Key"
+                        @onclick="() => AddPluginNode(pluginNode.Key)">+ @pluginNode.Value.Title</button>
+            }
             <button class="cf-btn-primary" disabled="@_loading" @onclick="SaveAsync">Lưu</button>
         </div>
     </div>
@@ -91,6 +99,12 @@
     private int _generation;
     private bool _loading;
 
+    /// <summary>Subscribes to live plugin schema additions and removals.</summary>
+    protected override void OnInitialized() => Plugins.Changed += HandleCatalogChanged;
+
+    /// <summary>Unsubscribes from the shared plugin catalog.</summary>
+    public void Dispose() => Plugins.Changed -= HandleCatalogChanged;
+
     /// <summary>
     /// (Re)loads whenever the route parameter changes. A generation token drops
     /// results from stale loads when the user switches projects mid-load.
@@ -140,12 +154,7 @@
         _diagram.RegisterComponent<GenerationNodeModel, GenerationNodeWidget>();
 
         foreach (var node in _document.Nodes)
-        {
-            CanvasNodeModel model = node.Type is CanvasNodeType.ImageGeneration or CanvasNodeType.VideoGeneration
-                ? new GenerationNodeModel(node)
-                : new CanvasNodeModel(node);
-            _diagram.Nodes.Add(model);
-        }
+            _diagram.Nodes.Add(CreateNodeModel(node));
 
         var modelsById = _diagram.Nodes.OfType<CanvasNodeModel>().ToDictionary(m => m.Node.Id);
         foreach (var edge in _document.Edges)
@@ -160,6 +169,33 @@
                     target.GetPort(PortAlignment.Left)!));
             }
         }
+    }
+
+    private CanvasNodeModel CreateNodeModel(CanvasNode node) =>
+        node.Type is CanvasNodeType.ImageGeneration or CanvasNodeType.VideoGeneration
+            ? new GenerationNodeModel(node)
+            : new CanvasNodeModel(node, GetPluginSchema(node));
+
+    private PluginNodeDefinition? GetPluginSchema(CanvasNode node) =>
+        node.Type == CanvasNodeType.Plugin
+        && node.Data.PluginType is not null
+        && Plugins.Current.NodeSchemas.TryGetValue(node.Data.PluginType, out var schema)
+            ? schema
+            : null;
+
+    private void HandleCatalogChanged()
+    {
+        var generation = _generation;
+        _ = InvokeAsync(() =>
+        {
+            if (generation != _generation) return;
+            foreach (var model in _diagram?.Nodes.OfType<CanvasNodeModel>() ?? [])
+            {
+                model.SetPluginSchema(GetPluginSchema(model.Node));
+                model.Refresh();
+            }
+            StateHasChanged();
+        });
     }
 
     private async Task BuildAssetUrlsAsync(WorkspaceFiles files, int generation)
@@ -214,6 +250,16 @@
         node.Data.Prompt = "";
         node.Data.Workflow = type == CanvasNodeType.VideoGeneration ? "text2video" : "text2img";
         _diagram.Nodes.Add(new GenerationNodeModel(node));
+    }
+
+    private void AddPluginNode(string pluginType)
+    {
+        if (_diagram is null || _loading
+            || !Plugins.Current.NodeSchemas.TryGetValue(pluginType, out var schema)) return;
+        var offset = _document.Nodes.Count;
+        var node = _store!.AddPluginNode(_document, pluginType, schema.SchemaVersion,
+            x: 80 + offset * 40, y: 80 + offset * 30);
+        _diagram.Nodes.Add(new CanvasNodeModel(node, schema));
     }
 
     private async Task AddAssetAsync(InputFileChangeEventArgs args)

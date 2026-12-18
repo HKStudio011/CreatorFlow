@@ -23,4 +23,7 @@ public enum CanvasNodeType
 
     /// <summary>One ordered shot from an applied storyboard.</summary>
     Shot,
+
+    /// <summary>Declarative node owned by a loaded plugin.</summary>
+    Plugin,
 }

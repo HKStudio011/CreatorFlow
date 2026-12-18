@@ -3,6 +3,7 @@ using Blazor.Diagrams.Components;
 using Bunit;
 using CreatorFlow.Core.Canvas;
 using CreatorFlow.Core.FileHandlers;
+using CreatorFlow.Core.Plugins;
 using CreatorFlow.Core.Workspace;
 using CreatorFlow.UI.Components.Canvas;
 using CreatorFlow.UI.Components.Pages;
@@ -120,7 +121,9 @@ public sealed class CanvasPageRenderingTests
             Context = new BunitContext();
             Context.JSInterop.Mode = JSRuntimeMode.Loose;
             Context.Services.AddSingleton(Projects);
-            Context.Services.AddSingleton(new FileHandlerRegistry());
+            var plugins = new PluginCatalog();
+            Context.Services.AddSingleton(plugins);
+            Context.Services.AddSingleton(new FileHandlerRegistry(plugins));
             Context.ComponentFactories.AddStub<AgentChat>();
             Context.ComponentFactories.Add<DiagramCanvas, DiagramCanvasStub>();
         }

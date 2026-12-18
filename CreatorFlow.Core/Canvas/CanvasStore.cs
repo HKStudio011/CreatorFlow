@@ -52,6 +52,28 @@ public sealed class CanvasStore
         return node;
     }
 
+    /// <summary>Adds a declarative plugin node at the given canvas position and returns it.</summary>
+    public CanvasNode AddPluginNode(
+        CanvasDocument document, string pluginType, int schemaVersion, double x, double y)
+    {
+        ArgumentNullException.ThrowIfNull(document);
+        ArgumentException.ThrowIfNullOrWhiteSpace(pluginType);
+        ArgumentOutOfRangeException.ThrowIfLessThan(schemaVersion, 1);
+        var node = new CanvasNode
+        {
+            Type = CanvasNodeType.Plugin,
+            X = x,
+            Y = y,
+            Data = new CanvasNodeData
+            {
+                PluginType = pluginType,
+                PluginSchemaVersion = schemaVersion,
+            },
+        };
+        document.Nodes.Add(node);
+        return node;
+    }
+
     /// <summary>Updates a node's position.</summary>
     public void MoveNode(CanvasDocument document, string nodeId, double x, double y)
     {

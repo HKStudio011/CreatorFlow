@@ -45,6 +45,20 @@
             }
             break;
 
+        case CanvasNodeType.Plugin:
+            @if (Node.PluginSchema is { } pluginSchema)
+            {
+                <PluginNodeFields Node="Node.Node" Schema="pluginSchema" />
+            }
+            else
+            {
+                <div class="cf-plugin-unavailable" role="status">
+                    <span>Plugin unavailable</span><br />
+                    <small>@Node.Node.Data.PluginType</small>
+                </div>
+            }
+            break;
+
         case CanvasNodeType.Shot:
             <div class="cf-node-shot-title">@Node.Node.Data.ShotTitle</div>
             <p class="cf-node-shot-description">@Node.Node.Data.TextContent</p>

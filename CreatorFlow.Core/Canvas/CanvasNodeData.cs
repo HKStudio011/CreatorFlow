@@ -1,3 +1,5 @@
+using System.Text.Json.Nodes;
+
 namespace CreatorFlow.Core.Canvas;
 
 /// <summary>
@@ -36,4 +38,13 @@ public sealed class CanvasNodeData
 
     /// <summary>Zero-based sequence position for a <see cref="CanvasNodeType.Shot"/> node.</summary>
     public int? ShotOrder { get; set; }
+
+    /// <summary>Plugin-qualified node type (<c>pluginId:nodeId</c>) for a plugin node.</summary>
+    public string? PluginType { get; set; }
+
+    /// <summary>Plugin-defined schema version used when the node was created.</summary>
+    public int? PluginSchemaVersion { get; set; }
+
+    /// <summary>Raw declarative properties, including fields unknown to the current schema.</summary>
+    public JsonObject PluginProperties { get; set; } = new();
 }

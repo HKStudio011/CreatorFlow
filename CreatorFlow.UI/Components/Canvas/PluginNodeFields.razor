@@ -1,0 +1,104 @@
+@using System.Globalization
+@using System.Text.Json
+@using System.Text.Json.Nodes
+@using CreatorFlow.Core.Canvas
+@using CreatorFlow.Core.Plugins
+
+<div class="cf-plugin-fields">
+    @foreach (var field in Schema.Fields)
+    {
+        <label class="cf-plugin-field grid gap-1 mt-2 text-sm">
+            <span class="cf-muted">@field.Title</span>
+            @switch (field.Type)
+            {
+                case "text":
+                case "assetPath":
+                    <input class="cf-input w-full" type="text" value="@StringValue(field.Id)"
+                           data-field-id="@field.Id" data-field-type="@field.Type" required="@field.Required"
+                           @oninput="args => SetString(field.Id, args)" @onkeydown:stopPropagation />
+                    break;
+
+                case "multiline":
+                    <textarea class="cf-input w-full" rows="4" value="@StringValue(field.Id)"
+                              data-field-id="@field.Id" data-field-type="@field.Type" required="@field.Required"
+                              @oninput="args => SetString(field.Id, args)" @onkeydown:stopPropagation></textarea>
+                    break;
+
+                case "number":
+                    <input class="cf-input w-full" type="number" step="any" value="@NumberValue(field.Id)"
+                           data-field-id="@field.Id" data-field-type="@field.Type" required="@field.Required"
+                           @onchange="args => SetNumber(field.Id, args)" @onkeydown:stopPropagation />
+                    break;
+
+                case "boolean":
+                    <input type="checkbox" checked="@BooleanValue(field.Id)"
+                           data-field-id="@field.Id" data-field-type="@field.Type" required="@field.Required"
+                           @onchange="args => SetBoolean(field.Id, args)" @onkeydown:stopPropagation />
+                    break;
+
+                case "select":
+                    <select class="cf-select w-full" value="@StringValue(field.Id)"
+                            data-field-id="@field.Id" data-field-type="@field.Type" required="@field.Required"
+                            @onchange="args => SetString(field.Id, args)">
+                        <option value="">Chọn…</option>
+                        @foreach (var option in field.Options)
+                        {
+                            <option value="@option">@option</option>
+                        }
+                    </select>
+                    break;
+            }
+        </label>
+    }
+</div>
+
+@code {
+    /// <summary>Domain node whose raw properties are edited in place.</summary>
+    [Parameter, EditorRequired]
+    public CanvasNode Node { get; set; } = null!;
+
+    /// <summary>Current compatible declarative schema.</summary>
+    [Parameter, EditorRequired]
+    public PluginNodeDefinition Schema { get; set; } = null!;
+
+    private JsonObject Properties => Node.Data.PluginProperties;
+
+    private string StringValue(string id) => Value(id, JsonValueKind.String)?.GetValue<string>() ?? "";
+
+    private string NumberValue(string id) => Value(id, JsonValueKind.Number)?.ToJsonString() ?? "";
+
+    private bool BooleanValue(string id)
+    {
+        var value = Properties.TryGetPropertyValue(id, out var node) ? node as JsonValue : null;
+        return (value?.GetValueKind() is JsonValueKind.True or JsonValueKind.False) && value!.GetValue<bool>();
+    }
+
+    private JsonValue? Value(string id, JsonValueKind kind) =>
+        Properties.TryGetPropertyValue(id, out var node)
+        && node is JsonValue value
+        && value.GetValueKind() == kind
+            ? value
+            : null;
+
+    private void SetString(string id, ChangeEventArgs args) =>
+        Properties[id] = JsonValue.Create(args.Value?.ToString() ?? "");
+
+    private void SetNumber(string id, ChangeEventArgs args)
+    {
+        var text = args.Value?.ToString();
+        if (string.IsNullOrWhiteSpace(text))
+        {
+            Properties.Remove(id);
+            return;
+        }
+
+        if (double.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out var value)
+            && double.IsFinite(value))
+        {
+            Properties[id] = JsonValue.Create(value);
+        }
+    }
+
+    private void SetBoolean(string id, ChangeEventArgs args) =>
+        Properties[id] = JsonValue.Create(args.Value is bool value && value);
+}
