@@ -22,4 +22,4 @@
 - [x] Functional requirements có owning modules, integration seams và acceptance matrix
 - [x] Full old+new tests/npm/sequential builds và independent Spec/Security reviews là exit gates
 - [x] Builder check độc lập hoàn tất; không còn câu hỏi quan trọng trước planning
-- [ ] User approve design spec trước khi viết implementation plan hoặc production code
+- [x] User approve design spec ngày 2026-12-17 trước khi viết implementation plan hoặc production code

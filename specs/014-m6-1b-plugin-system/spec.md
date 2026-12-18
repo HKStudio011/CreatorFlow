@@ -123,7 +123,7 @@ Giữ nguyên `IFileHandler` và `ITextFileReader`. Thêm một surface nhỏ th
 - `ICreatorFlowPlugin`: entry point trả file-handler và tool contributions; declarative node definitions đọc từ manifest.
 - `IPluginTool`: stable local `Id` và `InvokeAsync(JsonElement input, IPluginToolContext context, CancellationToken ct)` trả structured JSON result.
 - `IPluginToolContext`: chỉ expose guarded workspace và plugin-owned canvas operations cần cho logic + schema.
-- `IPluginWorkspace`: mở rộng `ITextFileReader` với bounded read/write text cần cho sample và basic tools; mọi path vẫn qua `WorkspaceFiles` guards ở Core adapter.
+- `IPluginWorkspace`: mở rộng `ITextFileReader` với bounded read/write text và guarded directory creation cần cho sample/basic tools; mọi path vẫn qua `WorkspaceFiles` guards ở Core adapter.
 - `IPluginCanvas`: create/update **plugin-owned nodes của chính plugin** bằng typed node ID + JSON properties. Không expose `CanvasDocument`, Core types hoặc quyền sửa built-in/other-plugin nodes.
 
 Core adapters tạo `AIFunction`/MCP results từ JSON schema và contracts này. PluginSdk không reference `Microsoft.Extensions.AI` hoặc MCP SDK.
