@@ -1,12 +1,17 @@
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using Bunit;
+using CreatorFlow.Core.Automations;
 using CreatorFlow.Core.Canvas;
 using CreatorFlow.Core.Mcp;
 using CreatorFlow.Core.Plugins;
 using CreatorFlow.Core.Workspace;
 using CreatorFlow.PluginSdk;
+using CreatorFlow.UI.Components.Canvas;
 using Microsoft.Extensions.AI;
+using Microsoft.Extensions.DependencyInjection;
+using TestContext = Xunit.TestContext;
 
 namespace CreatorFlow.Test.Plugins;
 
@@ -222,6 +227,55 @@ public sealed class PluginToolGatewayTests
         Assert.DoesNotContain(GatewayTestPlugin.ConfiguredSecret, result, StringComparison.Ordinal);
     }
 
+    [Fact]
+    public async Task Send_InteractiveComposition_UsesRegisteredPluginGatewayAndRedactsConfiguredSecret()
+    {
+        await using var fixture = await Fixture.LoadTestPluginAsync();
+        var workspaceRoot = Path.Combine(
+            Path.GetTempPath(), "cf-plugin-interactive-" + Guid.NewGuid().ToString("N"));
+        var projects = new ProjectStore(workspaceRoot);
+        await projects.CreateProjectAsync("interactive");
+        var files = projects.OpenProject("interactive");
+        var store = new CanvasStore(files);
+        var document = await store.LoadAsync();
+        var settings = new AppSettings { LlmApiKey = GatewayTestPlugin.ConfiguredSecret };
+        var configurationStore = new McpConfigurationStore(settings);
+        var gateway = new PluginToolGateway(fixture.Catalog, new McpRedactorFactory(configurationStore));
+        var mcpGateway = new McpToolGateway(configurationStore, new McpConnectionManager(configurationStore));
+        var chatClient = new ToolInvokingChatClient("plugin__test.gateway__configured_secret_result");
+        await using var automationManager = new AutomationManager(
+            projects, chatClient, mcpGateway, gateway);
+        using var renderer = new BunitContext();
+        renderer.JSInterop.Mode = JSRuntimeMode.Loose;
+        renderer.Services.AddSingleton(projects);
+        renderer.Services.AddSingleton(fixture.Catalog);
+        renderer.Services.AddSingleton(gateway);
+        renderer.Services.AddSingleton(mcpGateway);
+        renderer.Services.AddSingleton<IChatClient>(chatClient);
+        renderer.Services.AddSingleton(automationManager);
+
+        try
+        {
+            var page = renderer.Render<AgentChat>(parameters => parameters
+                .Add(component => component.ProjectName, "interactive")
+                .Add(component => component.Document, document)
+                .Add(component => component.Store, store));
+            page.WaitForAssertion(() => Assert.NotEmpty(page.FindAll("select option")));
+            page.Find("input.cf-input").Input("call the configured-secret plugin");
+            page.Find("button.cf-btn-primary").Click();
+
+            page.WaitForAssertion(
+                () => Assert.Contains("[REDACTED]", page.Markup, StringComparison.Ordinal),
+                TimeSpan.FromSeconds(5));
+            Assert.DoesNotContain(
+                GatewayTestPlugin.ConfiguredSecret, page.Markup, StringComparison.Ordinal);
+        }
+        finally
+        {
+            if (Directory.Exists(workspaceRoot)) Directory.Delete(workspaceRoot, recursive: true);
+        }
+    }
+
     [Theory]
     [InlineData("read_only_write")]
     [InlineData("read_only_create_directory")]
@@ -293,6 +347,34 @@ public sealed class PluginToolGatewayTests
     }
 
     private static JsonElement Arguments(string json) => JsonDocument.Parse(json).RootElement.Clone();
+
+    private sealed class ToolInvokingChatClient : IChatClient
+    {
+        private readonly string _toolName;
+
+        public ToolInvokingChatClient(string toolName) => _toolName = toolName;
+
+        public Task<ChatResponse> GetResponseAsync(
+            IEnumerable<ChatMessage> messages,
+            ChatOptions? options = null,
+            CancellationToken cancellationToken = default) => throw new NotSupportedException();
+
+        public async IAsyncEnumerable<ChatResponseUpdate> GetStreamingResponseAsync(
+            IEnumerable<ChatMessage> messages,
+            ChatOptions? options = null,
+            [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken cancellationToken = default)
+        {
+            var tool = options?.Tools?.OfType<AIFunction>().Single(candidate =>
+                string.Equals(candidate.Name, _toolName, StringComparison.Ordinal));
+            var result = await tool!.InvokeAsync(new AIFunctionArguments(), cancellationToken);
+            yield return new ChatResponseUpdate(
+                ChatRole.Assistant, result as string ?? result?.ToString() ?? string.Empty);
+        }
+
+        public object? GetService(Type serviceType, object? serviceKey = null) => null;
+
+        public void Dispose() { }
+    }
 
     private sealed class Fixture : IAsyncDisposable
     {
