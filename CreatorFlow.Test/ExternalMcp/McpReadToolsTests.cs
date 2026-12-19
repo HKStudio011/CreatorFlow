@@ -3,6 +3,8 @@ using System.Net.Http.Headers;
 using System.Text.Json;
 using CreatorFlow.Core.Automations;
 using CreatorFlow.Core.ExternalMcp;
+using CreatorFlow.Core.Mcp;
+using CreatorFlow.Core.Plugins;
 using CreatorFlow.Core.Workspace;
 using CreatorFlow.McpServer;
 using Microsoft.AspNetCore.Http;
@@ -502,6 +504,172 @@ public sealed class McpReadToolsTests
     }
 
     [Fact]
+    public async Task PluginTools_EnforceGlobalToolAndProjectReadPolicyWithoutProjectOracle()
+    {
+        using var harness = new ToolHarness();
+        await harness.SeedReadProjectAsync("project-a");
+        await harness.SeedReadProjectAsync("project-b");
+        harness.Settings.Projects =
+        [
+            new McpProjectPermission { ProjectName = "project-a", Read = true },
+            new McpProjectPermission { ProjectName = "project-b", Read = false },
+        ];
+        await harness.Catalog.LoadAsync(
+            Path.Combine(AppContext.BaseDirectory, "sample.cfnote"),
+            TestContext.Current.CancellationToken);
+        var cancellationToken = TestContext.Current.CancellationToken;
+
+        harness.Settings.EnabledTools.Remove("list_plugin_tools");
+        var disabled = await Assert.ThrowsAsync<McpToolError>(
+            () => harness.Tools.ListPluginToolsAsync("project-a", cancellationToken));
+        Assert.Equal("tool_disabled", disabled.Reason);
+        harness.Settings.EnabledTools.Add("list_plugin_tools");
+
+        var listed = await harness.Tools.ListPluginToolsAsync("project-a", cancellationToken);
+        using var document = JsonDocument.Parse(listed);
+        var names = document.RootElement.GetProperty("tools").EnumerateArray()
+            .Select(tool => tool.GetProperty("name").GetString())
+            .ToArray();
+        Assert.Equal(
+            ["plugin__sample.cfnote__create_note", "plugin__sample.cfnote__slow_note"],
+            names);
+
+        var deniedList = await Assert.ThrowsAsync<McpToolError>(
+            () => harness.Tools.ListPluginToolsAsync("project-b", cancellationToken));
+        var deniedCall = await Assert.ThrowsAsync<McpToolError>(
+            () => harness.Tools.CallPluginToolAsync(
+                "project-b",
+                "plugin__sample.cfnote__create_note",
+                JsonDocument.Parse("{}").RootElement,
+                cancellationToken));
+        Assert.Equal(deniedList.Message, deniedCall.Message);
+        Assert.Equal("project_not_allowed", deniedList.Reason);
+        Assert.DoesNotContain("project-b", deniedList.Message, StringComparison.Ordinal);
+        Assert.Empty(AuditFiles(harness, "project-b"));
+    }
+
+    [Fact]
+    public async Task PluginTools_MutatingCallRequiresProjectWriteAndAuditsExposedTool()
+    {
+        using var harness = new ToolHarness();
+        await harness.SeedReadProjectAsync("project-a");
+        harness.Settings.Projects =
+        [
+            new McpProjectPermission { ProjectName = "project-a", Read = true, Write = false },
+        ];
+        await harness.Catalog.LoadAsync(
+            Path.Combine(AppContext.BaseDirectory, "sample.cfnote"),
+            TestContext.Current.CancellationToken);
+        var cancellationToken = TestContext.Current.CancellationToken;
+        const string exposedName = "plugin__sample.cfnote__create_note";
+        var arguments = JsonDocument.Parse("{\"name\":\"external-note\",\"body\":\"hello\"}").RootElement;
+
+        var denied = await Assert.ThrowsAsync<McpToolError>(() => harness.Tools.CallPluginToolAsync(
+            "project-a", exposedName, arguments, cancellationToken));
+
+        Assert.Equal(StatusCodes.Status403Forbidden, denied.StatusCode);
+        Assert.Equal("project_not_allowed", denied.Reason);
+        Assert.False(File.Exists(Path.Combine(harness.ProjectDirectory("project-a"), "assets", "external-note.cfnote")));
+        var deniedAudit = Assert.Single(await harness.CreateProjectAuditStore("project-a").ListAsync(cancellationToken));
+        Assert.Equal(ExternalCallAuditStatus.Denied, deniedAudit.Status);
+        Assert.Empty(await harness.CreateWorkspaceAuditStore().ListAsync(cancellationToken));
+
+        harness.Settings.Projects[0].Write = true;
+        var result = await harness.Tools.CallPluginToolAsync(
+            "project-a", exposedName, arguments, cancellationToken);
+
+        Assert.Contains("assets/external-note.cfnote", result, StringComparison.Ordinal);
+        var audit = Assert.Single(
+            await harness.CreateProjectAuditStore("project-a").ListAsync(cancellationToken),
+            candidate => candidate.Status == ExternalCallAuditStatus.Done);
+        Assert.Equal("call_plugin_tool", audit.Tool);
+        Assert.Equal(exposedName, audit.ExternalToolName);
+        Assert.Contains("assets/external-note.cfnote", audit.ResultPreview, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Host_PluginToolsFollowLiveCatalogWithoutListenerRebind()
+    {
+        using var harness = new ToolHarness();
+        await harness.SeedReadProjectAsync("project-a");
+        harness.Settings.Projects =
+        [
+            new McpProjectPermission { ProjectName = "project-a", Read = true, Write = true },
+        ];
+        await harness.Catalog.LoadAsync(
+            Path.Combine(AppContext.BaseDirectory, "sample.cfnote"),
+            TestContext.Current.CancellationToken);
+        await using var host = new McpServerHost(
+            harness.SettingsStore,
+            harness.Projects,
+            harness.Automation,
+            new McpCertificateManager(),
+            allowEphemeralPort: true,
+            appSettings: harness.AppSettings,
+            pluginCatalog: harness.Catalog,
+            pluginToolGateway: harness.PluginGateway);
+        var endpoint = await host.StartAsync(TestContext.Current.CancellationToken);
+        Assert.NotNull(endpoint);
+
+        using var httpClient = new HttpClient();
+        httpClient.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", ValidToken);
+        await using var transport = new HttpClientTransport(
+            new HttpClientTransportOptions
+            {
+                Endpoint = new Uri(endpoint.Url),
+                TransportMode = HttpTransportMode.StreamableHttp,
+                ConnectionTimeout = TimeSpan.FromSeconds(10),
+            },
+            httpClient,
+            loggerFactory: null,
+            ownsHttpClient: false);
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        await using var client = await McpClient.CreateAsync(transport, cancellationToken: timeout.Token);
+
+        var listed = await client.CallToolAsync(
+            "list_plugin_tools",
+            new Dictionary<string, object?> { ["projectName"] = "project-a" },
+            cancellationToken: timeout.Token);
+        Assert.NotEqual(true, listed.IsError);
+        Assert.Contains("plugin__sample.cfnote__create_note", Text(listed), StringComparison.Ordinal);
+
+        var called = await client.CallToolAsync(
+            "call_plugin_tool",
+            new Dictionary<string, object?>
+            {
+                ["projectName"] = "project-a",
+                ["toolName"] = "plugin__sample.cfnote__create_note",
+                ["arguments"] = JsonSerializer.SerializeToElement(new { name = "live-note", body = "live" }),
+            },
+            cancellationToken: timeout.Token);
+        Assert.NotEqual(true, called.IsError);
+        Assert.Contains("assets/live-note.cfnote", Text(called), StringComparison.Ordinal);
+
+        await harness.Catalog.UnloadAsync("sample.cfnote", timeout.Token);
+        Assert.Equal(McpServerHostState.Listening, host.ObservedState);
+        Assert.Equal(endpoint.Url, host.ObservedEndpoint?.Url);
+
+        var afterUnload = await client.CallToolAsync(
+            "list_plugin_tools",
+            new Dictionary<string, object?> { ["projectName"] = "project-a" },
+            cancellationToken: timeout.Token);
+        Assert.NotEqual(true, afterUnload.IsError);
+        Assert.DoesNotContain("plugin__sample.cfnote__create_note", Text(afterUnload), StringComparison.Ordinal);
+
+        var stale = await client.CallToolAsync(
+            "call_plugin_tool",
+            new Dictionary<string, object?>
+            {
+                ["projectName"] = "project-a",
+                ["toolName"] = "plugin__sample.cfnote__create_note",
+                ["arguments"] = JsonSerializer.SerializeToElement(new { name = "stale", body = "no" }),
+            },
+            cancellationToken: timeout.Token);
+        Assert.Equal(true, stale.IsError);
+        Assert.Contains("plugin_unavailable", Text(stale), StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task Host_ExposesReadToolsAndUsesAuthenticatedContextForAudit()
     {
         using var harness = new ToolHarness();
@@ -601,14 +769,17 @@ public sealed class McpReadToolsTests
     private sealed class ToolHarness : IDisposable
     {
         public static readonly string[] AllReadTools =
-            ["get_canvas_summary", "get_timeline", "list_projects", "read_workspace_file", "recall"];
+        [
+            "call_plugin_tool", "get_canvas_summary", "get_timeline", "list_plugin_tools", "list_projects",
+            "read_workspace_file", "recall",
+        ];
         public static readonly string[] AllTools =
         [
-            "add_timeline_asset", "call_external_mcp_tool", "cancel_task", "create_text_node", "get_canvas_summary",
-            "get_task_status", "get_timeline", "list_external_mcp_tools", "list_projects", "read_workspace_file", "recall",
-            "set_timeline_audio",
-            "start_agent_task", "start_delegation_task", "start_media_generation", "start_timeline_export",
-            "update_text_node", "write_workspace_file",
+            "add_timeline_asset", "call_external_mcp_tool", "call_plugin_tool", "cancel_task", "create_text_node",
+            "get_canvas_summary", "get_task_status", "get_timeline", "list_external_mcp_tools", "list_plugin_tools",
+            "list_projects", "read_workspace_file", "recall", "set_timeline_audio", "start_agent_task",
+            "start_delegation_task", "start_media_generation", "start_timeline_export", "update_text_node",
+            "write_workspace_file",
         ];
 
         public ToolHarness()
@@ -623,20 +794,33 @@ public sealed class McpReadToolsTests
                 Token = ValidToken,
                 EnabledTools = [.. AllReadTools],
             };
-            SettingsStore = new McpServerSettingsStore(new AppSettings { McpServer = Settings });
+            AppSettings = new AppSettings { McpServer = Settings };
+            SettingsStore = new McpServerSettingsStore(AppSettings);
             Automation = new AutomationManager(Projects, new ExternalMcpUnusedChatClient());
+            Catalog = new PluginCatalog(TimeSpan.FromMilliseconds(200));
+            PluginGateway = new PluginToolGateway(
+                Catalog, new McpRedactorFactory(new McpConfigurationStore(AppSettings)));
+            PluginToolService = new ExternalPluginToolService(Catalog, PluginGateway);
             var httpContext = new DefaultHttpContext();
             httpContext.Items[McpAuthMiddleware.ClientIdHashKey] = "client-hash";
             httpContext.Items[McpAuthMiddleware.ClientIpKey] = "127.0.0.1";
             Tools = new ExternalMcpTools(
-                SettingsStore, Projects, new HttpContextAccessor { HttpContext = httpContext }, Automation);
+                SettingsStore,
+                Projects,
+                new HttpContextAccessor { HttpContext = httpContext },
+                Automation,
+                pluginToolService: PluginToolService);
         }
 
         public string Root { get; }
         public ProjectStore Projects { get; }
         public McpServerSettings Settings { get; }
+        public AppSettings AppSettings { get; }
         public McpServerSettingsStore SettingsStore { get; }
         public AutomationManager Automation { get; }
+        public PluginCatalog Catalog { get; }
+        public PluginToolGateway PluginGateway { get; }
+        public ExternalPluginToolService PluginToolService { get; }
         public ExternalMcpTools Tools { get; }
 
         public string ProjectDirectory(string name) => Path.Combine(Projects.RootDirectory, name);

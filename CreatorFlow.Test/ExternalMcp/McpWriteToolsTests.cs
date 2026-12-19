@@ -1,6 +1,9 @@
+using System.Text.Json;
 using CreatorFlow.Core.Automations;
 using CreatorFlow.Core.Canvas;
 using CreatorFlow.Core.ExternalMcp;
+using CreatorFlow.Core.Mcp;
+using CreatorFlow.Core.Plugins;
 using CreatorFlow.Core.Workspace;
 using CreatorFlow.McpServer;
 using Microsoft.AspNetCore.Http;
@@ -366,6 +369,31 @@ public sealed class McpWriteToolsTests
         Assert.Equal(expectedChanges, changes);
     }
 
+    [Fact]
+    public async Task CallPluginTool_InvalidArguments_PersistsSanitizedErrorAudit()
+    {
+        await using var harness = new ToolHarness();
+        harness.CreateProject("project-a");
+        harness.AllowWrite("project-a");
+        await harness.Catalog.LoadAsync(
+            Path.Combine(AppContext.BaseDirectory, "sample.cfnote"),
+            TestContext.Current.CancellationToken);
+        const string exposedName = "plugin__sample.cfnote__create_note";
+        var cancellationToken = TestContext.Current.CancellationToken;
+
+        var error = await Assert.ThrowsAsync<McpToolError>(() => harness.Tools.CallPluginToolAsync(
+            "project-a", exposedName, JsonDocument.Parse("{}").RootElement, cancellationToken));
+
+        Assert.Equal(StatusCodes.Status422UnprocessableEntity, error.StatusCode);
+        Assert.Equal("plugin_tool_input_invalid", error.Reason);
+        var audit = Assert.Single(await harness.CreateProjectAuditStore("project-a").ListAsync(cancellationToken));
+        Assert.Equal("call_plugin_tool", audit.Tool);
+        Assert.Equal(exposedName, audit.ExternalToolName);
+        Assert.Equal(ExternalCallAuditStatus.Error, audit.Status);
+        Assert.Contains("plugin_tool_input_invalid", audit.Error, StringComparison.Ordinal);
+        Assert.DoesNotContain("CreateNoteTool", audit.Error, StringComparison.Ordinal);
+    }
+
     private static Task<string> InvokeAsync(ToolHarness harness, string tool, CancellationToken cancellationToken) =>
         tool switch
         {
@@ -397,21 +425,38 @@ public sealed class McpWriteToolsTests
                 Enabled = true,
                 Port = 0,
                 Token = ValidToken,
-                EnabledTools = ["create_text_node", "update_text_node", "write_workspace_file"],
+                EnabledTools =
+                [
+                    "create_text_node", "update_text_node", "write_workspace_file",
+                    "list_plugin_tools", "call_plugin_tool",
+                ],
             };
-            var settingsStore = new McpServerSettingsStore(new AppSettings { McpServer = Settings });
+            AppSettings = new AppSettings { McpServer = Settings };
+            var settingsStore = new McpServerSettingsStore(AppSettings);
             Automation = new AutomationManager(Projects, new ExternalMcpUnusedChatClient());
+            Catalog = new PluginCatalog(TimeSpan.FromMilliseconds(200));
+            PluginGateway = new PluginToolGateway(
+                Catalog, new McpRedactorFactory(new McpConfigurationStore(AppSettings)));
+            PluginToolService = new ExternalPluginToolService(Catalog, PluginGateway);
             var httpContext = new DefaultHttpContext();
             httpContext.Items[McpAuthMiddleware.ClientIdHashKey] = "client-hash";
             httpContext.Items[McpAuthMiddleware.ClientIpKey] = "127.0.0.1";
             Tools = new ExternalMcpTools(
-                settingsStore, Projects, new HttpContextAccessor { HttpContext = httpContext }, Automation);
+                settingsStore,
+                Projects,
+                new HttpContextAccessor { HttpContext = httpContext },
+                Automation,
+                pluginToolService: PluginToolService);
         }
 
         public string Root { get; }
         public ProjectStore Projects { get; }
         public McpServerSettings Settings { get; }
+        public AppSettings AppSettings { get; }
         public AutomationManager Automation { get; }
+        public PluginCatalog Catalog { get; }
+        public PluginToolGateway PluginGateway { get; }
+        public ExternalPluginToolService PluginToolService { get; }
         public ExternalMcpTools Tools { get; }
 
         public string ProjectDirectory(string name) => Path.Combine(Projects.RootDirectory, name);
@@ -437,6 +482,9 @@ public sealed class McpWriteToolsTests
 
         public Task<CanvasDocument> LoadCanvasAsync(string projectName) =>
             new CanvasStore(new WorkspaceFiles(ProjectDirectory(projectName))).LoadAsync();
+
+        public ExternalCallAuditStore CreateProjectAuditStore(string projectName) => new(
+            new WorkspaceFiles(ProjectDirectory(projectName)), [ValidToken]);
 
         public async ValueTask DisposeAsync()
         {

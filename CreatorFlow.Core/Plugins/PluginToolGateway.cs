@@ -45,6 +45,9 @@ public sealed class PluginToolGateway
         CanvasDocument document) =>
         CreateToolsCore(files, store, document, readOnlyOnly: true, writeAllowed: false);
 
+    /// <summary>Creates the redactor bound to this gateway's configured secret source.</summary>
+    internal McpRedactor CreateRedactor() => _redactorFactory?.Create() ?? EmptyRedactor;
+
     /// <summary>Validates and invokes a tool by name using its current descriptor and operation lease.</summary>
     public async Task<string> InvokeAsync(
         IWorkspaceFiles files,

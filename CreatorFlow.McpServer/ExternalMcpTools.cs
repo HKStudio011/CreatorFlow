@@ -7,6 +7,7 @@ using CreatorFlow.Core.Agents;
 using CreatorFlow.Core.Automations;
 using CreatorFlow.Core.Canvas;
 using CreatorFlow.Core.ExternalMcp;
+using CreatorFlow.Core.Plugins;
 using CreatorFlow.Core.Timeline;
 using CreatorFlow.Core.Workspace;
 using Microsoft.AspNetCore.Http;
@@ -30,6 +31,7 @@ public sealed class ExternalMcpTools
     private readonly ExternalTimelineService _timelineService;
     private readonly ExternalTaskManager? _taskManager;
     private readonly ExternalMcpToolService? _externalToolService;
+    private readonly ExternalPluginToolService? _pluginToolService;
     private readonly AppSettings? _appSettings;
 
     /// <summary>Creates tools backed by shared project, automation, task, and authenticated HTTP services.</summary>
@@ -42,7 +44,8 @@ public sealed class ExternalMcpTools
         ExternalMediaService? mediaService = null,
         ExternalTimelineService? timelineService = null,
         ExternalMcpToolService? externalToolService = null,
-        AppSettings? appSettings = null)
+        AppSettings? appSettings = null,
+        ExternalPluginToolService? pluginToolService = null)
     {
         ArgumentNullException.ThrowIfNull(settingsStore);
         ArgumentNullException.ThrowIfNull(projects);
@@ -57,6 +60,7 @@ public sealed class ExternalMcpTools
         _taskManager = taskManager;
         _externalToolService = externalToolService;
         _appSettings = appSettings;
+        _pluginToolService = pluginToolService;
     }
 
     /// <summary>Lists only existing projects explicitly granted read permission.</summary>
@@ -458,6 +462,66 @@ public sealed class ExternalMcpTools
             auditExternalServerId: serverId,
             auditExternalToolName: toolName).ConfigureAwait(false) ?? "";
 
+    /// <summary>Lists loaded plugin descriptors for an authorized project.</summary>
+    [McpServerTool(Name = "list_plugin_tools", ReadOnly = true, Idempotent = true, OpenWorld = false)]
+    [Description("Lists at most 100 plugin tools currently loaded for an authorized project.")]
+    public async Task<string> ListPluginToolsAsync(
+        [Description("Exact project name")] string projectName,
+        CancellationToken cancellationToken = default) =>
+        await ExecuteAsync(
+            "list_plugin_tools",
+            projectName,
+            projectScoped: true,
+            new { projectName },
+            async (_, _, _) => await PluginToolService.ListAsync(cancellationToken).ConfigureAwait(false),
+            cancellationToken).ConfigureAwait(false) ?? "";
+
+    /// <summary>Invokes one current plugin tool through the shared guarded gateway.</summary>
+    [McpServerTool(Name = "call_plugin_tool", ReadOnly = false, Idempotent = false, OpenWorld = false)]
+    [Description("Calls a currently loaded plugin tool by its exposed name with validated JSON arguments.")]
+    public async Task<string> CallPluginToolAsync(
+        [Description("Exact project name")] string projectName,
+        [Description("Plugin-qualified exposed tool name")] string toolName,
+        [Description("JSON object validated against the current plugin tool schema")] JsonElement arguments,
+        CancellationToken cancellationToken = default) =>
+        await ExecuteAsync(
+            "call_plugin_tool",
+            projectName,
+            projectScoped: true,
+            new { projectName, toolName, arguments },
+            async (files, settings, canonicalProjectName) => await InvokePluginToolAsync(
+                files!, settings!, canonicalProjectName!, toolName, arguments, cancellationToken).ConfigureAwait(false),
+            cancellationToken,
+            auditExternalToolName: toolName).ConfigureAwait(false) ?? "";
+
+    private async Task<string> InvokePluginToolAsync(
+        WorkspaceFiles files,
+        McpServerSettings settings,
+        string projectName,
+        string toolName,
+        JsonElement arguments,
+        CancellationToken cancellationToken)
+    {
+        var writeAllowed = FindPermission(settings, projectName).Write;
+        try
+        {
+            return await PluginToolService.CallAsync(
+                files, toolName, arguments, writeAllowed, cancellationToken).ConfigureAwait(false);
+        }
+        catch (InvalidOperationException error) when (error.Message == "plugin_write_forbidden")
+        {
+            throw McpToolError.ProjectNotAllowed();
+        }
+        catch (InvalidOperationException error) when (error.Message == "plugin_unavailable")
+        {
+            throw McpToolError.NotFound(error.Message);
+        }
+        catch (InvalidOperationException error) when (error.Message == "plugin_tool_input_invalid")
+        {
+            throw McpToolError.Validation(error.Message);
+        }
+    }
+
     private async Task<string?> ExecuteAsync(
         string tool,
         string? projectName,
@@ -541,6 +605,9 @@ public sealed class ExternalMcpTools
 
     private ExternalMcpToolService ExternalToolService =>
         _externalToolService ?? throw new InvalidOperationException("The external MCP tool service is not configured.");
+
+    private ExternalPluginToolService PluginToolService =>
+        _pluginToolService ?? throw new InvalidOperationException("The external plugin tool service is not configured.");
 
     private ExternalTaskPayload CreateTaskPayload(object? payload)
     {

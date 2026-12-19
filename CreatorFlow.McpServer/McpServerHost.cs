@@ -4,6 +4,7 @@ using System.Security.Cryptography.X509Certificates;
 using CreatorFlow.Core.Automations;
 using CreatorFlow.Core.ExternalMcp;
 using CreatorFlow.Core.Mcp;
+using CreatorFlow.Core.Plugins;
 using CreatorFlow.Core.Workspace;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
@@ -25,6 +26,8 @@ public sealed class McpServerHost : IAsyncDisposable
     private readonly AutomationManager _automationManager;
     private readonly AppSettings _appSettings;
     private readonly McpToolGateway? _mcpToolGateway;
+    private readonly PluginCatalog? _pluginCatalog;
+    private readonly PluginToolGateway? _pluginToolGateway;
     private readonly McpCertificateManager _certificateManager;
     private readonly bool _allowEphemeralPort;
     private readonly Func<Task>? _rebindBarrier;
@@ -53,7 +56,9 @@ public sealed class McpServerHost : IAsyncDisposable
         ProjectStore projectStore,
         AutomationManager automationManager,
         AppSettings? appSettings = null,
-        McpToolGateway? mcpToolGateway = null)
+        McpToolGateway? mcpToolGateway = null,
+        PluginCatalog? pluginCatalog = null,
+        PluginToolGateway? pluginToolGateway = null)
         : this(
             settingsStore,
             projectStore,
@@ -61,7 +66,9 @@ public sealed class McpServerHost : IAsyncDisposable
             new McpCertificateManager(),
             allowEphemeralPort: false,
             appSettings,
-            mcpToolGateway) { }
+            mcpToolGateway,
+            pluginCatalog,
+            pluginToolGateway) { }
 
     internal McpServerHost(
         McpServerSettingsStore settingsStore,
@@ -83,6 +90,8 @@ public sealed class McpServerHost : IAsyncDisposable
         bool allowEphemeralPort,
         AppSettings? appSettings = null,
         McpToolGateway? mcpToolGateway = null,
+        PluginCatalog? pluginCatalog = null,
+        PluginToolGateway? pluginToolGateway = null,
         Func<Task>? rebindBarrier = null)
     {
         ArgumentNullException.ThrowIfNull(settingsStore);
@@ -94,6 +103,8 @@ public sealed class McpServerHost : IAsyncDisposable
         _automationManager = automationManager;
         _appSettings = appSettings ?? new AppSettings();
         _mcpToolGateway = mcpToolGateway;
+        _pluginCatalog = pluginCatalog;
+        _pluginToolGateway = pluginToolGateway;
         _certificateManager = certificateManager;
         _allowEphemeralPort = allowEphemeralPort;
         _rebindBarrier = rebindBarrier;
@@ -148,6 +159,12 @@ public sealed class McpServerHost : IAsyncDisposable
             {
                 builder.Services.AddSingleton(_mcpToolGateway);
                 builder.Services.AddSingleton<ExternalMcpToolService>();
+            }
+            if (_pluginCatalog is not null && _pluginToolGateway is not null)
+            {
+                builder.Services.AddSingleton(_pluginCatalog);
+                builder.Services.AddSingleton(_pluginToolGateway);
+                builder.Services.AddSingleton<ExternalPluginToolService>();
             }
 
             builder.Services.AddSingleton<ExternalAgentService>();
