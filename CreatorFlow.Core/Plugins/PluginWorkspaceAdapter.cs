@@ -10,22 +10,32 @@ public sealed class PluginWorkspaceAdapter : IPluginWorkspace
     private const int MaximumTextBytes = 65_536;
     private readonly IWorkspaceFiles _files;
     private readonly ITextFileReader _reader;
+    private readonly bool _writeAllowed;
 
     /// <summary>Binds plugin operations to an existing guarded workspace service.</summary>
     public PluginWorkspaceAdapter(IWorkspaceFiles files)
+        : this(files, writeAllowed: true)
+    {
+    }
+
+    internal PluginWorkspaceAdapter(IWorkspaceFiles files, bool writeAllowed)
     {
         ArgumentNullException.ThrowIfNull(files);
         _files = files;
         _reader = files as ITextFileReader
             ?? throw new ArgumentException("The workspace must support guarded text streams.", nameof(files));
+        _writeAllowed = writeAllowed;
     }
 
     /// <inheritdoc />
     public string RootDirectory => _files.RootDirectory;
 
     /// <inheritdoc />
-    public Task<Stream> OpenReadAsync(string path, CancellationToken ct = default) =>
-        _reader.OpenReadAsync(path, ct);
+    public async Task<Stream> OpenReadAsync(string path, CancellationToken ct = default)
+    {
+        var stream = await _reader.OpenReadAsync(path, ct).ConfigureAwait(false);
+        return new BoundedReadStream(stream, MaximumTextBytes);
+    }
 
     /// <inheritdoc />
     public async Task<string> ReadTextAsync(string path, CancellationToken ct = default)
@@ -50,6 +60,7 @@ public sealed class PluginWorkspaceAdapter : IPluginWorkspace
     /// <inheritdoc />
     public Task WriteTextAsync(string path, string content, CancellationToken ct = default)
     {
+        EnsureWriteAllowed();
         ArgumentNullException.ThrowIfNull(content);
         if (Encoding.UTF8.GetByteCount(content) > MaximumTextBytes)
             throw new InvalidDataException("plugin_workspace_too_large");
@@ -57,6 +68,94 @@ public sealed class PluginWorkspaceAdapter : IPluginWorkspace
     }
 
     /// <inheritdoc />
-    public Task CreateDirectoryAsync(string path, CancellationToken ct = default) =>
-        _files.MkdirAsync(path, ct);
+    public Task CreateDirectoryAsync(string path, CancellationToken ct = default)
+    {
+        EnsureWriteAllowed();
+        return _files.MkdirAsync(path, ct);
+    }
+
+    private void EnsureWriteAllowed()
+    {
+        if (!_writeAllowed) throw new InvalidOperationException("plugin_write_forbidden");
+    }
+
+    private sealed class BoundedReadStream : Stream
+    {
+        private readonly Stream _inner;
+        private readonly int _maximumBytes;
+        private int _total;
+
+        internal BoundedReadStream(Stream inner, int maximumBytes)
+        {
+            _inner = inner;
+            _maximumBytes = maximumBytes;
+        }
+
+        public override bool CanRead => true;
+        public override bool CanSeek => false;
+        public override bool CanWrite => false;
+        public override long Length => throw new NotSupportedException();
+
+        public override long Position
+        {
+            get => throw new NotSupportedException();
+            set => throw new NotSupportedException();
+        }
+
+        public override void Flush() => _inner.Flush();
+
+        public override int Read(byte[] buffer, int offset, int count) =>
+            ReadCoreSync(buffer.AsMemory(offset, count));
+
+        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default) =>
+            ReadCoreAsync(buffer, cancellationToken);
+
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+
+        public override void SetLength(long value) => throw new NotSupportedException();
+
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing) _inner.Dispose();
+            base.Dispose(disposing);
+        }
+
+        private int ReadCoreSync(Memory<byte> buffer)
+        {
+            if (buffer.IsEmpty) return 0;
+            if (_total >= _maximumBytes)
+            {
+                Span<byte> probe = stackalloc byte[1];
+                var probeRead = _inner.Read(probe);
+                if (probeRead > 0) throw new InvalidDataException("plugin_workspace_too_large");
+                return 0;
+            }
+
+            var allowed = _maximumBytes - _total;
+            var length = (int)Math.Min(buffer.Length, allowed);
+            var read = _inner.Read(buffer.Span[..length]);
+            _total += read;
+            return read;
+        }
+
+        private async ValueTask<int> ReadCoreAsync(Memory<byte> buffer, CancellationToken cancellationToken)
+        {
+            if (buffer.IsEmpty) return 0;
+            if (_total >= _maximumBytes)
+            {
+                Memory<byte> probe = new byte[1];
+                var probeRead = await _inner.ReadAsync(probe, cancellationToken).ConfigureAwait(false);
+                if (probeRead > 0) throw new InvalidDataException("plugin_workspace_too_large");
+                return 0;
+            }
+
+            var allowed = _maximumBytes - _total;
+            var length = (int)Math.Min(buffer.Length, allowed);
+            var read = await _inner.ReadAsync(buffer[..length], cancellationToken).ConfigureAwait(false);
+            _total += read;
+            return read;
+        }
+    }
 }

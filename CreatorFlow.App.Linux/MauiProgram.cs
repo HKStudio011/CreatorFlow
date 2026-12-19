@@ -47,7 +47,9 @@ public static class MauiProgram
         builder.Services.AddSingleton(new ProjectStore(workspaceRoot));
         builder.Services.AddSingleton<PluginCatalog>();
         builder.Services.AddSingleton(sp => new FileHandlerRegistry(sp.GetRequiredService<PluginCatalog>()));
-        builder.Services.AddSingleton(sp => new PluginToolGateway(sp.GetRequiredService<PluginCatalog>()));
+        builder.Services.AddSingleton(sp => new PluginToolGateway(
+            sp.GetRequiredService<PluginCatalog>(),
+            new McpRedactorFactory(sp.GetRequiredService<McpConfigurationStore>())));
         builder.Services.AddSingleton(AppSettings.LoadOrDefault(settingsPath));
         builder.Services.AddSingleton<McpServerSettingsStore>();
         builder.Services.AddSingleton<McpServerHost>();

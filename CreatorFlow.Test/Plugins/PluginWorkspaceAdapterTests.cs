@@ -38,6 +38,33 @@ public sealed class PluginWorkspaceAdapterTests
         Assert.Equal("plugin_workspace_too_large", error.Message);
     }
 
+    [Fact]
+    public async Task OpenReadAsync_OversizeFile_StreamRejectsBeyondUtf8ByteLimit()
+    {
+        using var fixture = new Fixture();
+        await File.WriteAllTextAsync(
+            Path.Combine(fixture.Root, "oversize.txt"), new string('x', 65_537));
+
+        await using var stream = await fixture.Adapter.OpenReadAsync(
+            "oversize.txt", TestContext.Current.CancellationToken);
+        var buffer = new byte[8_192];
+        var total = 0;
+        var error = await Record.ExceptionAsync(async () =>
+        {
+            while (true)
+            {
+                var read = await stream.ReadAsync(
+                    buffer, TestContext.Current.CancellationToken);
+                if (read == 0) break;
+                total += read;
+            }
+        });
+
+        var invalid = Assert.IsType<InvalidDataException>(error);
+        Assert.Equal("plugin_workspace_too_large", invalid.Message);
+        Assert.Equal(65_536, total);
+    }
+
     [Theory]
     [InlineData("../outside.txt")]
     [InlineData("assets/../../outside.txt")]

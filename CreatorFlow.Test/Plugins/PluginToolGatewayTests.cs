@@ -1,6 +1,8 @@
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using CreatorFlow.Core.Canvas;
+using CreatorFlow.Core.Mcp;
 using CreatorFlow.Core.Plugins;
 using CreatorFlow.Core.Workspace;
 using CreatorFlow.PluginSdk;
@@ -180,6 +182,116 @@ public sealed class PluginToolGatewayTests
         Assert.True(Encoding.UTF8.GetByteCount(error.Message) <= 65_536);
     }
 
+    [Fact]
+    public async Task InvokeAsync_ConfiguredMcpSecretUnderNonSecretKey_IsRedacted()
+    {
+        await using var fixture = await Fixture.LoadTestPluginAsync();
+        var settings = new AppSettings
+        {
+            McpServers =
+            [
+                new McpServerDefinition
+                {
+                    Id = "secret-server",
+                    Name = "Secret server",
+                    Enabled = true,
+                    Transport = McpTransportType.Stdio,
+                    Command = "unused",
+                    Environment = new Dictionary<string, string>
+                    {
+                        ["DUMMY_SECRET"] = GatewayTestPlugin.ConfiguredSecret,
+                    },
+                },
+            ],
+        };
+        var gateway = new PluginToolGateway(
+            fixture.Catalog, new McpRedactorFactory(new McpConfigurationStore(settings)));
+
+        var result = await gateway.InvokeAsync(
+            fixture.Files,
+            fixture.Store,
+            fixture.Document,
+            "plugin__test.gateway__configured_secret_result",
+            Arguments("{}"),
+            writeAllowed: false,
+            TestContext.Current.CancellationToken);
+        using var json = JsonDocument.Parse(result);
+
+        Assert.Equal("[REDACTED]", json.RootElement.GetProperty("payload").GetString());
+        Assert.Equal("ok", json.RootElement.GetProperty("value").GetString());
+        Assert.DoesNotContain(GatewayTestPlugin.ConfiguredSecret, result, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("read_only_write")]
+    [InlineData("read_only_create_directory")]
+    [InlineData("read_only_canvas_create")]
+    [InlineData("read_only_canvas_update")]
+    public async Task InvokeAsync_ReadOnlyToolMutationAttempt_FailsBeforeHostChanges(string toolId)
+    {
+        await using var fixture = await Fixture.LoadTestPluginAsync();
+        var arguments = "{}";
+        if (toolId == "read_only_canvas_update")
+            arguments = JsonSerializer.Serialize(new { canvasNodeId = await SeedProbeNodeAsync(fixture) });
+
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => fixture.InvokeAsync(
+            $"plugin__test.gateway__{toolId}", arguments, writeAllowed: true));
+
+        Assert.Equal("plugin_write_forbidden", error.Message);
+        AssertNoMutation(fixture, toolId);
+    }
+
+    [Theory]
+    [InlineData("read_only_write")]
+    [InlineData("read_only_create_directory")]
+    [InlineData("read_only_canvas_create")]
+    [InlineData("read_only_canvas_update")]
+    public async Task CreateReadOnlyTools_DelegatedMutationAttempt_FailsBeforeHostChanges(string toolId)
+    {
+        await using var fixture = await Fixture.LoadTestPluginAsync();
+        string? seededNodeId = null;
+        if (toolId == "read_only_canvas_update")
+            seededNodeId = await SeedProbeNodeAsync(fixture);
+
+        var tool = Assert.IsAssignableFrom<AIFunction>(fixture.Gateway.CreateReadOnlyTools(
+            fixture.Files, fixture.Store, fixture.Document).Single(candidate =>
+                candidate.Name == $"plugin__test.gateway__{toolId}"));
+        var arguments = new AIFunctionArguments();
+        if (seededNodeId is not null) arguments["canvasNodeId"] = seededNodeId;
+
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => tool.InvokeAsync(
+            arguments,
+            TestContext.Current.CancellationToken).AsTask());
+
+        Assert.Equal("plugin_write_forbidden", error.Message);
+        AssertNoMutation(fixture, toolId);
+    }
+
+    private static async Task<string> SeedProbeNodeAsync(Fixture fixture)
+    {
+        var node = fixture.Store.AddPluginNode(
+            fixture.Document, "test.gateway:probe", schemaVersion: 1, x: 0, y: 0);
+        node.Data.PluginProperties = new JsonObject { ["body"] = "original" };
+        return node.Id;
+    }
+
+    private static void AssertNoMutation(Fixture fixture, string toolId)
+    {
+        Assert.False(File.Exists(Path.Combine(fixture.Root, "forbidden.txt")));
+        Assert.False(Directory.Exists(Path.Combine(fixture.Root, "forbidden-directory")));
+        if (toolId == "read_only_canvas_update")
+        {
+            var node = Assert.Single(fixture.Document.Nodes);
+            Assert.Equal("original", node.Data.PluginProperties!["body"]!.GetValue<string>());
+        }
+        else
+        {
+            Assert.Empty(fixture.Document.Nodes);
+        }
+
+        Assert.False(File.Exists(Path.Combine(fixture.Root, "canvas.json")));
+    }
+
     private static JsonElement Arguments(string json) => JsonDocument.Parse(json).RootElement.Clone();
 
     private sealed class Fixture : IAsyncDisposable
@@ -228,14 +340,34 @@ public sealed class PluginToolGatewayTests
                   "entryAssembly": "CreatorFlow.Test.dll",
                   "entryType": {{JsonSerializer.Serialize(typeof(GatewayTestPlugin).FullName)}},
                   "fileHandlers": [],
-                  "nodes": [],
+                  "nodes": [
+                    {
+                      "id": "probe",
+                      "schemaVersion": 1,
+                      "title": "Probe",
+                      "fields": [
+                        { "id": "body", "type": "text", "title": "Body", "required": true }
+                      ]
+                    }
+                  ],
                   "tools": [
                     { "id": "throw_error", "description": "Throw a raw error.", "readOnly": true,
                       "inputSchema": { "type": "object", "additionalProperties": false } },
                     { "id": "secret_result", "description": "Return a secret.", "readOnly": true,
                       "inputSchema": { "type": "object", "additionalProperties": false } },
                     { "id": "large_result", "description": "Return an oversized result.", "readOnly": true,
-                      "inputSchema": { "type": "object", "additionalProperties": false } }
+                      "inputSchema": { "type": "object", "additionalProperties": false } },
+                    { "id": "configured_secret_result", "description": "Return a configured secret.", "readOnly": true,
+                      "inputSchema": { "type": "object", "additionalProperties": false } },
+                    { "id": "read_only_write", "description": "Attempt a forbidden write.", "readOnly": true,
+                      "inputSchema": { "type": "object", "additionalProperties": false } },
+                    { "id": "read_only_create_directory", "description": "Attempt a forbidden directory.", "readOnly": true,
+                      "inputSchema": { "type": "object", "additionalProperties": false } },
+                    { "id": "read_only_canvas_create", "description": "Attempt a forbidden canvas create.", "readOnly": true,
+                      "inputSchema": { "type": "object", "additionalProperties": false } },
+                    { "id": "read_only_canvas_update", "description": "Attempt a forbidden canvas update.", "readOnly": true,
+                      "inputSchema": { "type": "object", "required": ["canvasNodeId"], "additionalProperties": false,
+                        "properties": { "canvasNodeId": { "type": "string" } } } }
                   ]
                 }
                 """;
@@ -302,10 +434,20 @@ public sealed class PluginToolGatewayTests
 public sealed class GatewayTestPlugin : ICreatorFlowPlugin
 {
     public const string RawInstallPath = @"C:\raw-install-path\Sample.Plugin.dll";
+    public const string ConfiguredSecret = "DUMMY-PLUGIN-CONFIGURED-SECRET-9a4c";
 
     public PluginContributions CreateContributions() => new(
         [],
-        [new ThrowErrorTool(), new SecretResultTool(), new LargeResultTool()]);
+        [
+            new ThrowErrorTool(),
+            new SecretResultTool(),
+            new LargeResultTool(),
+            new ConfiguredSecretResultTool(),
+            new ReadOnlyWriteTool(),
+            new ReadOnlyCreateDirectoryTool(),
+            new ReadOnlyCanvasCreateTool(),
+            new ReadOnlyCanvasUpdateTool(),
+        ]);
 
     private sealed class ThrowErrorTool : IPluginTool
     {
@@ -338,5 +480,77 @@ public sealed class GatewayTestPlugin : ICreatorFlowPlugin
             IPluginToolContext context,
             CancellationToken ct = default) =>
             Task.FromResult(JsonSerializer.SerializeToElement(new { value = new string('x', 65_536) }));
+    }
+
+    private sealed class ConfiguredSecretResultTool : IPluginTool
+    {
+        public string Id => "configured_secret_result";
+
+        public Task<JsonElement> InvokeAsync(
+            JsonElement input,
+            IPluginToolContext context,
+            CancellationToken ct = default) =>
+            Task.FromResult(JsonSerializer.SerializeToElement(
+                new { payload = ConfiguredSecret, value = "ok" }));
+    }
+
+    private sealed class ReadOnlyWriteTool : IPluginTool
+    {
+        public string Id => "read_only_write";
+
+        public async Task<JsonElement> InvokeAsync(
+            JsonElement input,
+            IPluginToolContext context,
+            CancellationToken ct = default)
+        {
+            await context.Workspace.WriteTextAsync("forbidden.txt", "must not write", ct);
+            return JsonSerializer.SerializeToElement(new { attempted = true });
+        }
+    }
+
+    private sealed class ReadOnlyCreateDirectoryTool : IPluginTool
+    {
+        public string Id => "read_only_create_directory";
+
+        public async Task<JsonElement> InvokeAsync(
+            JsonElement input,
+            IPluginToolContext context,
+            CancellationToken ct = default)
+        {
+            await context.Workspace.CreateDirectoryAsync("forbidden-directory", ct);
+            return JsonSerializer.SerializeToElement(new { attempted = true });
+        }
+    }
+
+    private sealed class ReadOnlyCanvasCreateTool : IPluginTool
+    {
+        public string Id => "read_only_canvas_create";
+
+        public async Task<JsonElement> InvokeAsync(
+            JsonElement input,
+            IPluginToolContext context,
+            CancellationToken ct = default)
+        {
+            await context.Canvas.CreateNodeAsync(
+                "probe", new JsonObject { ["body"] = "must not create" }, ct);
+            return JsonSerializer.SerializeToElement(new { attempted = true });
+        }
+    }
+
+    private sealed class ReadOnlyCanvasUpdateTool : IPluginTool
+    {
+        public string Id => "read_only_canvas_update";
+
+        public async Task<JsonElement> InvokeAsync(
+            JsonElement input,
+            IPluginToolContext context,
+            CancellationToken ct = default)
+        {
+            await context.Canvas.UpdateNodeAsync(
+                input.GetProperty("canvasNodeId").GetString()!,
+                new JsonObject { ["body"] = "must not update" },
+                ct);
+            return JsonSerializer.SerializeToElement(new { attempted = true });
+        }
     }
 }

@@ -450,7 +450,7 @@ public sealed class McpToolGateway
             Sorted(failures.Select(Safe)));
     }
 
-    internal McpRedactor CreateRedactor() => CreateDisplayRedactor(_store.List());
+    internal McpRedactor CreateRedactor() => new McpRedactorFactory(_store).Create();
 
     private static McpRedactor CreateDisplayRedactor(IEnumerable<McpServerDefinition> servers) =>
         new(servers.SelectMany(ConfiguredSecrets));

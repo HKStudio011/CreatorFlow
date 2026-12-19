@@ -14,14 +14,22 @@ public sealed class PluginToolGateway
 {
     private const int MaximumJsonBytes = 65_536;
     private static readonly EvaluationOptions SchemaEvaluation = new() { OutputFormat = OutputFormat.Flag };
+    private static readonly McpRedactor EmptyRedactor = new();
     private readonly PluginCatalog _catalog;
-    private readonly McpRedactor _redactor = new();
+    private readonly McpRedactorFactory? _redactorFactory;
 
     /// <summary>Binds tool discovery and lease acquisition to the shared live catalog.</summary>
     public PluginToolGateway(PluginCatalog catalog)
+        : this(catalog, redactorFactory: null)
+    {
+    }
+
+    /// <summary>Binds tool discovery to the catalog and result redaction to configured secrets.</summary>
+    public PluginToolGateway(PluginCatalog catalog, McpRedactorFactory? redactorFactory)
     {
         ArgumentNullException.ThrowIfNull(catalog);
         _catalog = catalog;
+        _redactorFactory = redactorFactory;
     }
 
     /// <summary>Creates a snapshot of every currently loaded plugin tool in catalog order.</summary>
@@ -62,8 +70,9 @@ public sealed class PluginToolGateway
         ValidateArguments(descriptor, arguments);
 
         var context = new PluginToolContext(
-            new PluginWorkspaceAdapter(files),
-            new PluginCanvasAdapter(_catalog, descriptor.PluginId, store, document));
+            new PluginWorkspaceAdapter(files, writeAllowed: !descriptor.ReadOnly),
+            new PluginCanvasAdapter(
+                _catalog, descriptor.PluginId, store, document, writeAllowed: !descriptor.ReadOnly));
         JsonElement result;
         try
         {
@@ -78,6 +87,11 @@ public sealed class PluginToolGateway
         {
             throw new InvalidOperationException("plugin_tool_input_invalid");
         }
+        catch (InvalidOperationException error) when (
+            error.Message == "plugin_write_forbidden")
+        {
+            throw;
+        }
         catch (Exception error) when (error is not OutOfMemoryException)
         {
             throw new InvalidOperationException("plugin_tool_failed");
@@ -86,7 +100,8 @@ public sealed class PluginToolGateway
         string output;
         try
         {
-            output = _redactor.Redact(result.GetRawText()) ?? "null";
+            var redactor = _redactorFactory?.Create() ?? EmptyRedactor;
+            output = redactor.Redact(result.GetRawText()) ?? "null";
         }
         catch (Exception error) when (error is not OutOfMemoryException)
         {

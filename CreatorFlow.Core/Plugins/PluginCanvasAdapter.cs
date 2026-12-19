@@ -12,10 +12,21 @@ public sealed class PluginCanvasAdapter : IPluginCanvas
     private readonly string _pluginId;
     private readonly CanvasStore _store;
     private readonly CanvasDocument _document;
+    private readonly bool _writeAllowed;
 
     /// <summary>Binds a plugin to the shared canvas document without taking ownership of persistence.</summary>
     public PluginCanvasAdapter(
         PluginCatalog catalog, string pluginId, CanvasStore store, CanvasDocument document)
+        : this(catalog, pluginId, store, document, writeAllowed: true)
+    {
+    }
+
+    internal PluginCanvasAdapter(
+        PluginCatalog catalog,
+        string pluginId,
+        CanvasStore store,
+        CanvasDocument document,
+        bool writeAllowed)
     {
         ArgumentNullException.ThrowIfNull(catalog);
         ArgumentException.ThrowIfNullOrWhiteSpace(pluginId);
@@ -25,6 +36,7 @@ public sealed class PluginCanvasAdapter : IPluginCanvas
         _pluginId = pluginId;
         _store = store;
         _document = document;
+        _writeAllowed = writeAllowed;
     }
 
     /// <inheritdoc />
@@ -32,6 +44,7 @@ public sealed class PluginCanvasAdapter : IPluginCanvas
         string nodeId, JsonObject properties, CancellationToken ct = default)
     {
         ct.ThrowIfCancellationRequested();
+        EnsureWriteAllowed();
         ArgumentException.ThrowIfNullOrWhiteSpace(nodeId);
         ArgumentNullException.ThrowIfNull(properties);
         var schema = CurrentSchema($"{_pluginId}:{nodeId}");
@@ -52,6 +65,7 @@ public sealed class PluginCanvasAdapter : IPluginCanvas
         string canvasNodeId, JsonObject properties, CancellationToken ct = default)
     {
         ct.ThrowIfCancellationRequested();
+        EnsureWriteAllowed();
         ArgumentException.ThrowIfNullOrWhiteSpace(canvasNodeId);
         ArgumentNullException.ThrowIfNull(properties);
         var node = _document.Nodes.FirstOrDefault(candidate => candidate.Id == canvasNodeId);
@@ -67,6 +81,11 @@ public sealed class PluginCanvasAdapter : IPluginCanvas
         ValidateProperties(schema, properties);
         node.Data.PluginProperties = (JsonObject)properties.DeepClone();
         return Task.CompletedTask;
+    }
+
+    private void EnsureWriteAllowed()
+    {
+        if (!_writeAllowed) throw new InvalidOperationException("plugin_write_forbidden");
     }
 
     private PluginNodeDefinition CurrentSchema(string pluginType)
