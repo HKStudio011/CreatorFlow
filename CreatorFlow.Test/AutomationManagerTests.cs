@@ -5,6 +5,7 @@ using CreatorFlow.Core.Agents;
 using CreatorFlow.Core.Automations;
 using CreatorFlow.Core.Canvas;
 using CreatorFlow.Core.Mcp;
+using CreatorFlow.Core.Plugins;
 using CreatorFlow.Core.Workspace;
 using Microsoft.Extensions.AI;
 using ModelContextProtocol.Client;
@@ -742,6 +743,44 @@ public class AutomationManagerTests
         finally
         {
             await manager.DisposeAsync();
+            Cleanup(root);
+        }
+    }
+
+    [Fact]
+    public async Task RunNow_PluginCatalog_AppendsPluginToolsWithoutSkillAllowlist()
+    {
+        var (projects, root) = CreateWorkspace();
+        ChatOptions? observedOptions = null;
+        var client = new FakeChatClient(
+            "done",
+            inspectCall: (_, options, _) =>
+            {
+                observedOptions = options;
+                return Task.CompletedTask;
+            });
+        var catalog = new PluginCatalog(TimeSpan.FromMilliseconds(200));
+        await catalog.LoadAsync(Path.Combine(AppContext.BaseDirectory, "sample.cfnote"));
+        var manager = new AutomationManager(
+            projects, client, () => Now, pluginTools: new PluginToolGateway(catalog));
+        try
+        {
+            var (files, definition) = await SeedAsync(projects);
+
+            await manager.RunNowAsync(definition);
+
+            var run = Assert.Single(await new AutomationRunStore(files).ListAsync());
+            AssertTerminal(run, AutomationRunStatus.Done);
+            Assert.Equal([
+                "get_canvas_summary",
+                "plugin__sample.cfnote__create_note",
+                "plugin__sample.cfnote__slow_note",
+            ], observedOptions!.Tools!.Select(tool => tool.Name));
+        }
+        finally
+        {
+            await manager.DisposeAsync();
+            await catalog.UnloadAsync("sample.cfnote");
             Cleanup(root);
         }
     }

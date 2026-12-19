@@ -8,6 +8,7 @@ using CreatorFlow.Core.Automations;
 using CreatorFlow.Core.Canvas;
 using CreatorFlow.Core.ExternalMcp;
 using CreatorFlow.Core.Mcp;
+using CreatorFlow.Core.Plugins;
 using CreatorFlow.Core.Skills;
 using CreatorFlow.Core.Storyboard;
 using CreatorFlow.Core.Workspace;
@@ -412,6 +413,36 @@ public sealed class ExternalAgentServiceTests
     }
 
     [Fact]
+    public async Task StartAgentTask_PluginCatalog_AppendsPluginToolsWithoutSkillSelection()
+    {
+        var catalog = new PluginCatalog(TimeSpan.FromMilliseconds(200));
+        await catalog.LoadAsync(Path.Combine(AppContext.BaseDirectory, "sample.cfnote"));
+        await using var harness = new Harness(
+            (_, _, ct) => TextStream("done", ct),
+            pluginTools: new PluginToolGateway(catalog));
+        try
+        {
+            await harness.CreateProjectAsync("project-a");
+            harness.AllowAgent("project-a");
+
+            var startedJson = await harness.Tools.StartAgentTaskAsync(
+                "project-a", "inspect", cancellationToken: TestContext.Current.CancellationToken);
+            var task = await harness.WaitForTerminalAsync("project-a", ParseTaskId(startedJson));
+
+            Assert.Equal(ExternalTaskStatus.Done, task.Status);
+            var request = Assert.Single(harness.Chat.Requests);
+            Assert.Equal([
+                "plugin__sample.cfnote__create_note",
+                "plugin__sample.cfnote__slow_note",
+            ], request.Options!.Tools!.Select(tool => tool.Name));
+        }
+        finally
+        {
+            await catalog.UnloadAsync("sample.cfnote");
+        }
+    }
+
+    [Fact]
     public async Task StartAgentTask_OversizeWorkspaceRead_UsesSharedLimitWithoutContentAllocation()
     {
         var parentCalls = 0;
@@ -809,13 +840,15 @@ public sealed class ExternalAgentServiceTests
         public Harness(
             Func<IReadOnlyList<ChatMessage>, ChatOptions?, CancellationToken,
                 IAsyncEnumerable<ChatResponseUpdate>> handler,
-            bool enableExternalMcp = false)
+            bool enableExternalMcp = false,
+            PluginToolGateway? pluginTools = null)
         {
             Root = Path.Combine(Path.GetTempPath(), "cf-external-agent-" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(Root);
             Projects = new ProjectStore(Path.Combine(Root, "workspaces"));
             Chat = new FakeChatClient(handler);
-            Automation = new AutomationManager(Projects, new FunctionInvokingChatClient(Chat));
+            Automation = new AutomationManager(
+                Projects, new FunctionInvokingChatClient(Chat), pluginTools: pluginTools);
             Settings = new McpServerSettings
             {
                 Enabled = true,

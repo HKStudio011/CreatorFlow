@@ -2,6 +2,7 @@ using System.Runtime.CompilerServices;
 using CreatorFlow.Core.Agents;
 using CreatorFlow.Core.Canvas;
 using CreatorFlow.Core.Mcp;
+using CreatorFlow.Core.Plugins;
 using CreatorFlow.Core.Storyboard;
 using CreatorFlow.Core.Workspace;
 using Microsoft.Extensions.AI;
@@ -63,6 +64,43 @@ public class AgentDelegationServiceTests
         var persisted = await fixture.Delegations.LoadAsync(record.Id);
         Assert.Equal(DelegationStatus.Done, persisted.Status);
         Assert.Equal("delegated report", persisted.Report);
+    }
+
+    [Fact]
+    public async Task DelegateAsync_PluginCatalog_AppendsOnlyReadOnlyPluginTools()
+    {
+        using var fixture = new Fixture();
+        var client = Returning("delegated ", "report");
+        var catalog = new PluginCatalog(TimeSpan.FromMilliseconds(200));
+        await catalog.LoadAsync(Path.Combine(AppContext.BaseDirectory, "sample.cfnote"));
+        var service = new AgentDelegationService(
+            fixture.Files,
+            fixture.Document,
+            client,
+            fixture.Sessions,
+            fixture.Delegations,
+            fixture.Storyboards,
+            pluginTools: new PluginToolGateway(catalog));
+        try
+        {
+            var record = await service.DelegateAsync(
+                fixture.Parent, "Inspect the project", DelegationPurpose.General, null,
+                TestContext.Current.CancellationToken);
+
+            Assert.Equal(DelegationStatus.Done, record.Status);
+            var toolNames = client.LastOptions!.Tools!.Select(tool => tool.Name).ToArray();
+            Assert.Equal([
+                "get_canvas_summary",
+                "read_workspace_file",
+                "recall",
+                "plugin__sample.cfnote__slow_note",
+            ], toolNames);
+            Assert.DoesNotContain("plugin__sample.cfnote__create_note", toolNames);
+        }
+        finally
+        {
+            await catalog.UnloadAsync("sample.cfnote");
+        }
     }
 
     [Fact]

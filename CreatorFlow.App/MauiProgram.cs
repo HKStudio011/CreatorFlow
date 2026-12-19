@@ -40,6 +40,7 @@ namespace CreatorFlow.App
             builder.Services.AddSingleton(new ProjectStore(workspaceRoot));
             builder.Services.AddSingleton<PluginCatalog>();
             builder.Services.AddSingleton(sp => new FileHandlerRegistry(sp.GetRequiredService<PluginCatalog>()));
+            builder.Services.AddSingleton(sp => new PluginToolGateway(sp.GetRequiredService<PluginCatalog>()));
             builder.Services.AddSingleton(AppSettings.LoadOrDefault(settingsPath));
             builder.Services.AddSingleton<McpServerSettingsStore>();
             builder.Services.AddSingleton<McpServerHost>();

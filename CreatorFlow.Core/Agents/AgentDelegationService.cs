@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.Runtime.CompilerServices;
 using System.Text;
 using CreatorFlow.Core.Canvas;
+using CreatorFlow.Core.Plugins;
 using CreatorFlow.Core.Storyboard;
 using CreatorFlow.Core.Workspace;
 using Microsoft.Extensions.AI;
@@ -27,6 +28,7 @@ public sealed class AgentDelegationService
     private readonly AgentSessionStore _sessions;
     private readonly DelegationStore _delegations;
     private readonly StoryboardStore _storyboards;
+    private readonly PluginToolGateway? _pluginTools;
     private readonly TimeSpan _timeout;
 
     /// <summary>Binds the service to the parent session's workspace and shared chat client.</summary>
@@ -36,8 +38,9 @@ public sealed class AgentDelegationService
         IChatClient chatClient,
         AgentSessionStore sessions,
         DelegationStore delegations,
-        StoryboardStore storyboards)
-        : this(files, document, chatClient, sessions, delegations, storyboards, DefaultTimeout)
+        StoryboardStore storyboards,
+        PluginToolGateway? pluginTools = null)
+        : this(files, document, chatClient, sessions, delegations, storyboards, DefaultTimeout, pluginTools)
     {
     }
 
@@ -48,7 +51,8 @@ public sealed class AgentDelegationService
         AgentSessionStore sessions,
         DelegationStore delegations,
         StoryboardStore storyboards,
-        TimeSpan timeout)
+        TimeSpan timeout,
+        PluginToolGateway? pluginTools = null)
     {
         ArgumentNullException.ThrowIfNull(files);
         ArgumentNullException.ThrowIfNull(document);
@@ -65,6 +69,7 @@ public sealed class AgentDelegationService
         _sessions = sessions;
         _delegations = delegations;
         _storyboards = storyboards;
+        _pluginTools = pluginTools;
         _timeout = timeout;
     }
 
@@ -203,11 +208,13 @@ public sealed class AgentDelegationService
         var canvasTools = new CanvasTools(new CanvasStore(_files), _document);
         var workspaceTools = new WorkspaceTools(_files);
         var memoryTools = new MemoryTools(_files);
+        var pluginTools = _pluginTools?.CreateReadOnlyTools(_files, new CanvasStore(_files), _document) ?? [];
         return
         [
             AIFunctionFactory.Create(canvasTools.GetCanvasSummary, name: "get_canvas_summary"),
             AIFunctionFactory.Create(workspaceTools.ReadWorkspaceFile, name: "read_workspace_file"),
             AIFunctionFactory.Create(memoryTools.Recall, name: "recall"),
+            ..pluginTools,
         ];
     }
 

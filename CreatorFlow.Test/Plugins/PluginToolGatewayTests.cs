@@ -1,0 +1,342 @@
+using System.Text;
+using System.Text.Json;
+using CreatorFlow.Core.Canvas;
+using CreatorFlow.Core.Plugins;
+using CreatorFlow.Core.Workspace;
+using CreatorFlow.PluginSdk;
+using Microsoft.Extensions.AI;
+
+namespace CreatorFlow.Test.Plugins;
+
+public sealed class PluginToolGatewayTests
+{
+    private const string CreateNote = "plugin__sample.cfnote__create_note";
+    private const string SlowNote = "plugin__sample.cfnote__slow_note";
+
+    [Fact]
+    public async Task CreateTools_LoadedCatalog_ExposesNamesDescriptionsAndManifestSchemas()
+    {
+        await using var fixture = await Fixture.LoadSampleAsync();
+
+        var tools = fixture.Gateway.CreateTools(fixture.Files, fixture.Store, fixture.Document);
+
+        Assert.Equal([CreateNote, SlowNote], tools.Select(tool => tool.Name));
+        var create = Assert.IsAssignableFrom<AIFunction>(tools[0]);
+        Assert.Equal("Create a note asset and plugin node.", create.Description);
+        Assert.Equal("name", create.JsonSchema.GetProperty("required")[0].GetString());
+        Assert.False(create.JsonSchema.GetProperty("additionalProperties").GetBoolean());
+    }
+
+    [Fact]
+    public async Task CreateNote_AgentFunction_WritesAssetCreatesNodeAndSavesCanvas()
+    {
+        await using var fixture = await Fixture.LoadSampleAsync();
+        var tool = Assert.IsAssignableFrom<AIFunction>(fixture.Gateway.CreateTools(fixture.Files, fixture.Store, fixture.Document)
+            .Single(tool => tool.Name == CreateNote));
+
+        var result = Assert.IsType<string>(await tool.InvokeAsync(new AIFunctionArguments
+        {
+            ["name"] = "agent-note",
+            ["body"] = "Created through the real agent function.",
+        }, TestContext.Current.CancellationToken));
+
+        using var json = JsonDocument.Parse(result);
+        Assert.Equal("assets/agent-note.cfnote", json.RootElement.GetProperty("path").GetString());
+        var nodeId = json.RootElement.GetProperty("canvasNodeId").GetString();
+        Assert.Equal(
+            "Created through the real agent function.",
+            await fixture.Files.ReadTextAsync("assets/agent-note.cfnote"));
+        var node = Assert.Single(fixture.Document.Nodes);
+        Assert.Equal(nodeId, node.Id);
+        Assert.Equal(CanvasNodeType.Plugin, node.Type);
+        Assert.Equal("sample.cfnote:note", node.Data.PluginType);
+        Assert.Equal("assets/agent-note.cfnote", node.Data.PluginProperties!["asset_path"]!.GetValue<string>());
+        var persisted = await fixture.Store.LoadAsync();
+        Assert.Equal(nodeId, Assert.Single(persisted.Nodes).Id);
+    }
+
+    [Theory]
+    [InlineData("{}")]
+    [InlineData("{\"name\":\"note\",\"body\":\"ok\",\"extra\":true}")]
+    [InlineData("{\"name\":\"../escape\",\"body\":\"ok\"}")]
+    [InlineData("{\"name\":\"note\",\"body\":42}")]
+    public async Task InvokeAsync_InvalidArguments_FailsBeforeHostChanges(string arguments)
+    {
+        await using var fixture = await Fixture.LoadSampleAsync();
+
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => fixture.InvokeAsync(
+            CreateNote, arguments));
+
+        Assert.Equal("plugin_tool_input_invalid", error.Message);
+        Assert.Empty(fixture.Document.Nodes);
+        Assert.False(Directory.Exists(Path.Combine(fixture.Root, "assets")));
+        Assert.False(File.Exists(Path.Combine(fixture.Root, "canvas.json")));
+    }
+
+    [Fact]
+    public async Task InvokeAsync_InputOverUtf8Limit_FailsBeforePluginExecution()
+    {
+        await using var fixture = await Fixture.LoadSampleAsync();
+        var arguments = JsonSerializer.Serialize(new { name = "oversize", body = new string('x', 65_536) });
+        Assert.True(Encoding.UTF8.GetByteCount(arguments) > 65_536);
+
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => fixture.InvokeAsync(
+            CreateNote, arguments));
+
+        Assert.Equal("plugin_tool_input_invalid", error.Message);
+        Assert.Empty(fixture.Document.Nodes);
+        Assert.False(Directory.Exists(Path.Combine(fixture.Root, "assets")));
+    }
+
+    [Fact]
+    public async Task InvokeAsync_UndeclaredTool_ReturnsUnavailableWithoutHostChanges()
+    {
+        await using var fixture = await Fixture.LoadSampleAsync();
+
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => fixture.InvokeAsync(
+            "plugin__sample.cfnote__missing", "{}"));
+
+        Assert.Equal("plugin_unavailable", error.Message);
+        Assert.Empty(fixture.Document.Nodes);
+        Assert.False(Directory.Exists(Path.Combine(fixture.Root, "assets")));
+    }
+
+    [Fact]
+    public async Task InvokeAsync_MutatingToolWithoutWritePermission_FailsBeforeHostChanges()
+    {
+        await using var fixture = await Fixture.LoadSampleAsync();
+
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => fixture.InvokeAsync(
+            CreateNote, "{\"name\":\"forbidden\",\"body\":\"no\"}", writeAllowed: false));
+
+        Assert.Equal("plugin_write_forbidden", error.Message);
+        Assert.Empty(fixture.Document.Nodes);
+        Assert.False(Directory.Exists(Path.Combine(fixture.Root, "assets")));
+        Assert.False(File.Exists(Path.Combine(fixture.Root, "canvas.json")));
+    }
+
+    [Fact]
+    public async Task InvokeAsync_CallerCancellation_RemainsCancellation()
+    {
+        await using var fixture = await Fixture.LoadSampleAsync();
+        using var cancellation = new CancellationTokenSource(TimeSpan.FromMilliseconds(50));
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(async () =>
+            await fixture.InvokeAsync(SlowNote, "{}", writeAllowed: false, cancellation.Token)
+                .WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken));
+
+        Assert.True(cancellation.IsCancellationRequested);
+        Assert.Empty(fixture.Document.Nodes);
+        Assert.False(File.Exists(Path.Combine(fixture.Root, "canvas.json")));
+    }
+
+    [Fact]
+    public async Task StaleSnapshot_UnloadBlocksInvocationAndNewSnapshotsOmitTool()
+    {
+        await using var fixture = await Fixture.LoadSampleAsync();
+        var stale = Assert.IsAssignableFrom<AIFunction>(fixture.Gateway.CreateTools(fixture.Files, fixture.Store, fixture.Document)
+            .Single(tool => tool.Name == CreateNote));
+
+        _ = await fixture.Catalog.UnloadAsync(fixture.PluginId);
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => stale.InvokeAsync(
+            new AIFunctionArguments { ["name"] = "stale", ["body"] = "no" },
+            TestContext.Current.CancellationToken).AsTask());
+
+        Assert.Equal("plugin_unavailable", error.Message);
+        Assert.Empty(fixture.Gateway.CreateTools(fixture.Files, fixture.Store, fixture.Document));
+        Assert.Empty(fixture.Document.Nodes);
+        Assert.False(Directory.Exists(Path.Combine(fixture.Root, "assets")));
+    }
+
+    [Fact]
+    public async Task InvokeAsync_PluginException_IsSanitizedWithoutRawPathOrInnerException()
+    {
+        await using var fixture = await Fixture.LoadTestPluginAsync();
+
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => fixture.InvokeAsync(
+            "plugin__test.gateway__throw_error", "{}", writeAllowed: false));
+
+        Assert.Equal("plugin_tool_failed", error.Message);
+        Assert.Null(error.InnerException);
+        Assert.DoesNotContain(GatewayTestPlugin.RawInstallPath, error.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task InvokeAsync_Result_IsRedactedAndLimitedToUtf8Budget()
+    {
+        await using var fixture = await Fixture.LoadTestPluginAsync();
+
+        var redacted = await fixture.InvokeAsync(
+            "plugin__test.gateway__secret_result", "{}", writeAllowed: false);
+        using (var json = JsonDocument.Parse(redacted))
+        {
+            Assert.Equal("[REDACTED]", json.RootElement.GetProperty("token").GetString());
+            Assert.Equal("ok", json.RootElement.GetProperty("value").GetString());
+        }
+
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => fixture.InvokeAsync(
+            "plugin__test.gateway__large_result", "{}", writeAllowed: false));
+        Assert.Equal("plugin_tool_result_too_large", error.Message);
+        Assert.True(Encoding.UTF8.GetByteCount(error.Message) <= 65_536);
+    }
+
+    private static JsonElement Arguments(string json) => JsonDocument.Parse(json).RootElement.Clone();
+
+    private sealed class Fixture : IAsyncDisposable
+    {
+        private Fixture(string pluginId, string? package)
+        {
+            PluginId = pluginId;
+            Package = package;
+            Root = Path.Combine(Path.GetTempPath(), "cf-plugin-gateway-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(Root);
+            Files = new WorkspaceFiles(Root);
+            Store = new CanvasStore(Files);
+            Document = new CanvasDocument();
+            Catalog = new PluginCatalog(TimeSpan.FromMilliseconds(200));
+            Gateway = new PluginToolGateway(Catalog);
+        }
+
+        public string PluginId { get; }
+        public string? Package { get; }
+        public string Root { get; }
+        public WorkspaceFiles Files { get; }
+        public CanvasStore Store { get; }
+        public CanvasDocument Document { get; }
+        public PluginCatalog Catalog { get; }
+        public PluginToolGateway Gateway { get; }
+
+        public static async Task<Fixture> LoadSampleAsync()
+        {
+            var fixture = new Fixture("sample.cfnote", package: null);
+            await fixture.Catalog.LoadAsync(Path.Combine(AppContext.BaseDirectory, "sample.cfnote"));
+            return fixture;
+        }
+
+        public static async Task<Fixture> LoadTestPluginAsync()
+        {
+            var package = Path.Combine(Path.GetTempPath(), "cf-plugin-gateway-package-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(package);
+            File.Copy(
+                Path.Combine(AppContext.BaseDirectory, "CreatorFlow.Test.dll"),
+                Path.Combine(package, "CreatorFlow.Test.dll"));
+            var manifest = $$"""
+                {
+                  "id": "test.gateway",
+                  "version": "1.0.0",
+                  "sdkVersion": 1,
+                  "entryAssembly": "CreatorFlow.Test.dll",
+                  "entryType": {{JsonSerializer.Serialize(typeof(GatewayTestPlugin).FullName)}},
+                  "fileHandlers": [],
+                  "nodes": [],
+                  "tools": [
+                    { "id": "throw_error", "description": "Throw a raw error.", "readOnly": true,
+                      "inputSchema": { "type": "object", "additionalProperties": false } },
+                    { "id": "secret_result", "description": "Return a secret.", "readOnly": true,
+                      "inputSchema": { "type": "object", "additionalProperties": false } },
+                    { "id": "large_result", "description": "Return an oversized result.", "readOnly": true,
+                      "inputSchema": { "type": "object", "additionalProperties": false } }
+                  ]
+                }
+                """;
+            await File.WriteAllTextAsync(Path.Combine(package, "plugin.json"), manifest);
+            var fixture = new Fixture("test.gateway", package);
+            try
+            {
+                await fixture.Catalog.LoadAsync(package);
+                return fixture;
+            }
+            catch
+            {
+                await fixture.DisposeAsync();
+                throw;
+            }
+        }
+
+        public Task<string> InvokeAsync(
+            string exposedName,
+            string arguments,
+            bool writeAllowed = true,
+            CancellationToken cancellationToken = default) =>
+            Gateway.InvokeAsync(
+                Files,
+                Store,
+                Document,
+                exposedName,
+                Arguments(arguments),
+                writeAllowed,
+                cancellationToken);
+
+        public async ValueTask DisposeAsync()
+        {
+            var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(5);
+            while (true)
+            {
+                _ = await Catalog.UnloadAsync(PluginId).WaitAsync(
+                    TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+                try
+                {
+                    Cleanup(Root);
+                    if (Package is not null) Cleanup(Package);
+                    return;
+                }
+                catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+                {
+                    // shortcut: invoked test-assembly ALCs may stay JIT-rooted; temp cleanup resumes on a later run.
+                    if (Package is not null && DateTime.UtcNow >= deadline) return;
+                    if (DateTime.UtcNow >= deadline) throw;
+                    await Task.Delay(10, TestContext.Current.CancellationToken);
+                }
+            }
+        }
+
+        private static void Cleanup(string path)
+        {
+            GC.Collect(2, GCCollectionMode.Forced, blocking: true);
+            GC.WaitForPendingFinalizers();
+            if (Directory.Exists(path)) Directory.Delete(path, recursive: true);
+        }
+    }
+}
+
+public sealed class GatewayTestPlugin : ICreatorFlowPlugin
+{
+    public const string RawInstallPath = @"C:\raw-install-path\Sample.Plugin.dll";
+
+    public PluginContributions CreateContributions() => new(
+        [],
+        [new ThrowErrorTool(), new SecretResultTool(), new LargeResultTool()]);
+
+    private sealed class ThrowErrorTool : IPluginTool
+    {
+        public string Id => "throw_error";
+
+        public Task<JsonElement> InvokeAsync(
+            JsonElement input,
+            IPluginToolContext context,
+            CancellationToken ct = default) =>
+            throw new InvalidOperationException($"Sensitive failure at {RawInstallPath}");
+    }
+
+    private sealed class SecretResultTool : IPluginTool
+    {
+        public string Id => "secret_result";
+
+        public Task<JsonElement> InvokeAsync(
+            JsonElement input,
+            IPluginToolContext context,
+            CancellationToken ct = default) =>
+            Task.FromResult(JsonSerializer.SerializeToElement(new { token = "must-not-leak", value = "ok" }));
+    }
+
+    private sealed class LargeResultTool : IPluginTool
+    {
+        public string Id => "large_result";
+
+        public Task<JsonElement> InvokeAsync(
+            JsonElement input,
+            IPluginToolContext context,
+            CancellationToken ct = default) =>
+            Task.FromResult(JsonSerializer.SerializeToElement(new { value = new string('x', 65_536) }));
+    }
+}

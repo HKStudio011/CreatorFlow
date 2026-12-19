@@ -2,6 +2,7 @@ using CreatorFlow.Core.Agents;
 using CreatorFlow.Core.Automations;
 using CreatorFlow.Core.Canvas;
 using CreatorFlow.Core.Mcp;
+using CreatorFlow.Core.Plugins;
 using CreatorFlow.Core.Skills;
 using CreatorFlow.Core.Storyboard;
 using CreatorFlow.Core.Workspace;
@@ -166,7 +167,8 @@ public sealed class ExternalAgentService
                 _chatClient,
                 sessions,
                 new DelegationStore(files),
-                new StoryboardStore(files));
+                new StoryboardStore(files),
+                pluginTools: _automationManager.PluginTools);
             delegateTools = new DelegateTools(delegation, session, cancellationToken);
         }
 
@@ -176,7 +178,8 @@ public sealed class ExternalAgentService
             new MemoryTools(files),
             delegateTools,
             requestedTools);
-        var tools = builtInTools;
+        var pluginTools = _automationManager.PluginTools?.CreateTools(files, canvasStore, canvas) ?? [];
+        var tools = AgentTooling.MergeTools(builtInTools.Concat(pluginTools), []);
         if (_mcpToolGateway is not null && _externalSettings is not null)
         {
             var projectPermission = _externalSettings.Get().Projects.FirstOrDefault(permission =>
@@ -186,7 +189,7 @@ public sealed class ExternalAgentService
             projectPermission.EnabledSkillIds = payload.Skills.Select(skill => skill.Id).ToList();
             var snapshot = await _mcpToolGateway.CreateExternalSnapshotAsync(
                 files, session.Id, projectPermission, cancellationToken).ConfigureAwait(false);
-            tools = AgentTooling.MergeTools(builtInTools, snapshot.Tools);
+            tools = AgentTooling.MergeTools(builtInTools.Concat(pluginTools), snapshot.Tools);
         }
 
         var instructions = SkillInstructionsBuilder.BuildInstructions(payload.Skills);
@@ -261,7 +264,8 @@ public sealed class ExternalAgentService
             _chatClient,
             sessions,
             delegations,
-            new StoryboardStore(files));
+            new StoryboardStore(files),
+            pluginTools: _automationManager.PluginTools);
         var record = await service.DelegateAsync(
             parent, payload.Task, payload.Purpose, payload.RepairOf, cancellationToken).ConfigureAwait(false);
         cancellationToken.ThrowIfCancellationRequested();

@@ -137,6 +137,20 @@ public class AgentToolingTests
     }
 
     [Fact]
+    public void MergeTools_PluginToolsRemainAfterBuiltInsAndDuplicateNamesFailClosed()
+    {
+        var builtIn = CreateTool("create_text_node");
+        var plugin = CreateTool("plugin__sample.cfnote__slow_note");
+
+        var merged = AgentTooling.MergeTools([builtIn, plugin], []);
+
+        Assert.Same(builtIn, merged[0]);
+        Assert.Same(plugin, merged[1]);
+        Assert.Throws<InvalidOperationException>(() => AgentTooling.MergeTools(
+            [plugin], [CreateTool("plugin__sample.cfnote__slow_note")]));
+    }
+
+    [Fact]
     public async Task WorkspaceTools_InteractiveRead_KeepsUnboundedDefault()
     {
         using var fixture = new Fixture();

@@ -1,6 +1,7 @@
 using CreatorFlow.Core.Agents;
 using CreatorFlow.Core.Canvas;
 using CreatorFlow.Core.Mcp;
+using CreatorFlow.Core.Plugins;
 using CreatorFlow.Core.Skills;
 using CreatorFlow.Core.Workspace;
 using Microsoft.Extensions.AI;
@@ -20,6 +21,7 @@ public sealed class AutomationManager : IAsyncDisposable
     private readonly ProjectStore _projects;
     private readonly IChatClient _chatClient;
     private readonly McpToolGateway? _mcpTools;
+    private readonly PluginToolGateway? _pluginTools;
     private readonly Func<DateTime> _utcNow;
     private readonly SemaphoreSlim _agentRunLock = new(1, 1);
     private readonly SemaphoreSlim _tickLock = new(1, 1);
@@ -34,8 +36,12 @@ public sealed class AutomationManager : IAsyncDisposable
     private int _healthLogCount;
 
     /// <summary>Binds the manager to a workspace, its shared chat client, and optional MCP tools.</summary>
-    public AutomationManager(ProjectStore projects, IChatClient chatClient, McpToolGateway? mcpTools = null)
-        : this(projects, chatClient, static () => DateTime.UtcNow, mcpTools)
+    public AutomationManager(
+        ProjectStore projects,
+        IChatClient chatClient,
+        McpToolGateway? mcpTools = null,
+        PluginToolGateway? pluginTools = null)
+        : this(projects, chatClient, static () => DateTime.UtcNow, mcpTools, pluginTools)
     {
     }
 
@@ -43,7 +49,8 @@ public sealed class AutomationManager : IAsyncDisposable
         ProjectStore projects,
         IChatClient chatClient,
         Func<DateTime> utcNow,
-        McpToolGateway? mcpTools = null)
+        McpToolGateway? mcpTools = null,
+        PluginToolGateway? pluginTools = null)
     {
         ArgumentNullException.ThrowIfNull(projects);
         ArgumentNullException.ThrowIfNull(chatClient);
@@ -52,9 +59,12 @@ public sealed class AutomationManager : IAsyncDisposable
         _chatClient = chatClient;
         _utcNow = utcNow;
         _mcpTools = mcpTools;
+        _pluginTools = pluginTools;
     }
 
     internal IChatClient ChatClient => _chatClient;
+
+    internal PluginToolGateway? PluginTools => _pluginTools;
 
     /// <summary>Raised after a background run saves its project canvas.</summary>
     public event Action<string>? CanvasChanged;
@@ -531,7 +541,8 @@ public sealed class AutomationManager : IAsyncDisposable
                 new MemoryTools(active.Files),
                 delegateTools: null,
                 allowedTools);
-            var tools = AgentTooling.MergeTools(builtInTools, mcpTools);
+            var pluginTools = _pluginTools?.CreateTools(active.Files, canvasStore, canvas) ?? [];
+            var tools = AgentTooling.MergeTools(builtInTools.Concat(pluginTools), mcpTools);
             var instructions = SkillInstructionsBuilder.BuildInstructions([skill]);
             var runtime = new AgentRuntime(_chatClient, sessions);
             var output = new BoundedAutomationOutput();

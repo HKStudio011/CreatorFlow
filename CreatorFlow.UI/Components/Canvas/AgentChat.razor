@@ -2,6 +2,7 @@
 @using CreatorFlow.Core.Automations
 @using CreatorFlow.Core.Canvas
 @using CreatorFlow.Core.Mcp
+@using CreatorFlow.Core.Plugins
 @using CreatorFlow.Core.Skills
 @using CreatorFlow.Core.Storyboard
 @using CreatorFlow.Core.Workspace
@@ -11,6 +12,7 @@
 @inject ProjectStore ProjectStore
 @inject AutomationManager AutomationManager
 @inject McpToolGateway McpToolGateway
+@inject PluginCatalog Plugins
 
 <div class="agent-chat mt-4 rounded border p-3">
     <div class="flex items-center gap-2 text-sm">
@@ -379,11 +381,13 @@
         {
             agentRunLease = await AutomationManager.AcquireAgentRunLockAsync();
             var files = ProjectStore.OpenProject(ProjectName);
+            var pluginGateway = new PluginToolGateway(Plugins);
             var canvasTools = new CanvasTools(Store, Document);
             var workspaceTools = new WorkspaceTools(files);
             var memoryTools = new MemoryTools(files);
             var delegationService = new AgentDelegationService(
-                files, Document, ChatClient, _sessionStore!, _delegationStore!, _storyboardStore!);
+                files, Document, ChatClient, _sessionStore!, _delegationStore!, _storyboardStore!,
+                pluginTools: pluginGateway);
             var delegateTools = new DelegateTools(delegationService, current);
             var enabledSkills = availableSkills
                 .Where(skill => current.EnabledSkillIds.Contains(skill.Id, StringComparer.Ordinal))
@@ -394,10 +398,11 @@
                 : SkillInstructionsBuilder.BuildTools(enabledSkills);
             var builtInTools = AgentTooling.CreateTools(
                 canvasTools, workspaceTools, memoryTools, delegateTools, allowedTools);
+            var pluginTools = pluginGateway.CreateTools(files, Store, Document);
             var mcpSnapshot = await McpToolGateway.CreateInteractiveSnapshotAsync(
                 files, current.Id, CancellationToken.None);
             mcpWarnings = mcpSnapshot.Warnings;
-            var tools = AgentTooling.MergeTools(builtInTools, mcpSnapshot.Tools);
+            var tools = AgentTooling.MergeTools(builtInTools.Concat(pluginTools), mcpSnapshot.Tools);
             var systemInstructions = SkillInstructionsBuilder.BuildInstructions(enabledSkills);
 
             var message = input;
