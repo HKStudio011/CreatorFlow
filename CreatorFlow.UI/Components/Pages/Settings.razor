@@ -1,6 +1,10 @@
 @page "/settings"
+@implements IDisposable
+@using CreatorFlow.Core.Plugins
 @using CreatorFlow.Core.Workspace
 @inject AppSettings AppSettings
+@inject PluginCatalog Plugins
+@inject PluginPackageStore PluginPackages
 
 <h1 class="text-2xl font-bold">Settings</h1>
 
@@ -31,6 +35,102 @@
                 <input class="cf-input mt-1 w-full" @bind="AppSettings.ComfyUiUrl" />
             </label>
             <div class="cf-muted text-xs">Workflows: text2img · img2img · text2video</div>
+        </div>
+    </section>
+
+    <section aria-labelledby="plugin-section-title">
+        <div id="plugin-section-title" class="cf-section-title">PLUGIN</div>
+        <div class="mt-2 space-y-3 rounded border border-[var(--cf-border)] bg-[var(--cf-panel)] p-4">
+            <p id="plugin-trust-warning" class="cf-error text-xs" role="note">
+                Plugin là full-trust code, có thể thực thi quyền của app; chỉ cài nếu tin nguồn gốc.
+            </p>
+            <label class="block" for="plugin-source-path">
+                <span class="cf-muted block">Đường dẫn thư mục plugin (tuyệt đối)</span>
+                <input id="plugin-source-path" class="cf-input mt-1 w-full" type="text"
+                       value="@pluginSourcePath" @oninput="HandleSourcePathChanged" />
+            </label>
+            <button id="plugin-inspect" class="cf-btn" type="button" disabled="@pluginBusy" @onclick="InspectAsync">
+                Kiểm tra package
+            </button>
+
+            @if (_inspection is not null)
+            {
+                var manifest = _inspection.Manifest;
+                var installedState = AppSettings.Plugins.Find(state =>
+                    string.Equals(state.Id, manifest.Id, StringComparison.Ordinal));
+                <div id="plugin-inspection" class="space-y-2 rounded border border-[var(--cf-border)] p-3">
+                    <div><strong>@manifest.Id</strong> <span class="cf-muted">@manifest.Version</span></div>
+                    <div class="cf-muted text-xs">
+                        File handlers: @(manifest.FileHandlers.Count == 0 ? "Không có" : string.Join(", ", manifest.FileHandlers))
+                    </div>
+                    <div class="cf-muted text-xs">
+                        Nodes: @(manifest.Nodes.Count == 0
+                            ? "Không có"
+                            : string.Join(", ", manifest.Nodes.Select(DescribeNode)))
+                    </div>
+                    <div class="cf-muted text-xs">
+                        Tools: @(manifest.Tools.Count == 0
+                            ? "Không có"
+                            : string.Join(", ", manifest.Tools.Select(DescribeTool)))
+                    </div>
+                </div>
+                <div id="plugin-confirm-panel" class="space-y-2 rounded border border-[var(--cf-border)] p-3">
+                    <p class="text-xs">
+                        Xác nhận sẽ @((installedState is null ? "cài" : "cập nhật")) và bật toàn bộ capability đã khai báo.
+                        Không có opt-in từng tool.
+                    </p>
+                    <div class="flex items-center gap-2">
+                        <button id="plugin-confirm-install" class="cf-btn-primary" type="button"
+                                disabled="@pluginBusy" @onclick="ConfirmInstallAsync">
+                            @(installedState is null ? "Xác nhận cài đặt" : "Xác nhận cập nhật")
+                        </button>
+                        <button id="plugin-cancel-install" class="cf-btn" type="button"
+                                disabled="@pluginBusy" @onclick="CancelInstall">Hủy</button>
+                    </div>
+                </div>
+            }
+
+            @if (AppSettings.Plugins.Count > 0)
+            {
+                <div id="plugin-installed" class="space-y-2">
+                    @foreach (var state in AppSettings.Plugins)
+                    {
+                        Plugins.Current.Plugins.TryGetValue(state.Id, out var descriptor);
+                        <article class="rounded border border-[var(--cf-border)] p-3"
+                                 data-plugin-id="@state.Id" data-plugin-enabled="@state.Enabled">
+                            <div class="flex items-center justify-between gap-2">
+                                <div>
+                                    <code>@state.Id</code>
+                                    <span class="cf-muted">@state.Version</span>
+                                    <span class="cf-muted text-xs" data-plugin-status>@DescribePluginState(state, descriptor)</span>
+                                </div>
+                                <div class="flex items-center gap-2">
+                                    @if (state.Enabled)
+                                    {
+                                        <button class="cf-btn" type="button" data-plugin-action="disable"
+                                                disabled="@pluginBusy" @onclick="@(() => DisableAsync(state.Id))">Tắt</button>
+                                    }
+                                    <button class="cf-btn-danger" type="button" data-plugin-action="uninstall"
+                                            disabled="@pluginBusy" @onclick="@(() => UninstallAsync(state.Id))">Gỡ</button>
+                                </div>
+                            </div>
+                            @if (!string.IsNullOrEmpty(descriptor?.Error))
+                            {
+                                <div class="cf-error mt-1 text-xs" data-plugin-error>@descriptor.Error</div>
+                            }
+                        </article>
+                    }
+                </div>
+            }
+
+            @if (!string.IsNullOrEmpty(pluginStatus))
+            {
+                <span id="plugin-status" class="cf-muted" role="status">@pluginStatus</span>
+            }
+            @if (!string.IsNullOrEmpty(pluginError))
+            {
+                <span id="plugin-error" class="cf-error" role="alert">@pluginError</span>
+            }
         </div>
     </section>
 
@@ -83,9 +183,196 @@
 </div>
 
 @code {
+    private static readonly HashSet<string> SafePluginErrors = new(StringComparer.Ordinal)
+    {
+        "plugin_manifest_invalid",
+        "plugin_sdk_incompatible",
+        "plugin_load_failed",
+        "plugin_conflict",
+        "plugin_unavailable",
+        "plugin_unload_pending",
+        "plugin_tool_failed",
+    };
+
     private bool webToolsEnabled;
     private string? savedMessage;
     private string? saveError;
+    private string pluginSourcePath = "";
+    private PluginInspection? _inspection;
+    private string? _inspectedPath;
+    private bool pluginBusy;
+    private string? pluginStatus;
+    private string? pluginError;
+    private bool _disposed;
+
+    /// <summary>Subscribes to live catalog changes so installed status stays current.</summary>
+    protected override void OnInitialized() => Plugins.Changed += HandleCatalogChanged;
+
+    /// <summary>Removes the page from the shared catalog event.</summary>
+    public void Dispose()
+    {
+        _disposed = true;
+        Plugins.Changed -= HandleCatalogChanged;
+    }
+
+    private void HandleSourcePathChanged(ChangeEventArgs args)
+    {
+        pluginSourcePath = args.Value?.ToString() ?? string.Empty;
+        _inspection = null;
+        _inspectedPath = null;
+    }
+
+    private async Task InspectAsync()
+    {
+        if (pluginBusy) return;
+        pluginBusy = true;
+        pluginStatus = null;
+        pluginError = null;
+        _inspection = null;
+        _inspectedPath = null;
+        try
+        {
+            var path = pluginSourcePath.Trim();
+            if (path.Length == 0 || !Path.IsPathFullyQualified(path))
+            {
+                pluginError = "plugin_path_invalid";
+                return;
+            }
+
+            _inspection = await PluginPackages.InspectAsync(path);
+            _inspectedPath = path;
+        }
+        catch (Exception error)
+        {
+            pluginError = SafePluginError(error);
+        }
+        finally
+        {
+            pluginBusy = false;
+        }
+    }
+
+    private void CancelInstall()
+    {
+        _inspection = null;
+        _inspectedPath = null;
+    }
+
+    private async Task ConfirmInstallAsync()
+    {
+        if (pluginBusy || _inspection is null || _inspectedPath is null) return;
+        var path = _inspectedPath;
+        var wasInstalled = AppSettings.Plugins.Any(state => string.Equals(
+            state.Id, _inspection.Manifest.Id, StringComparison.Ordinal));
+        pluginBusy = true;
+        pluginStatus = null;
+        pluginError = null;
+        try
+        {
+            var descriptor = await PluginPackages.InstallOrUpdateAsync(path);
+            _inspection = null;
+            _inspectedPath = null;
+            pluginStatus = wasInstalled
+                ? $"Đã cập nhật {descriptor.Id} {descriptor.Version}; toàn bộ capability đã được bật."
+                : $"Đã cài đặt {descriptor.Id} {descriptor.Version}; toàn bộ capability đã được bật.";
+        }
+        catch (Exception error)
+        {
+            pluginError = SafePluginError(error);
+        }
+        finally
+        {
+            pluginBusy = false;
+        }
+    }
+
+    private async Task DisableAsync(string pluginId)
+    {
+        if (pluginBusy) return;
+        pluginBusy = true;
+        pluginStatus = null;
+        pluginError = null;
+        try
+        {
+            var status = await PluginPackages.DisableAsync(pluginId);
+            pluginStatus = status == PluginStatus.Unloaded
+                ? $"Đã tắt {pluginId}."
+                : $"Đã chặn thao tác mới với {pluginId}; chờ dọn dẹp (plugin_unload_pending).";
+        }
+        catch (Exception error)
+        {
+            pluginError = SafePluginError(error);
+        }
+        finally
+        {
+            pluginBusy = false;
+        }
+    }
+
+    private async Task UninstallAsync(string pluginId)
+    {
+        if (pluginBusy) return;
+        pluginBusy = true;
+        pluginStatus = null;
+        pluginError = null;
+        try
+        {
+            var result = await PluginPackages.UninstallAsync(pluginId);
+            pluginStatus = result switch
+            {
+                PluginUninstallResult.Uninstalled => $"Đã gỡ {pluginId}.",
+                PluginUninstallResult.UnloadPending =>
+                    $"Chưa gỡ {pluginId} vì plugin chờ dọn dẹp (plugin_unload_pending).",
+                PluginUninstallResult.CleanupPending =>
+                    $"Đã tắt {pluginId} nhưng chưa dọn dẹp xong file; có thể thử lại sau.",
+                _ => throw new InvalidOperationException("plugin_unavailable"),
+            };
+        }
+        catch (Exception error)
+        {
+            pluginError = SafePluginError(error);
+        }
+        finally
+        {
+            pluginBusy = false;
+        }
+    }
+
+    private static string SafePluginError(Exception error) => error switch
+    {
+        InvalidDataException when SafePluginErrors.Contains(error.Message) => error.Message,
+        InvalidOperationException when SafePluginErrors.Contains(error.Message) => error.Message,
+        _ => "plugin_operation_failed",
+    };
+
+    private static string DescribeNode(PluginNodeDefinition node) => $"{node.Title} ({node.Id})";
+
+    private static string DescribeTool(PluginToolDefinition tool) =>
+        $"{tool.Id} ({(tool.ReadOnly ? "chỉ đọc" : "ghi")})";
+
+    private static string DescribePluginState(PluginInstallState state, PluginDescriptor? descriptor)
+    {
+        if (!state.Enabled) return "Đã tắt";
+        return descriptor?.Status switch
+        {
+            PluginStatus.Loaded => "Đang bật",
+            PluginStatus.Loading => "Đang tải",
+            PluginStatus.Draining => "Đang tắt",
+            PluginStatus.UnloadPending => "Chờ dọn dẹp",
+            PluginStatus.Faulted => "Lỗi",
+            PluginStatus.Unloaded => "Chờ khởi động lại",
+            _ => "Không rõ",
+        };
+    }
+
+    private void HandleCatalogChanged()
+    {
+        if (_disposed) return;
+        _ = InvokeAsync(() =>
+        {
+            if (!_disposed) StateHasChanged();
+        });
+    }
 
     /// <summary>Persists settings atomically and surfaces save failures to the user.</summary>
     private void Save()

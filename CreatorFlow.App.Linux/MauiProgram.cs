@@ -45,11 +45,7 @@ public static class MauiProgram
             : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "CreatorFlow", "settings.json");
 
         builder.Services.AddSingleton(new ProjectStore(workspaceRoot));
-        builder.Services.AddSingleton<PluginCatalog>();
-        builder.Services.AddSingleton(sp => new FileHandlerRegistry(sp.GetRequiredService<PluginCatalog>()));
-        builder.Services.AddSingleton(sp => new PluginToolGateway(
-            sp.GetRequiredService<PluginCatalog>(),
-            new McpRedactorFactory(sp.GetRequiredService<McpConfigurationStore>())));
+        builder.Services.AddPluginHostServices();
         builder.Services.AddSingleton(AppSettings.LoadOrDefault(settingsPath));
         builder.Services.AddSingleton<McpServerSettingsStore>();
         builder.Services.AddSingleton<McpServerHost>();
@@ -64,15 +60,26 @@ public static class MauiProgram
         builder.Services.AddSingleton<McpShutdownCoordinator>();
 
         var app = builder.Build();
-        app.Services.GetRequiredService<AutomationManager>().Start();
+        app.Services.GetRequiredService<PluginHostLifecycle>()
+            .StartAsync()
+            .GetAwaiter()
+            .GetResult();
         var mcpServer = app.Services.GetRequiredService<McpServerHost>();
-        mcpServer.StartAsync().GetAwaiter().GetResult();
         var shutdown = app.Services.GetRequiredService<McpShutdownCoordinator>();
+        var pluginCatalog = app.Services.GetRequiredService<PluginCatalog>();
         AppDomain.CurrentDomain.ProcessExit += (_, _) =>
         {
             try { mcpServer.StopAsync().GetAwaiter().GetResult(); }
             catch { /* Best effort: shared-client cleanup must still run. */ }
             shutdown.ShutdownAtProcessExit();
+            try
+            {
+                using var cleanupTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+                PluginHostLifecycle.CleanupAsync(pluginCatalog, cleanupTimeout.Token)
+                    .GetAwaiter()
+                    .GetResult();
+            }
+            catch { /* Pending unload is reported by the catalog, not treated as a shutdown fault. */ }
         };
         return app;
     }

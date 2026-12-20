@@ -269,9 +269,13 @@ public sealed class PluginToolGatewayTests
                 TimeSpan.FromSeconds(5));
             Assert.DoesNotContain(
                 GatewayTestPlugin.ConfiguredSecret, page.Markup, StringComparison.Ordinal);
+            page.WaitForAssertion(() => Assert.False(
+                page.Find("button.cf-btn-primary").HasAttribute("disabled")),
+                TimeSpan.FromSeconds(5));
         }
         finally
         {
+            await automationManager.DisposeAsync();
             if (Directory.Exists(workspaceRoot)) Directory.Delete(workspaceRoot, recursive: true);
         }
     }

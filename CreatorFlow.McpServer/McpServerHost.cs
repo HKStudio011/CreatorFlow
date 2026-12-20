@@ -3,6 +3,7 @@ using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using CreatorFlow.Core.Automations;
 using CreatorFlow.Core.ExternalMcp;
+using CreatorFlow.Core.FileHandlers;
 using CreatorFlow.Core.Mcp;
 using CreatorFlow.Core.Plugins;
 using CreatorFlow.Core.Workspace;
@@ -332,6 +333,116 @@ public sealed class McpServerHost : IAsyncDisposable
         {
             await application.DisposeAsync().ConfigureAwait(false);
             certificate?.Dispose();
+        }
+    }
+}
+
+/// <summary>Composes the plugin services shared by the interactive host and external MCP server.</summary>
+public static class PluginHostServiceCollectionExtensions
+{
+    /// <summary>Registers one catalog-backed plugin graph as application singletons.</summary>
+    /// <param name="services">The host service collection.</param>
+    /// <returns>The same service collection for chaining.</returns>
+    public static IServiceCollection AddPluginHostServices(this IServiceCollection services)
+    {
+        ArgumentNullException.ThrowIfNull(services);
+        services.AddSingleton<PluginCatalog>();
+        services.AddSingleton(sp => new FileHandlerRegistry(sp.GetRequiredService<PluginCatalog>()));
+        services.AddSingleton(sp => new PluginToolGateway(
+            sp.GetRequiredService<PluginCatalog>(),
+            new McpRedactorFactory(sp.GetRequiredService<McpConfigurationStore>())));
+        services.AddSingleton(sp => new PluginPackageStore(
+            sp.GetRequiredService<AppSettings>(),
+            sp.GetRequiredService<PluginCatalog>()));
+        services.AddSingleton<PluginHostLifecycle>();
+        return services;
+    }
+}
+
+/// <summary>Starts and stops plugin-dependent host services in their required lifecycle order.</summary>
+public sealed class PluginHostLifecycle
+{
+    private readonly Func<CancellationToken, Task> _loadInstalledAsync;
+    private readonly Func<Task> _startAutomationAsync;
+    private readonly Func<CancellationToken, Task> _startMcpAsync;
+    private readonly Func<Task>? _stopMcpAsync;
+    private readonly Func<Task>? _stopAutomationAsync;
+    private readonly Func<CancellationToken, Task>? _cleanupPluginsAsync;
+
+    /// <summary>Creates the production lifecycle from shared host services.</summary>
+    public PluginHostLifecycle(
+        PluginPackageStore packages,
+        PluginCatalog catalog,
+        AutomationManager automation,
+        McpServerHost host,
+        McpShutdownCoordinator shutdown)
+        : this(
+            packages.LoadInstalledAsync,
+            () =>
+            {
+                automation.Start();
+                return Task.CompletedTask;
+            },
+            host.StartAsync,
+            host.StopAsync,
+            shutdown.ShutdownAsync,
+            cancellationToken => CleanupAsync(catalog, cancellationToken))
+    {
+        ArgumentNullException.ThrowIfNull(packages);
+        ArgumentNullException.ThrowIfNull(catalog);
+        ArgumentNullException.ThrowIfNull(automation);
+        ArgumentNullException.ThrowIfNull(host);
+        ArgumentNullException.ThrowIfNull(shutdown);
+    }
+
+    internal PluginHostLifecycle(
+        Func<CancellationToken, Task> loadInstalledAsync,
+        Func<Task> startAutomationAsync,
+        Func<CancellationToken, Task> startMcpAsync,
+        Func<Task>? stopMcpAsync = null,
+        Func<Task>? stopAutomationAsync = null,
+        Func<CancellationToken, Task>? cleanupPluginsAsync = null)
+    {
+        _loadInstalledAsync = loadInstalledAsync ?? throw new ArgumentNullException(nameof(loadInstalledAsync));
+        _startAutomationAsync = startAutomationAsync ?? throw new ArgumentNullException(nameof(startAutomationAsync));
+        _startMcpAsync = startMcpAsync ?? throw new ArgumentNullException(nameof(startMcpAsync));
+        _stopMcpAsync = stopMcpAsync;
+        _stopAutomationAsync = stopAutomationAsync;
+        _cleanupPluginsAsync = cleanupPluginsAsync;
+    }
+
+    /// <summary>Loads enabled packages before automation or the external MCP listener starts.</summary>
+    public async Task StartAsync(CancellationToken cancellationToken = default)
+    {
+        await _loadInstalledAsync(cancellationToken).ConfigureAwait(false);
+        await _startAutomationAsync().ConfigureAwait(false);
+        await _startMcpAsync(cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>Stops the listener and automation before requesting bounded plugin cleanup.</summary>
+    public async Task ShutdownAsync(CancellationToken cancellationToken = default)
+    {
+        if (_stopMcpAsync is not null) await _stopMcpAsync().ConfigureAwait(false);
+        if (_stopAutomationAsync is not null) await _stopAutomationAsync().ConfigureAwait(false);
+        if (_cleanupPluginsAsync is not null)
+            await _cleanupPluginsAsync(cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>Unloads current plugins without treating an unconfirmed collectible unload as success.</summary>
+    public static async Task CleanupAsync(PluginCatalog catalog, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(catalog);
+        foreach (var descriptor in catalog.Current.Plugins.Values.ToArray())
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            try
+            {
+                _ = await catalog.UnloadAsync(descriptor.Id, cancellationToken).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                return;
+            }
         }
     }
 }
