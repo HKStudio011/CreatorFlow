@@ -2,7 +2,8 @@
   "schema": "creatorflow.m6.1b.sample-plugin-results.v1",
   "status": "PASS",
   "date": "2026-12-21",
-  "base": "60f960173d4deb103fe483013e5ebbaff29c7805",
+  "base": "706492321f42a5363bd1f21b2fa9f7358d5db9d1",
+  "head": "4e65d7f487b580fbd270da6e6976a2435f5e65b9",
   "sanitized": true,
   "sample": {
     "id": "sample.cfnote",
@@ -15,13 +16,22 @@
     "succeeded": 1,
     "failed": 0,
     "skipped": 0,
-    "exitCode": 0
+    "exitCode": 0,
+    "includedInFinalFullDefault": true
   },
   "observed": {
     "installLoad": { "status": "PASS", "handlers": 1, "nodeSchemas": 1, "tools": 2 },
     "cfnotePreview": { "status": "PASS", "path": "assets/preview.cfnote", "kind": "Text" },
     "agentTool": { "status": "PASS", "name": "plugin__sample.cfnote__create_note", "path": "assets/agent-direct.cfnote", "nodes": 1 },
-    "nodeRoundTrip": { "status": "PASS", "renderedNodes": 2, "editedThroughBuiltInRenderer": true, "savedWhileUnavailable": true, "unavailableFallback": true, "preservesPositionPropertiesAndEdges": true, "rendererRestoredAfterReload": true },
+    "nodeRoundTrip": {
+      "status": "PASS",
+      "renderedNodes": 2,
+      "editedThroughBuiltInRenderer": true,
+      "savedWhileUnavailable": true,
+      "unavailableFallback": true,
+      "preservesPositionPropertiesAndEdges": true,
+      "rendererRestoredAfterReload": true
+    },
     "externalMcp": {
       "status": "PASS",
       "transport": "authenticated-loopback-streamable-http",
@@ -53,32 +63,75 @@
     "scopedReview": "CONFIRMED / ADDRESSED / ready to rerun T009",
     "verification": "Completed real acceptance and focused/full suites pass with the production ten-second unload observation timeout unchanged."
   },
+  "securityFixes": {
+    "commit": "4e65d7f487b580fbd270da6e6976a2435f5e65b9",
+    "externalWorkspacePolicy": {
+      "status": "ADDRESSED",
+      "scope": ["call_plugin_tool", "external agent runs"],
+      "protectedControlRecords": true,
+      "sampleAssetWrites": "PASS"
+    },
+    "agentRunLease": {
+      "status": "ADDRESSED",
+      "scope": "external call_plugin_tool load-invoke-canvas-save",
+      "cancellationAndDisposal": "PASS"
+    },
+    "scopedReReview": "Both findings addressed, no new Critical/Important breakage"
+  },
   "verification": {
-    "focused": { "command": "dotnet test --project CreatorFlow.Test/CreatorFlow.Test.csproj --filter 'FullyQualifiedName~Plugin|FullyQualifiedName~FileHandler'", "total": 186, "succeeded": 186, "failed": 0, "skipped": 0, "exitCode": 0 },
+    "acceptance": {
+      "command": "dotnet test --project CreatorFlow.Test/CreatorFlow.Test.csproj --filter FullyQualifiedName~PluginSystemAcceptanceTests",
+      "total": 1,
+      "succeeded": 1,
+      "failed": 0,
+      "skipped": 0,
+      "exitCode": 0
+    },
+    "finalSecurityFocused": {
+      "command": "dotnet test --project CreatorFlow.Test/CreatorFlow.Test.csproj --filter FullyQualifiedName~CreatorFlow.Test.Plugins|FullyQualifiedName~CreatorFlow.Test.ExternalMcp|FullyQualifiedName~CreatorFlow.Test.Workspace|FullyQualifiedName~CreatorFlow.Test.McpToolGatewayTests",
+      "total": 429,
+      "succeeded": 429,
+      "failed": 0,
+      "skipped": 0,
+      "exitCode": 0
+    },
     "fullDefault": {
-      "command": "dotnet test --project CreatorFlow.Test/CreatorFlow.Test.csproj",
+      "command": "dotnet test --project CreatorFlow.Test/CreatorFlow.Test.csproj --no-build",
       "threadLimitFlags": false,
-      "first": { "total": 1059, "succeeded": 1058, "failed": 1, "skipped": 0, "exitCode": 2 },
-      "afterExecutableLockIsolation": { "total": 1059, "succeeded": 1058, "failed": 1, "skipped": 0, "exitCode": 2 },
-      "final": { "total": 1059, "succeeded": 1059, "failed": 0, "skipped": 0, "exitCode": 0 }
+      "implementerFirst": { "total": 1069, "succeeded": 1068, "failed": 1, "skipped": 0, "exitCode": 2 },
+      "controllerIsolationFirst": { "total": 1, "succeeded": 0, "failed": 1, "skipped": 0, "exitCode": 2 },
+      "controllerIsolationRetry": { "total": 1, "succeeded": 1, "failed": 0, "skipped": 0, "exitCode": 0 },
+      "final": { "total": 1069, "succeeded": 1069, "failed": 0, "skipped": 0, "exitCode": 0 }
     },
     "knownFlakes": [
-      { "test": "WindowsOwnedProcessTests.Start_ArgumentReportMode_RoundTripsExactArgvFromApplicationPathWithSpaces", "isolatedTotal": 1, "isolatedSucceeded": 1, "isolatedFailed": 0, "isolatedExitCode": 0 },
-      { "test": "PluginNodeRenderingTests.CanvasPage_AddEditReloadUnloadAndRestorePluginNode", "isolatedTotal": 1, "isolatedSucceeded": 1, "isolatedFailed": 0, "isolatedExitCode": 0 }
+      {
+        "test": "WindowsOwnedProcessTests.Start_ArgumentReportMode_RoundTripsExactArgvFromApplicationPathWithSpaces",
+        "classification": "run-dependent Windows executable cleanup lock",
+        "controllerIsolationFirstPassed": false,
+        "controllerIsolationRetryPassed": true,
+        "rootCauseFixed": false
+      }
     ],
-    "npm": { "command": "npm run build", "exitCode": 0 },
+    "npm": { "command": "npm --prefix CreatorFlow.UI/vite-project run build", "exitCode": 0 },
     "windowsBuild": { "command": "dotnet build CreatorFlow.App/CreatorFlow.App.csproj -f net10.0-windows10.0.19041.0", "warnings": 0, "errors": 0, "exitCode": 0 },
     "linuxBuild": { "command": "dotnet build CreatorFlow.App.Linux/CreatorFlow.App.Linux.csproj", "warnings": 0, "errors": 0, "exitCode": 0 },
-    "buildOrder": "npm then Windows then Linux, sequential"
+    "buildOrder": "npm then Windows then Linux, sequential",
+    "ownedTestProcessesRemaining": 0
+  },
+  "independentReviews": {
+    "spec": { "status": "CLEAN", "mergeBlockers": 0 },
+    "security": { "status": "APPROVED_AFTER_FIX", "findings": 2, "openFindings": 0 }
   },
   "thirdPartyGuidance": {
-    "location": "Convergence documentation only; no host workaround.",
+    "location": "Convergence documentation; no host workaround.",
     "guidance": "Avoid parameterless STJ serialization of anonymous types that can capture plugin-owned references. Return SDK JsonObject or host-owned data at the plugin result boundary and verify real collectible ALC unload."
   },
-  "independentReviews": { "spec": "PENDING", "security": "PENDING" },
   "limitations": [
-    "Independent Spec and Security reviews remain pending; this is not a final convergence approval.",
-    "No desktop or WSLg visual acceptance or production process-exit E2E was performed; both head projects were compile-verified only.",
-    "The held-lease pending scenario is exercised with the cooperative slow tool's lease retained; the earlier STJ root-cause failure is recorded in the verification report and resolved."
+    "No desktop/WSLg visual acceptance or production process-exit E2E; head builds verify compilation, not runtime behavior.",
+    "Full-trust plugins execute with application permissions and are not sandboxed.",
+    "Non-compliant third-party plugins can root their own collectible ALC and remain honestly in UnloadPending.",
+    "External plugin tool lease wait follows request cancellation and has no independent 60-second timeout; low availability coupling was deferred.",
+    "Mutating plugin tools can partially write an asset before a later failure/oversize prevents canvas save; no workspace+canvas transaction exists.",
+    "Windows MCP executable cleanup flake remains a known test-environment limitation despite isolated verification and final full rerun PASS."
   ]
 }
