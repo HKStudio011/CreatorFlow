@@ -1,5 +1,6 @@
 using CreatorFlow.Core.ExternalMcp;
 using CreatorFlow.Core.Mcp;
+using CreatorFlow.Core.Plugins;
 
 namespace CreatorFlow.Core.Workspace;
 
@@ -36,6 +37,9 @@ public sealed class AppSettings
 
     /// <summary>Optional external MCP server settings. Null preserves legacy settings until first use.</summary>
     public McpServerSettings? McpServer { get; set; }
+
+    /// <summary>Installation preferences for app-managed plugin packages.</summary>
+    public List<PluginInstallState> Plugins { get; set; } = [];
 
     /// <summary>Absolute path of the settings file this instance is bound to. Not serialized.</summary>
     [System.Text.Json.Serialization.JsonIgnore]
@@ -77,6 +81,7 @@ public sealed class AppSettings
         var fileName = Path.GetFileName(settingsPath);
         var values = files.ReadJsonAsync<AppSettings>(fileName).GetAwaiter().GetResult();
         values.McpServers ??= [];
+        values.Plugins ??= [];
         values.SettingsPath = settingsPath;
         return values;
     }
