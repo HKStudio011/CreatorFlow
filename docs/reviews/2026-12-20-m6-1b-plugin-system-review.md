@@ -1,43 +1,46 @@
 # M6.1B Local Full-Trust Plugin System — final review draft
 
-- Date: 2026-12-20
+- Updated: 2026-12-21
 - Branch: `014-m6-1b-plugin-system`
-- Base: `64c8c2c577a3fab0188cdafeb9c9a9b1c0a2ab4d`
-- Status: **BLOCKED — not approved for convergence**.
+- Verification HEAD: `60f960173d4deb103fe483013e5ebbaff29c7805`
+- Original review base: `64c8c2c577a3fab0188cdafeb9c9a9b1c0a2ab4d`
+- Status: **Acceptance and required test/build verification PASS; independent reviews still PENDING; not convergence-approved.**
 - Independent Spec review: **PENDING**.
 - Independent Security review: **PENDING**.
 
 ## Scope and sources
 
-Review the plugin-system changes against `specs/014-m6-1b-plugin-system/spec.md` and `plan.md`. Task 9 verification started from the committed base above. The verification agent inspected the existing tree before continuing and preserved the untracked acceptance-test work and the controller's unstaged task edits. No worktree or subagent was used.
+Review against `specs/014-m6-1b-plugin-system/spec.md` and `plan.md`. Verification preserved the untracked acceptance-test work and the controller's unstaged task edits. No worktree, subagent, production edit, spec/plan/tasks/checklist edit, merge or push was used to obtain these results.
 
-Evidence: `specs/014-m6-1b-plugin-system/evidence/sample-plugin-results.json` and `task-9-verification-report.md` in the SDD plan directory. These are a draft/failure record, not a completed convergence decision.
+Evidence: `specs/014-m6-1b-plugin-system/evidence/sample-plugin-results.json`; exact commands, failures and cleanup are appended to `task-9-verification-report.md` in the SDD plan directory.
 
-## Verified results
+## Verified results on 60f9601
 
-- Real sample install/load, `.cfnote` preview, real `AIFunction` invocation and authenticated loopback MCP list/call were observed before the lifecycle failure.
-- Live update from 1.0.0 to 1.0.1 reproducibly returned `plugin_unavailable`; the old runtime remained `UnloadPending` after more than its ten-second observation window.
-- Plugin + FileHandler focused run: 185 total, 184 passed, 1 failed, 0 skipped.
-- Full DEFAULT first run: 1058 total (including three temporary diagnostic probes), 1056 passed, 2 failed, 0 skipped. Failures were the real acceptance blocker and a known test-host executable lock. The executable-lock test passed isolated.
-- A later full run also hit the known bUnit render-wait flake; that test passed isolated and a further full rerun is recorded in the verification report.
-- npm build succeeded. Windows and Linux app builds ran sequentially after npm, each with 0 warnings and 0 errors.
-- The temporary production-observation timeout and test assertions were not changed to obtain a pass. No production files were modified.
+- Full real lifecycle passed: install/load, `.cfnote` preview, real agent `AIFunction` invocation, authenticated loopback MCP list/call, live 1.0.0 → 1.0.1 update, confirmed unload/reload and held-lease `UnloadPending` followed by confirmed `Unloaded`.
+- Same MCP client/listener remained listening without rebind: the live updated descriptor appeared, list omitted both plugin tools after unload, stale invocation returned `plugin_unavailable` and created no asset.
+- Built-in node controls rendered both real sample nodes; edits persisted through the real Canvas save path. Unavailable fallback showed the plugin type, removed editing controls and preserved positions, unknown properties, raw node data and edges on save/reload. Reload restored the built-in renderer.
+- Plugin + FileHandler focused run: **186/186 passed, 0 failed, 0 skipped, exit 0**.
+- Full DEFAULT, no thread-limit flags: first **1058/1059** (known executable lock); after its isolated pass **1058/1059** (known bUnit wait flake); after that isolated pass **1059/1059 passed, 0 failed, 0 skipped, exit 0**. No assertions or timeouts were weakened.
+- npm succeeded. Windows and Linux app builds then ran sequentially after npm, each **0 warnings, 0 errors**.
+- Production ten-second unload observation timeout was unchanged. No diagnostic probes or phase-skipping switches remain in the completed acceptance test.
 
-## Blocking finding
+## Resolved blocker — STJ rooting the collectible ALC
 
-**Acceptance / unload honesty — unresolved.** A real sample tool invocation leaves the collectible ALC alive after the operation lease is released. A direct gateway probe, an AIFunction probe and a separate console probe using real SDK/tool/workspace/canvas implementations reproduced the failure without MCP. The root cause has not been established; do not classify this as a known flake or extend timeouts to conceal it.
+The 2026-12-20 verification repeatedly observed a collectible ALC still alive after a real tool invocation and lease release. Direct gateway, AIFunction and separate console probes reproduced this without MCP. Parameterless STJ serialization of plugin anonymous types rooted those types and their collectible context; this was not a known flake or an acceptable non-cooperative pending case.
 
-The acceptance entry point stops at update, so its later assertions have not run. The inherited test also still needs explicit coverage for node save/reload and renderer fallback while unavailable, and live MCP list/stale-call after unload without listener rebind. These gaps must not be represented as verified by the current test's hardcoded final JSON.
+The scoped fix in `60f960173d4deb103fe483013e5ebbaff29c7805` changes sample tools to return `JsonObject` and adds a real gateway invoke → `Unloaded` → update regression. The scoped reviewer verdict was **CONFIRMED / ADDRESSED / ready to rerun T009**. This verification did not modify production or redo that investigation. The completed acceptance and fresh suites confirm the integration behavior on the fixed HEAD.
 
-## Required before approval
+## Third-party guidance — convergence documentation only
 
-1. Diagnose and resolve the real post-invocation unload blocker in a separately scoped production change, with focused regression evidence. Do not edit production merely to force this task green.
-2. Complete and rerun the acceptance flow, including honest pending behavior and sanitized node/MCP evidence.
-3. Complete independent Spec and Security reviews, covering pre-consent execution, ALC/SDK identity, path/reparse handling, stale leases, MCP authorization/redaction and unload honesty. Any Critical/Important finding needs a regression and scoped re-review.
-4. Reconcile final suite counts after removing temporary diagnostics, rerun DEFAULT if production or acceptance code changes, and update this draft only after the actual reviews.
+Avoid parameterless `JsonSerializer` serialization of anonymous types that can capture plugin-owned references at a plugin result boundary. Prefer SDK `JsonObject` or explicitly host-owned data. Verify actual collectible ALC unload with the production observation timeout, rather than adding host GC workarounds or extending timeouts to conceal captured references.
+
+This is guidance for future plugin authors and convergence documentation, not a new host restriction or production change.
+
+## Remaining before approval
+
+1. Complete independent Spec and Security reviews covering pre-consent execution, ALC/SDK identity, path/reparse guards, stale leases, MCP authorization/redaction and unload honesty. Any Critical/Important finding requires a regression and scoped re-review.
+2. Controller convergence after those reviews. T009 task/checklist status and the final documentation commit remain with the controller.
 
 ## Limitations
 
-No desktop/WSLg visual E2E or process-exit E2E was performed. The head builds verify compilation, not runtime behavior. Full-trust remains an explicit user-trust decision, not sandbox isolation.
-
-No merge/push or task/checklist convergence was performed.
+No desktop/WSLg visual acceptance or production process-exit E2E was performed. The head builds verify compilation, not runtime behavior. The held-lease pending scenario uses the cooperative sample tool's lease; that is distinct from the now-resolved STJ rooting failure. Full-trust plugins still execute with application permissions and are not sandboxed.

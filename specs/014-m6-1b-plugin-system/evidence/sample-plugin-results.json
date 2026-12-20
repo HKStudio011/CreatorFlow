@@ -1,19 +1,27 @@
 {
   "schema": "creatorflow.m6.1b.sample-plugin-results.v1",
-  "status": "BLOCKED",
-  "date": "2026-12-20",
-  "base": "64c8c2c577a3fab0188cdafeb9c9a9b1c0a2ab4d",
+  "status": "PASS",
+  "date": "2026-12-21",
+  "base": "60f960173d4deb103fe483013e5ebbaff29c7805",
   "sanitized": true,
   "sample": {
     "id": "sample.cfnote",
     "assemblyLoading": "real collectible AssemblyLoadContext",
     "versions": ["1.0.0", "1.0.1"]
   },
+  "sampleRun": {
+    "test": "PluginSystemAcceptanceTests.RealSampleLifecycle_EndToEnd_InstallPreviewAgentMcpUpdateUnloadReload",
+    "total": 1,
+    "succeeded": 1,
+    "failed": 0,
+    "skipped": 0,
+    "exitCode": 0
+  },
   "observed": {
     "installLoad": { "status": "PASS", "handlers": 1, "nodeSchemas": 1, "tools": 2 },
     "cfnotePreview": { "status": "PASS", "path": "assets/preview.cfnote", "kind": "Text" },
-    "agentTool": { "status": "PASS", "path": "assets/agent-direct.cfnote", "nodes": 1 },
-    "nodeRoundTrip": { "status": "PENDING", "reason": "End-to-end run stops before update and reload; not certified by partial test." },
+    "agentTool": { "status": "PASS", "name": "plugin__sample.cfnote__create_note", "path": "assets/agent-direct.cfnote", "nodes": 1 },
+    "nodeRoundTrip": { "status": "PASS", "renderedNodes": 2, "editedThroughBuiltInRenderer": true, "savedWhileUnavailable": true, "unavailableFallback": true, "preservesPositionPropertiesAndEdges": true, "rendererRestoredAfterReload": true },
     "externalMcp": {
       "status": "PASS",
       "transport": "authenticated-loopback-streamable-http",
@@ -22,10 +30,14 @@
       "path": "assets/external-mcp.cfnote",
       "nodes": 2,
       "listenerRebind": false,
-      "unloadedListAndStaleCall": "PENDING"
+      "liveUpdatedDescriptorListed": true,
+      "unloadedList": "PASS",
+      "staleCall": "PASS",
+      "staleCallError": "plugin_unavailable",
+      "staleAssetCreated": false
     },
-    "liveUpdate": { "status": "BLOCKED", "from": "1.0.0", "to": "1.0.1", "error": "plugin_unavailable" },
-    "unloadReload": { "status": "BLOCKED", "observed": "UnloadPending", "reload": "PENDING" },
+    "liveUpdate": { "status": "PASS", "from": "1.0.0", "to": "1.0.1" },
+    "unloadReload": { "status": "PASS", "unload": "Unloaded", "reload": "Loaded", "version": "1.0.1" },
     "honestPending": {
       "status": "PASS",
       "isolatedScenario": "held lease",
@@ -34,32 +46,39 @@
       "recordedAsUnloadedWhilePending": false
     }
   },
-  "blocker": {
-    "summary": "After a real create_note invocation and lease release, sample ALC remains alive beyond the production ten-second observation window. Subsequent live update returns plugin_unavailable.",
-    "reproduction": [
-      "Real sample load and update: initial acceptance reached authenticated MCP list/call, then update failed.",
-      "Direct PluginToolGateway invocation and real AIFunction invocation both reproduced the failure in isolated probes.",
-      "A separate console harness using the real sample DLL, real workspace/canvas adapters and SDK tool reproduced real invocation plus UnloadPending; no MCP server was involved.",
-      "Production default observation timeout was not shortened; no production code was changed."
-    ],
-    "rootCause": "PENDING",
-    "evidencePath": "temp/opencode/cf-task9-acceptance-blocked.log"
+  "resolvedBlocker": {
+    "summary": "Parameterless STJ serialization of plugin anonymous types rooted the collectible ALC after real tool invocation.",
+    "fixCommit": "60f960173d4deb103fe483013e5ebbaff29c7805",
+    "fix": "Sample tools now return JsonObject.",
+    "scopedReview": "CONFIRMED / ADDRESSED / ready to rerun T009",
+    "verification": "Completed real acceptance and focused/full suites pass with the production ten-second unload observation timeout unchanged."
   },
   "verification": {
-    "focused": { "command": "dotnet test --project CreatorFlow.Test/CreatorFlow.Test.csproj --filter 'FullyQualifiedName~Plugin|FullyQualifiedName~FileHandler'", "total": 185, "succeeded": 184, "failed": 1, "skipped": 0, "exitCode": 2 },
-    "fullDefault": { "command": "dotnet test --project CreatorFlow.Test/CreatorFlow.Test.csproj", "first": { "total": 1058, "succeeded": 1056, "failed": 2, "skipped": 0, "exitCode": 2 }, "rerunAfterKnownFlakeIsolation": { "total": 1058, "succeeded": 1056, "failed": 2, "skipped": 0, "exitCode": 2 }, "finalAfterBunitIsolation": { "total": 1058, "succeeded": 1045, "failed": 13, "skipped": 0, "exitCode": 2 }, "finalNonAcceptanceFailuresIsolated": { "total": 13, "succeeded": 13, "failed": 0, "skipped": 0, "exitCode": 0 }, "green": false },
+    "focused": { "command": "dotnet test --project CreatorFlow.Test/CreatorFlow.Test.csproj --filter 'FullyQualifiedName~Plugin|FullyQualifiedName~FileHandler'", "total": 186, "succeeded": 186, "failed": 0, "skipped": 0, "exitCode": 0 },
+    "fullDefault": {
+      "command": "dotnet test --project CreatorFlow.Test/CreatorFlow.Test.csproj",
+      "threadLimitFlags": false,
+      "first": { "total": 1059, "succeeded": 1058, "failed": 1, "skipped": 0, "exitCode": 2 },
+      "afterExecutableLockIsolation": { "total": 1059, "succeeded": 1058, "failed": 1, "skipped": 0, "exitCode": 2 },
+      "final": { "total": 1059, "succeeded": 1059, "failed": 0, "skipped": 0, "exitCode": 0 }
+    },
     "knownFlakes": [
       { "test": "WindowsOwnedProcessTests.Start_ArgumentReportMode_RoundTripsExactArgvFromApplicationPathWithSpaces", "isolatedTotal": 1, "isolatedSucceeded": 1, "isolatedFailed": 0, "isolatedExitCode": 0 },
       { "test": "PluginNodeRenderingTests.CanvasPage_AddEditReloadUnloadAndRestorePluginNode", "isolatedTotal": 1, "isolatedSucceeded": 1, "isolatedFailed": 0, "isolatedExitCode": 0 }
     ],
     "npm": { "command": "npm run build", "exitCode": 0 },
     "windowsBuild": { "command": "dotnet build CreatorFlow.App/CreatorFlow.App.csproj -f net10.0-windows10.0.19041.0", "warnings": 0, "errors": 0, "exitCode": 0 },
-    "linuxBuild": { "command": "dotnet build CreatorFlow.App.Linux/CreatorFlow.App.Linux.csproj", "warnings": 0, "errors": 0, "exitCode": 0 }
+    "linuxBuild": { "command": "dotnet build CreatorFlow.App.Linux/CreatorFlow.App.Linux.csproj", "warnings": 0, "errors": 0, "exitCode": 0 },
+    "buildOrder": "npm then Windows then Linux, sequential"
+  },
+  "thirdPartyGuidance": {
+    "location": "Convergence documentation only; no host workaround.",
+    "guidance": "Avoid parameterless STJ serialization of anonymous types that can capture plugin-owned references. Return SDK JsonObject or host-owned data at the plugin result boundary and verify real collectible ALC unload."
   },
   "independentReviews": { "spec": "PENDING", "security": "PENDING" },
   "limitations": [
-    "This is sanitized failure evidence, not an end-to-end PASS.",
-    "The pre-existing acceptance test does not yet exercise live stale-MCP list/call, explicit node save/reload while unavailable, or all pending assertions.",
-    "No desktop or WSLg visual acceptance was performed; both head projects were compile-verified only."
+    "Independent Spec and Security reviews remain pending; this is not a final convergence approval.",
+    "No desktop or WSLg visual acceptance or production process-exit E2E was performed; both head projects were compile-verified only.",
+    "The held-lease pending scenario is exercised with the cooperative slow tool's lease retained; the earlier STJ root-cause failure is recorded in the verification report and resolved."
   ]
 }
