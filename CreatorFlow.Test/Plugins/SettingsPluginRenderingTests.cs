@@ -54,6 +54,62 @@ public sealed class SettingsPluginRenderingTests
     }
 
     [Fact]
+    public async Task Page_DelayedInspection_DoesNotApplyStaleResultAfterPathChanges()
+    {
+        await using var harness = new PageHarness();
+        var pathA = SamplePackage;
+        var pathB = Path.Combine(harness.Root, "path-b");
+        var expected = await harness.Packages.InspectAsync(pathA);
+        var entered = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource<PluginInspection>(TaskCreationOptions.RunContinuationsAsynchronously);
+        harness.UseGatedInspection((path, cancellationToken) =>
+        {
+            entered.TrySetResult(path);
+            return release.Task.WaitAsync(cancellationToken);
+        });
+
+        try
+        {
+            var page = harness.Render();
+            page.Find("#plugin-source-path").Input(pathA);
+            var inspectButton = page.Find("#plugin-inspect");
+            var inspectionTask = Task.Run(() =>
+            {
+                inspectButton.Click();
+                return true;
+            });
+            Assert.Equal(pathA, await entered.Task.WaitAsync(TimeSpan.FromSeconds(5)));
+            page.WaitForAssertion(() => Assert.True(
+                page.Find("#plugin-source-path").HasAttribute("disabled")));
+
+            page.Find("#plugin-source-path").Input(pathB);
+            page.WaitForAssertion(() =>
+            {
+                Assert.Equal(pathB, page.Find("#plugin-source-path").GetAttribute("value"));
+                Assert.Empty(page.FindAll("#plugin-inspection"));
+                Assert.Empty(page.FindAll("#plugin-confirm-install"));
+            });
+
+            release.TrySetResult(expected);
+            await inspectionTask.WaitAsync(TimeSpan.FromSeconds(5));
+            page.WaitForAssertion(() =>
+            {
+                Assert.Equal(pathB, page.Find("#plugin-source-path").GetAttribute("value"));
+                Assert.Empty(page.FindAll("#plugin-inspection"));
+                Assert.Empty(page.FindAll("#plugin-confirm-install"));
+                Assert.False(page.Find("#plugin-source-path").HasAttribute("disabled"));
+            });
+            Assert.Empty(harness.Settings.Plugins);
+            Assert.Empty(harness.Catalog.Current.Plugins);
+        }
+        finally
+        {
+            release.TrySetResult(expected);
+            harness.ClearGatedInspection();
+        }
+    }
+
+    [Fact]
     public async Task Page_Inspection_ConfirmationIsRequiredBeforeInstallAndUpdate()
     {
         await using var harness = new PageHarness();
@@ -222,6 +278,14 @@ public sealed class SettingsPluginRenderingTests
 
         public IRenderedComponent<Settings> Render() => Context.Render<Settings>();
 
+        public void UseGatedInspection(Func<string, CancellationToken, Task<PluginInspection>> inspect)
+        {
+            GatedSettings.Inspect = inspect;
+            Context.ComponentFactories.Add<Settings, GatedSettings>();
+        }
+
+        public void ClearGatedInspection() => GatedSettings.Inspect = null;
+
         public string CopySamplePackage()
         {
             var destination = Path.Combine(Root, "source-" + Guid.NewGuid().ToString("N"));
@@ -239,6 +303,18 @@ public sealed class SettingsPluginRenderingTests
             page.Find("#plugin-confirm-install").Click();
             page.WaitForAssertion(() => Assert.Contains(
                 "Đã cài đặt", page.Find("#plugin-status").TextContent, StringComparison.Ordinal));
+        }
+
+        internal sealed class GatedSettings : Settings
+        {
+            internal static Func<string, CancellationToken, Task<PluginInspection>>? Inspect { get; set; }
+
+            protected override Task<PluginInspection> InspectPackageAsync(
+                string sourceDirectory,
+                CancellationToken cancellationToken) =>
+                (Inspect ?? throw new InvalidOperationException("inspection_gate_missing"))(
+                    sourceDirectory,
+                    cancellationToken);
         }
 
         public async ValueTask DisposeAsync()

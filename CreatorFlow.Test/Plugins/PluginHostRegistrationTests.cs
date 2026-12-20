@@ -1,10 +1,13 @@
+using System.Reflection;
 using CreatorFlow.Core.Automations;
+using CreatorFlow.Core.ExternalMcp;
 using CreatorFlow.Core.FileHandlers;
 using CreatorFlow.Core.Mcp;
 using CreatorFlow.Core.Plugins;
 using CreatorFlow.Core.Workspace;
 using CreatorFlow.McpServer;
 using CreatorFlow.PluginSdk;
+using CreatorFlow.Test.ExternalMcp;
 using Microsoft.Extensions.AI;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
@@ -43,6 +46,48 @@ public sealed class PluginHostRegistrationTests
         Assert.NotEmpty(catalog.Current.Handlers);
         Assert.Equal("cfnote", registry.GetHandler("assets/plugin.cfnote").Id);
         Assert.Equal(FilePreviewKind.Image, registry.GetHandler("assets/built-in.png").Kind);
+    }
+
+    [Fact]
+    public async Task AddPluginHostServices_ResolvesSharedProcessExitLifecycle()
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        var projects = new ProjectStore(Path.Combine(fixture.Root, "projects"));
+        var externalSettings = new McpServerSettingsStore(fixture.Settings);
+        var configuration = new McpConfigurationStore(fixture.Settings);
+        var connections = new McpConnectionManager(configuration);
+        var services = new ServiceCollection();
+        services.AddSingleton(fixture.Settings);
+        services.AddSingleton(projects);
+        services.AddSingleton(externalSettings);
+        services.AddSingleton(configuration);
+        services.AddSingleton(connections);
+        services.AddSingleton(new McpToolGateway(configuration, connections, externalSettings));
+        services.AddSingleton(sp => new AutomationManager(
+            projects,
+            new ExternalMcpUnusedChatClient(),
+            sp.GetRequiredService<McpToolGateway>(),
+            sp.GetRequiredService<PluginToolGateway>()));
+        services.AddSingleton(sp => new McpServerHost(
+            externalSettings,
+            projects,
+            sp.GetRequiredService<AutomationManager>(),
+            fixture.Settings,
+            sp.GetRequiredService<McpToolGateway>(),
+            sp.GetRequiredService<PluginCatalog>(),
+            sp.GetRequiredService<PluginToolGateway>()));
+        services.AddSingleton(sp => new McpShutdownCoordinator(
+            sp.GetRequiredService<AutomationManager>(),
+            connections));
+        services.AddPluginHostServices();
+
+        await using var provider = services.BuildServiceProvider(validateScopes: true);
+        var lifecycle = provider.GetRequiredService<PluginHostLifecycle>();
+
+        Assert.Same(lifecycle, provider.GetRequiredService<PluginHostLifecycle>());
+        Assert.NotNull(typeof(PluginHostLifecycle).GetMethod(
+            "ShutdownAtProcessExit",
+            BindingFlags.Instance | BindingFlags.Public));
     }
 
     [Fact]
@@ -106,6 +151,39 @@ public sealed class PluginHostRegistrationTests
         await lifecycle.ShutdownAsync(TestContext.Current.CancellationToken);
 
         Assert.Equal(["mcp", "automation", "plugins"], events);
+        Assert.Equal(PluginStatus.Unloaded, fixture.Catalog.Current.Plugins[PluginId].Status);
+    }
+
+    [Fact]
+    public async Task PluginHostLifecycle_ProcessExit_StopsListenerBeforeCoordinatorAndBoundedPluginCleanup()
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        await fixture.Packages.InstallOrUpdateAsync(SamplePackage, TestContext.Current.CancellationToken);
+        var events = new List<string>();
+        var lifecycle = new PluginHostLifecycle(
+            loadInstalledAsync: _ => Task.CompletedTask,
+            startAutomationAsync: () => Task.CompletedTask,
+            startMcpAsync: _ => Task.CompletedTask,
+            stopMcpAsync: () =>
+            {
+                events.Add("mcp");
+                return Task.CompletedTask;
+            },
+            stopAutomationAsync: () =>
+            {
+                events.Add("automation/mcp");
+                return Task.CompletedTask;
+            },
+            cleanupPluginsAsync: cancellationToken =>
+            {
+                events.Add("plugins");
+                return PluginHostLifecycle.CleanupAsync(fixture.Catalog, cancellationToken);
+            },
+            shutdownAtProcessExit: () => events.Add("automation/mcp"));
+
+        lifecycle.ShutdownAtProcessExit();
+
+        Assert.Equal(["mcp", "automation/mcp", "plugins"], events);
         Assert.Equal(PluginStatus.Unloaded, fixture.Catalog.Current.Plugins[PluginId].Status);
     }
 

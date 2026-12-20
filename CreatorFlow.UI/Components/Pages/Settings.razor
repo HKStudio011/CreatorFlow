@@ -47,7 +47,7 @@
             <label class="block" for="plugin-source-path">
                 <span class="cf-muted block">Đường dẫn thư mục plugin (tuyệt đối)</span>
                 <input id="plugin-source-path" class="cf-input mt-1 w-full" type="text"
-                       value="@pluginSourcePath" @oninput="HandleSourcePathChanged" />
+                       value="@pluginSourcePath" disabled="@pluginBusy" @oninput="HandleSourcePathChanged" />
             </label>
             <button id="plugin-inspect" class="cf-btn" type="button" disabled="@pluginBusy" @onclick="InspectAsync">
                 Kiểm tra package
@@ -200,6 +200,7 @@
     private string pluginSourcePath = "";
     private PluginInspection? _inspection;
     private string? _inspectedPath;
+    private int _inspectionRequestId;
     private bool pluginBusy;
     private string? pluginStatus;
     private string? pluginError;
@@ -218,6 +219,7 @@
     private void HandleSourcePathChanged(ChangeEventArgs args)
     {
         pluginSourcePath = args.Value?.ToString() ?? string.Empty;
+        _inspectionRequestId++;
         _inspection = null;
         _inspectedPath = null;
     }
@@ -230,6 +232,7 @@
         pluginError = null;
         _inspection = null;
         _inspectedPath = null;
+        var requestId = ++_inspectionRequestId;
         try
         {
             var path = pluginSourcePath.Trim();
@@ -239,18 +242,30 @@
                 return;
             }
 
-            _inspection = await PluginPackages.InspectAsync(path);
+            var inspection = await InspectPackageAsync(path, CancellationToken.None);
+            if (_disposed
+                || requestId != _inspectionRequestId
+                || !string.Equals(pluginSourcePath.Trim(), path, StringComparison.Ordinal))
+                return;
+
+            _inspection = inspection;
             _inspectedPath = path;
         }
         catch (Exception error)
         {
-            pluginError = SafePluginError(error);
+            if (!_disposed && requestId == _inspectionRequestId)
+                pluginError = SafePluginError(error);
         }
         finally
         {
             pluginBusy = false;
         }
     }
+
+    protected virtual Task<PluginInspection> InspectPackageAsync(
+        string sourceDirectory,
+        CancellationToken cancellationToken) =>
+        PluginPackages.InspectAsync(sourceDirectory, cancellationToken);
 
     private void CancelInstall()
     {

@@ -62,23 +62,8 @@ namespace CreatorFlow.App
                 .StartAsync()
                 .GetAwaiter()
                 .GetResult();
-            var mcpServer = app.Services.GetRequiredService<McpServerHost>();
-            var shutdown = app.Services.GetRequiredService<McpShutdownCoordinator>();
-            var pluginCatalog = app.Services.GetRequiredService<PluginCatalog>();
-            AppDomain.CurrentDomain.ProcessExit += (_, _) =>
-            {
-                try { mcpServer.StopAsync().GetAwaiter().GetResult(); }
-                catch { /* Best effort: shared-client cleanup must still run. */ }
-                shutdown.ShutdownAtProcessExit();
-                try
-                {
-                    using var cleanupTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
-                    PluginHostLifecycle.CleanupAsync(pluginCatalog, cleanupTimeout.Token)
-                        .GetAwaiter()
-                        .GetResult();
-                }
-                catch { /* Pending unload is reported by the catalog, not treated as a shutdown fault. */ }
-            };
+            var pluginHostLifecycle = app.Services.GetRequiredService<PluginHostLifecycle>();
+            AppDomain.CurrentDomain.ProcessExit += (_, _) => pluginHostLifecycle.ShutdownAtProcessExit();
             return app;
         }
 
