@@ -62,6 +62,45 @@ public sealed class PluginToolGatewayTests
         Assert.Equal(nodeId, Assert.Single(persisted.Nodes).Id);
     }
 
+    [Fact]
+    public async Task InvokeAsync_RealSampleTool_ReleasesLease_AndPluginUnloadsAndUpdates()
+    {
+        await using var fixture = await Fixture.LoadSampleAsync();
+
+        var result = await fixture.InvokeAsync(
+            CreateNote,
+            JsonSerializer.Serialize(new { name = "unload-probe", body = "Created before unload." }));
+        using (var json = JsonDocument.Parse(result))
+        {
+            Assert.Equal("assets/unload-probe.cfnote", json.RootElement.GetProperty("path").GetString());
+        }
+
+        Assert.Equal(PluginStatus.Unloaded, await AwaitUnloadedAsync(fixture.Catalog, fixture.PluginId));
+
+        var updatedPackage = Path.Combine(
+            Path.GetTempPath(), "cf-plugin-gateway-update-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(updatedPackage);
+        foreach (var file in Directory.GetFiles(Path.Combine(AppContext.BaseDirectory, "sample.cfnote")))
+            File.Copy(file, Path.Combine(updatedPackage, Path.GetFileName(file)));
+        var manifestPath = Path.Combine(updatedPackage, "plugin.json");
+        var manifest = JsonNode.Parse(await File.ReadAllTextAsync(manifestPath))!.AsObject();
+        manifest["version"] = "1.0.1";
+        await File.WriteAllTextAsync(manifestPath, manifest.ToJsonString());
+        try
+        {
+            var updated = await fixture.Catalog.LoadAsync(updatedPackage);
+            Assert.Equal("1.0.1", updated.Version);
+            Assert.Equal(PluginStatus.Loaded, updated.Status);
+        }
+        finally
+        {
+            _ = await fixture.Catalog.UnloadAsync(fixture.PluginId);
+            GC.Collect(2, GCCollectionMode.Forced, blocking: true);
+            GC.WaitForPendingFinalizers();
+            if (Directory.Exists(updatedPackage)) Directory.Delete(updatedPackage, recursive: true);
+        }
+    }
+
     [Theory]
     [InlineData("{}")]
     [InlineData("{\"name\":\"note\",\"body\":\"ok\",\"extra\":true}")]
@@ -351,6 +390,25 @@ public sealed class PluginToolGatewayTests
     }
 
     private static JsonElement Arguments(string json) => JsonDocument.Parse(json).RootElement.Clone();
+
+    private static async Task<PluginStatus> AwaitUnloadedAsync(PluginCatalog catalog, string pluginId)
+    {
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        timeout.CancelAfter(TimeSpan.FromSeconds(5));
+        try
+        {
+            while (true)
+            {
+                var status = await catalog.UnloadAsync(pluginId, timeout.Token);
+                if (status == PluginStatus.Unloaded) return status;
+                await Task.Delay(10, timeout.Token);
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            return PluginStatus.UnloadPending;
+        }
+    }
 
     private sealed class ToolInvokingChatClient : IChatClient
     {

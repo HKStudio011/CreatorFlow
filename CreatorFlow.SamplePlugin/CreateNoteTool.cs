@@ -40,6 +40,9 @@ public sealed class CreateNoteTool : IPluginTool
             "note",
             new JsonObject { ["body"] = body, ["asset_path"] = path },
             ct).ConfigureAwait(false);
-        return JsonSerializer.SerializeToElement(new { path, canvasNodeId });
+        // Plugin-owned types must not reach the reflection JsonSerializer: System.Text.Json caches
+        // their metadata process-wide, which pins this collectible load context and blocks unload.
+        return JsonSerializer.SerializeToElement(
+            new JsonObject { ["path"] = path, ["canvasNodeId"] = canvasNodeId });
     }
 }

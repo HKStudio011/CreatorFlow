@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using CreatorFlow.PluginSdk;
 
 namespace Sample.CfNote;
@@ -16,6 +17,8 @@ public sealed class SlowNoteTool : IPluginTool
         CancellationToken ct = default)
     {
         await Task.Delay(Timeout.InfiniteTimeSpan, ct).ConfigureAwait(false);
-        return JsonSerializer.SerializeToElement(new { completed = true });
+        // Plugin-owned types must not reach the reflection JsonSerializer: System.Text.Json caches
+        // their metadata process-wide, which pins this collectible load context and blocks unload.
+        return JsonSerializer.SerializeToElement(new JsonObject { ["completed"] = true });
     }
 }
