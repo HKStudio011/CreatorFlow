@@ -72,8 +72,13 @@ public sealed class PluginPackageStore
         await _lifecycle.WaitAsync(ct).ConfigureAwait(false);
         try
         {
-            await InspectAsync(sourceDirectory, ct).ConfigureAwait(false);
+            var inspection = await InspectAsync(sourceDirectory, ct).ConfigureAwait(false);
+            ValidateManagedDestination(_pluginRoot);
             Directory.CreateDirectory(_pluginRoot);
+            ValidateManagedDestination(Path.Combine(
+                _pluginRoot,
+                inspection.Manifest.Id,
+                inspection.Manifest.Version));
             var stagingDirectory = Path.Combine(_pluginRoot, ".tmp-" + Guid.NewGuid().ToString("N"));
             try
             {
@@ -85,6 +90,7 @@ public sealed class PluginPackageStore
                     _pluginRoot,
                     stagedManifest.Id,
                     stagedManifest.Version);
+                ValidateManagedDestination(installPath);
                 if (Directory.Exists(installPath) || File.Exists(installPath))
                     installPath = Path.Combine(installPath, Guid.NewGuid().ToString("N"));
                 Directory.CreateDirectory(Path.GetDirectoryName(installPath)!);
@@ -197,11 +203,21 @@ public sealed class PluginPackageStore
         try
         {
             var loaded = new List<PluginDescriptor>();
-            foreach (var state in _settings.Plugins.Where(state => state.Enabled).OrderBy(state => state.Id, StringComparer.Ordinal).ToArray())
+            var states = _settings.Plugins
+                .Where(state => state is not null)
+                .OrderBy(state => state.Id, StringComparer.Ordinal)
+                .ToArray();
+            var ambiguousIds = states
+                .GroupBy(state => state.Id, StringComparer.Ordinal)
+                .Where(group => group.Count() > 1)
+                .Select(group => group.Key)
+                .ToHashSet(StringComparer.Ordinal);
+            foreach (var state in states)
             {
                 ct.ThrowIfCancellationRequested();
                 try
                 {
+                    if (!state.Enabled || ambiguousIds.Contains(state.Id)) continue;
                     var installPath = ResolveInstallPath(state.InstallPath);
                     if (!Directory.Exists(installPath)) continue;
                     loaded.Add(await _catalog.LoadAsync(installPath, ct).ConfigureAwait(false));
@@ -250,6 +266,27 @@ public sealed class PluginPackageStore
             else _settings.Plugins[index] = previous;
             throw;
         }
+    }
+
+    private void ValidateManagedDestination(string fullPath)
+    {
+        var relativePath = Path.GetRelativePath(_settingsDirectory, fullPath);
+        string validatedPath;
+        try
+        {
+            validatedPath = WorkspacePaths.ResolveWithinNoReparsePoints(_settingsDirectory, relativePath);
+        }
+        catch (ArgumentException)
+        {
+            throw new InvalidDataException("plugin_manifest_invalid");
+        }
+
+        var comparison = OperatingSystem.IsWindows()
+            ? StringComparison.OrdinalIgnoreCase
+            : StringComparison.Ordinal;
+        if (!validatedPath.Equals(_pluginRoot, comparison)
+            && !validatedPath.StartsWith(_pluginRoot + Path.DirectorySeparatorChar, comparison))
+            throw new InvalidDataException("plugin_manifest_invalid");
     }
 
     private string ResolveInstallPath(string relativePath)

@@ -186,6 +186,83 @@ public class PluginPackageStoreTests
     }
 
     [Fact]
+    public async Task InstallOrUpdateAsync_PluginRootJunction_IsRejectedWithoutTouchingExternalTarget()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+
+        await using var fixture = await Fixture.CreateAsync();
+        var catalog = fixture.CreateCatalog(TimeSpan.FromMilliseconds(200));
+        var store = new PluginPackageStore(fixture.Settings, catalog);
+        var outside = Path.Combine(Path.GetTempPath(), "cf-plugin-store-root-outside-" + Guid.NewGuid().ToString("N"));
+        var marker = Path.Combine(outside, "marker.txt");
+        try
+        {
+            Directory.CreateDirectory(outside);
+            await File.WriteAllTextAsync(marker, "unchanged", TestContext.Current.CancellationToken);
+            var junction = await CreateJunctionAsync(fixture.PluginRoot, outside);
+            Assert.True(junction.Attributes.HasFlag(FileAttributes.ReparsePoint));
+
+            var error = await Assert.ThrowsAsync<InvalidDataException>(() => store.InstallOrUpdateAsync(
+                SamplePackage,
+                TestContext.Current.CancellationToken));
+
+            Assert.Equal("plugin_manifest_invalid", error.Message);
+            Assert.Equal("unchanged", await File.ReadAllTextAsync(marker, TestContext.Current.CancellationToken));
+            Assert.Equal(["marker.txt"], Directory.GetFileSystemEntries(outside).Select(Path.GetFileName).Order(StringComparer.Ordinal).ToArray());
+            Assert.Empty(catalog.Current.Plugins);
+            Assert.Empty(fixture.LoadSettings().Plugins);
+            Assert.Empty(Directory.GetDirectories(outside, ".tmp-*"));
+        }
+        finally
+        {
+            await UnloadBestEffortAsync(catalog);
+            if (Directory.Exists(fixture.PluginRoot) &&
+                new DirectoryInfo(fixture.PluginRoot).Attributes.HasFlag(FileAttributes.ReparsePoint))
+                Directory.Delete(fixture.PluginRoot);
+            Cleanup(outside);
+        }
+    }
+
+    [Fact]
+    public async Task InstallOrUpdateAsync_IdDestinationJunction_IsRejectedWithoutTouchingExternalTarget()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+
+        await using var fixture = await Fixture.CreateAsync();
+        var catalog = fixture.CreateCatalog(TimeSpan.FromMilliseconds(200));
+        var store = new PluginPackageStore(fixture.Settings, catalog);
+        Directory.CreateDirectory(fixture.PluginRoot);
+        var outside = Path.Combine(Path.GetTempPath(), "cf-plugin-store-id-outside-" + Guid.NewGuid().ToString("N"));
+        var marker = Path.Combine(outside, "marker.txt");
+        try
+        {
+            Directory.CreateDirectory(outside);
+            await File.WriteAllTextAsync(marker, "unchanged", TestContext.Current.CancellationToken);
+            var junction = await CreateJunctionAsync(Path.Combine(fixture.PluginRoot, PluginId), outside);
+            Assert.True(junction.Attributes.HasFlag(FileAttributes.ReparsePoint));
+
+            var error = await Assert.ThrowsAsync<InvalidDataException>(() => store.InstallOrUpdateAsync(
+                SamplePackage,
+                TestContext.Current.CancellationToken));
+
+            Assert.Equal("plugin_manifest_invalid", error.Message);
+            Assert.Equal("unchanged", await File.ReadAllTextAsync(marker, TestContext.Current.CancellationToken));
+            Assert.Equal(["marker.txt"], Directory.GetFileSystemEntries(outside).Select(Path.GetFileName).Order(StringComparer.Ordinal).ToArray());
+            Assert.Empty(catalog.Current.Plugins);
+            Assert.Empty(fixture.LoadSettings().Plugins);
+            Assert.Empty(Directory.GetDirectories(fixture.PluginRoot, ".tmp-*"));
+        }
+        finally
+        {
+            await UnloadBestEffortAsync(catalog);
+            if (Directory.Exists(Path.Combine(fixture.PluginRoot, PluginId)) &&
+                new DirectoryInfo(Path.Combine(fixture.PluginRoot, PluginId)).Attributes.HasFlag(FileAttributes.ReparsePoint))
+                Directory.Delete(Path.Combine(fixture.PluginRoot, PluginId));
+            Cleanup(outside);
+        }
+    }
+
+    [Fact]
     public async Task InstallOrUpdateAsync_FailedUpdate_PersistsNewEnabledStateAndKeepsOldPackage()
     {
         await using var fixture = await Fixture.CreateAsync();
@@ -279,6 +356,58 @@ public class PluginPackageStoreTests
     }
 
     [Fact]
+    public async Task LoadInstalledAsync_NullState_IsSkippedWithoutBlockingHealthyPlugin()
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        var catalog = fixture.CreateCatalog(TimeSpan.FromMilliseconds(200));
+        var store = new PluginPackageStore(fixture.Settings, catalog);
+        await store.InstallOrUpdateAsync(SamplePackage, TestContext.Current.CancellationToken);
+        var settings = JsonNode.Parse(
+            await File.ReadAllTextAsync(fixture.SettingsPath, TestContext.Current.CancellationToken))!.AsObject();
+        settings["plugins"]!.AsArray().Add(null);
+        await File.WriteAllTextAsync(
+            fixture.SettingsPath,
+            settings.ToJsonString(),
+            TestContext.Current.CancellationToken);
+
+        var restartCatalog = fixture.CreateCatalog(TimeSpan.FromMilliseconds(200));
+        var restartStore = new PluginPackageStore(
+            AppSettings.Load(fixture.SettingsPath),
+            restartCatalog);
+        var loaded = await restartStore.LoadInstalledAsync(TestContext.Current.CancellationToken);
+
+        var descriptor = Assert.Single(loaded);
+        Assert.Equal(PluginId, descriptor.Id);
+        Assert.Equal(PluginStatus.Loaded, descriptor.Status);
+    }
+
+    [Fact]
+    public async Task LoadInstalledAsync_DuplicateStates_AreNotExecuted()
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        var catalog = fixture.CreateCatalog(TimeSpan.FromMilliseconds(200));
+        var store = new PluginPackageStore(fixture.Settings, catalog);
+        await store.InstallOrUpdateAsync(SamplePackage, TestContext.Current.CancellationToken);
+        var settings = JsonNode.Parse(
+            await File.ReadAllTextAsync(fixture.SettingsPath, TestContext.Current.CancellationToken))!.AsObject();
+        var plugins = settings["plugins"]!.AsArray();
+        plugins.Add(plugins[0]!.DeepClone());
+        await File.WriteAllTextAsync(
+            fixture.SettingsPath,
+            settings.ToJsonString(),
+            TestContext.Current.CancellationToken);
+
+        var restartCatalog = fixture.CreateCatalog(TimeSpan.FromMilliseconds(200));
+        var restartStore = new PluginPackageStore(
+            AppSettings.Load(fixture.SettingsPath),
+            restartCatalog);
+        var loaded = await restartStore.LoadInstalledAsync(TestContext.Current.CancellationToken);
+
+        Assert.Empty(loaded);
+        Assert.Empty(restartCatalog.Current.Plugins);
+    }
+
+    [Fact]
     public async Task UninstallAsync_HeldLease_WaitsForConfirmedUnloadBeforeDeleting()
     {
         await using var fixture = await Fixture.CreateAsync();
@@ -344,6 +473,20 @@ public class PluginPackageStoreTests
         }
     }
 
+    private static async Task UnloadBestEffortAsync(PluginCatalog catalog)
+    {
+        foreach (var descriptor in catalog.Current.Plugins.Values.ToArray())
+        {
+            try
+            {
+                _ = await catalog.UnloadAsync(descriptor.Id).WaitAsync(TimeSpan.FromSeconds(2));
+            }
+            catch (Exception error) when (error is OperationCanceledException or InvalidOperationException)
+            {
+            }
+        }
+    }
+
     private static async Task EditManifestAsync(string package, Action<JsonObject> edit)
     {
         var path = Path.Combine(package, "plugin.json");
@@ -352,7 +495,7 @@ public class PluginPackageStoreTests
         await File.WriteAllTextAsync(path, manifest.ToJsonString());
     }
 
-    private static async Task CreateJunctionAsync(string link, string target)
+    private static async Task<DirectoryInfo> CreateJunctionAsync(string link, string target)
     {
         var startInfo = new ProcessStartInfo("cmd", $"/c mklink /J \"{link}\" \"{target}\"")
         {
@@ -361,6 +504,11 @@ public class PluginPackageStoreTests
         };
         using var process = Process.Start(startInfo)!;
         await process.WaitForExitAsync(TestContext.Current.CancellationToken);
+        Assert.Equal(0, process.ExitCode);
+        var directory = new DirectoryInfo(link);
+        Assert.True(directory.Exists);
+        Assert.True(directory.Attributes.HasFlag(FileAttributes.ReparsePoint));
+        return directory;
     }
 
     private static async Task<PluginManifest> ReadManifestAsync(AppSettings settings)
