@@ -263,6 +263,43 @@ public class PluginPackageStoreTests
     }
 
     [Fact]
+    public async Task InstallOrUpdateAsync_DanglingIdDestinationJunction_IsRejectedBeforeExternalCreation()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+
+        await using var fixture = await Fixture.CreateAsync();
+        var catalog = fixture.CreateCatalog(TimeSpan.FromMilliseconds(200));
+        var store = new PluginPackageStore(fixture.Settings, catalog);
+        Directory.CreateDirectory(fixture.PluginRoot);
+        var outside = Path.Combine(Path.GetTempPath(), "cf-plugin-store-dangling-outside-" + Guid.NewGuid().ToString("N"));
+        var link = Path.Combine(fixture.PluginRoot, PluginId);
+        try
+        {
+            var junction = await CreateJunctionAsync(link, outside);
+            Assert.True(junction.Attributes.HasFlag(FileAttributes.ReparsePoint));
+            Assert.False(Directory.Exists(outside));
+
+            var error = await Assert.ThrowsAsync<InvalidDataException>(() => store.InstallOrUpdateAsync(
+                SamplePackage,
+                TestContext.Current.CancellationToken));
+
+            Assert.Equal("plugin_manifest_invalid", error.Message);
+            Assert.False(Directory.Exists(outside));
+            Assert.Empty(catalog.Current.Plugins);
+            Assert.Empty(fixture.LoadSettings().Plugins);
+            Assert.Empty(Directory.GetDirectories(fixture.PluginRoot, ".tmp-*"));
+        }
+        finally
+        {
+            await UnloadBestEffortAsync(catalog);
+            if (Directory.Exists(link) &&
+                new DirectoryInfo(link).Attributes.HasFlag(FileAttributes.ReparsePoint))
+                Directory.Delete(link);
+            Cleanup(outside);
+        }
+    }
+
+    [Fact]
     public async Task InstallOrUpdateAsync_FailedUpdate_PersistsNewEnabledStateAndKeepsOldPackage()
     {
         await using var fixture = await Fixture.CreateAsync();

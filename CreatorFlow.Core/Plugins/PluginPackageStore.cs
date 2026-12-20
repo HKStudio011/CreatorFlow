@@ -274,7 +274,8 @@ public sealed class PluginPackageStore
         string validatedPath;
         try
         {
-            validatedPath = WorkspacePaths.ResolveWithinNoReparsePoints(_settingsDirectory, relativePath);
+            validatedPath = WorkspacePaths.ResolveWithin(_settingsDirectory, relativePath);
+            EnsureNoReparsePointAncestors(validatedPath);
         }
         catch (ArgumentException)
         {
@@ -287,6 +288,36 @@ public sealed class PluginPackageStore
         if (!validatedPath.Equals(_pluginRoot, comparison)
             && !validatedPath.StartsWith(_pluginRoot + Path.DirectorySeparatorChar, comparison))
             throw new InvalidDataException("plugin_manifest_invalid");
+    }
+
+    private void EnsureNoReparsePointAncestors(string fullPath)
+    {
+        var comparison = OperatingSystem.IsWindows()
+            ? StringComparison.OrdinalIgnoreCase
+            : StringComparison.Ordinal;
+        var current = fullPath;
+        while (!current.Equals(_settingsDirectory, comparison))
+        {
+            if (HasReparsePointAttribute(current))
+                throw new InvalidDataException("plugin_manifest_invalid");
+
+            var parent = Path.GetDirectoryName(current);
+            if (parent is null || parent.Length < _settingsDirectory.Length)
+                break;
+            current = parent;
+        }
+    }
+
+    private static bool HasReparsePointAttribute(string path)
+    {
+        try
+        {
+            return File.GetAttributes(path).HasFlag(FileAttributes.ReparsePoint);
+        }
+        catch (Exception error) when (error is FileNotFoundException or DirectoryNotFoundException)
+        {
+            return false;
+        }
     }
 
     private string ResolveInstallPath(string relativePath)
