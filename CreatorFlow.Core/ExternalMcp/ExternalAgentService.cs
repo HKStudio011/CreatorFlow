@@ -178,7 +178,8 @@ public sealed class ExternalAgentService
             new MemoryTools(files),
             delegateTools,
             requestedTools);
-        var pluginTools = _automationManager.PluginTools?.CreateTools(files, canvasStore, canvas) ?? [];
+        var pluginTools = _automationManager.PluginTools?.CreateTools(
+            files, canvasStore, canvas, externalRestrictions: true) ?? [];
         var tools = AgentTooling.MergeTools(builtInTools.Concat(pluginTools), []);
         if (_mcpToolGateway is not null && _externalSettings is not null)
         {

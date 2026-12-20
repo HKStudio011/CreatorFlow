@@ -800,7 +800,7 @@ public sealed class McpReadToolsTests
             Catalog = new PluginCatalog(TimeSpan.FromMilliseconds(200));
             PluginGateway = new PluginToolGateway(
                 Catalog, new McpRedactorFactory(new McpConfigurationStore(AppSettings)));
-            PluginToolService = new ExternalPluginToolService(Catalog, PluginGateway);
+            PluginToolService = new ExternalPluginToolService(Catalog, PluginGateway, Automation);
             var httpContext = new DefaultHttpContext();
             httpContext.Items[McpAuthMiddleware.ClientIdHashKey] = "client-hash";
             httpContext.Items[McpAuthMiddleware.ClientIpKey] = "127.0.0.1";

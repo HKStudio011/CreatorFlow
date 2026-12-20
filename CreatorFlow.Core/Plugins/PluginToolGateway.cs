@@ -37,26 +37,91 @@ public sealed class PluginToolGateway
         IWorkspaceFiles files,
         CanvasStore store,
         CanvasDocument document) =>
-        CreateToolsCore(files, store, document, readOnlyOnly: false, writeAllowed: true);
+        CreateToolsCore(
+            files,
+            store,
+            document,
+            readOnlyOnly: false,
+            writeAllowed: true,
+            externalRestrictions: false);
+
+    /// <summary>Creates plugin tools with the workspace restrictions used by external agents.</summary>
+    public List<AITool> CreateTools(
+        IWorkspaceFiles files,
+        CanvasStore store,
+        CanvasDocument document,
+        bool externalRestrictions) =>
+        CreateToolsCore(
+            files,
+            store,
+            document,
+            readOnlyOnly: false,
+            writeAllowed: true,
+            externalRestrictions);
 
     internal List<AITool> CreateReadOnlyTools(
         IWorkspaceFiles files,
         CanvasStore store,
         CanvasDocument document) =>
-        CreateToolsCore(files, store, document, readOnlyOnly: true, writeAllowed: false);
+        CreateToolsCore(
+            files,
+            store,
+            document,
+            readOnlyOnly: true,
+            writeAllowed: false,
+            externalRestrictions: false);
 
     /// <summary>Creates the redactor bound to this gateway's configured secret source.</summary>
     internal McpRedactor CreateRedactor() => _redactorFactory?.Create() ?? EmptyRedactor;
 
     /// <summary>Validates and invokes a tool by name using its current descriptor and operation lease.</summary>
-    public async Task<string> InvokeAsync(
+    public Task<string> InvokeAsync(
         IWorkspaceFiles files,
         CanvasStore store,
         CanvasDocument document,
         string exposedName,
         JsonElement arguments,
         bool writeAllowed,
-        CancellationToken ct = default)
+        CancellationToken ct = default) =>
+        InvokeCoreAsync(
+            files,
+            store,
+            document,
+            exposedName,
+            arguments,
+            writeAllowed,
+            externalRestrictions: false,
+            ct);
+
+    /// <summary>Validates and invokes a tool under the workspace restrictions used by external callers.</summary>
+    public Task<string> InvokeAsync(
+        IWorkspaceFiles files,
+        CanvasStore store,
+        CanvasDocument document,
+        string exposedName,
+        JsonElement arguments,
+        bool writeAllowed,
+        bool externalRestrictions,
+        CancellationToken ct = default) =>
+        InvokeCoreAsync(
+            files,
+            store,
+            document,
+            exposedName,
+            arguments,
+            writeAllowed,
+            externalRestrictions,
+            ct);
+
+    private async Task<string> InvokeCoreAsync(
+        IWorkspaceFiles files,
+        CanvasStore store,
+        CanvasDocument document,
+        string exposedName,
+        JsonElement arguments,
+        bool writeAllowed,
+        bool externalRestrictions,
+        CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(files);
         ArgumentNullException.ThrowIfNull(store);
@@ -73,7 +138,10 @@ public sealed class PluginToolGateway
         ValidateArguments(descriptor, arguments);
 
         var context = new PluginToolContext(
-            new PluginWorkspaceAdapter(files, writeAllowed: !descriptor.ReadOnly),
+            new PluginWorkspaceAdapter(
+                files,
+                writeAllowed: !descriptor.ReadOnly,
+                externalRestrictions),
             new PluginCanvasAdapter(
                 _catalog, descriptor.PluginId, store, document, writeAllowed: !descriptor.ReadOnly));
         JsonElement result;
@@ -149,7 +217,8 @@ public sealed class PluginToolGateway
         CanvasStore store,
         CanvasDocument document,
         bool readOnlyOnly,
-        bool writeAllowed)
+        bool writeAllowed,
+        bool externalRestrictions)
     {
         ArgumentNullException.ThrowIfNull(files);
         ArgumentNullException.ThrowIfNull(store);
@@ -166,7 +235,8 @@ public sealed class PluginToolGateway
                 descriptor.Name,
                 descriptor.Description,
                 descriptor.InputSchema.Clone(),
-                writeAllowed));
+                writeAllowed,
+                externalRestrictions));
         }
 
         return tools;
@@ -195,6 +265,7 @@ public sealed class PluginToolGateway
         private readonly string _description;
         private readonly JsonElement _schema;
         private readonly bool _writeAllowed;
+        private readonly bool _externalRestrictions;
 
         internal PluginAgentTool(
             PluginToolGateway gateway,
@@ -204,7 +275,8 @@ public sealed class PluginToolGateway
             string name,
             string description,
             JsonElement schema,
-            bool writeAllowed)
+            bool writeAllowed,
+            bool externalRestrictions)
         {
             _gateway = gateway;
             _files = files;
@@ -214,6 +286,7 @@ public sealed class PluginToolGateway
             _description = description;
             _schema = schema;
             _writeAllowed = writeAllowed;
+            _externalRestrictions = externalRestrictions;
         }
 
         public override string Name => _name;
@@ -230,6 +303,7 @@ public sealed class PluginToolGateway
                 _name,
                 ToJson(arguments),
                 _writeAllowed,
+                _externalRestrictions,
                 cancellationToken).ConfigureAwait(false);
     }
 }

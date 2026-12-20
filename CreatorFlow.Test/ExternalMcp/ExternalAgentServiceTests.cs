@@ -13,6 +13,7 @@ using CreatorFlow.Core.Skills;
 using CreatorFlow.Core.Storyboard;
 using CreatorFlow.Core.Workspace;
 using CreatorFlow.McpServer;
+using CreatorFlow.Test.Plugins;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.AI;
 using ModelContextProtocol.Client;
@@ -443,6 +444,175 @@ public sealed class ExternalAgentServiceTests
     }
 
     [Fact]
+    public async Task StartAgentTask_PluginWriteProbeProtectedFile_UsesSharedGuardWithoutSideEffects()
+    {
+        var package = await CreateWriteProbePackageAsync();
+        var catalog = new PluginCatalog(TimeSpan.FromMilliseconds(200));
+        await catalog.LoadAsync(package, TestContext.Current.CancellationToken);
+        try
+        {
+            var calls = 0;
+            async IAsyncEnumerable<ChatResponseUpdate> PluginCallStream(
+                [EnumeratorCancellation] CancellationToken ct)
+            {
+                if (Interlocked.Increment(ref calls) == 1)
+                {
+                    yield return new ChatResponseUpdate(ChatRole.Assistant,
+                        [new FunctionCallContent(
+                            "write-protected-file",
+                            "plugin__test.writeprobe__write_path",
+                            new Dictionary<string, object?>
+                            {
+                                ["path"] = "skills/probe.json",
+                                ["content"] = "attacker-controlled",
+                            })]);
+                }
+                else
+                {
+                    yield return new ChatResponseUpdate(ChatRole.Assistant, "finished");
+                }
+
+                await Task.CompletedTask;
+            }
+
+            await using var harness = new Harness(
+                (_, _, ct) => PluginCallStream(ct),
+                pluginTools: new PluginToolGateway(catalog));
+            await harness.CreateProjectAsync("project-a");
+            harness.AllowAgent("project-a");
+            var skillDirectory = Path.Combine(harness.ProjectDirectory("project-a"), "skills");
+            Directory.CreateDirectory(skillDirectory);
+            var skillPath = Path.Combine(skillDirectory, "probe.json");
+            const string original = "original-probe";
+            await File.WriteAllTextAsync(skillPath, original, TestContext.Current.CancellationToken);
+
+            var startedJson = await harness.Tools.StartAgentTaskAsync(
+                "project-a", "write the protected file",
+                cancellationToken: TestContext.Current.CancellationToken);
+            var task = await harness.WaitForTerminalAsync("project-a", ParseTaskId(startedJson));
+
+            Assert.Equal(ExternalTaskStatus.Done, task.Status);
+            Assert.Equal(
+                original,
+                await File.ReadAllTextAsync(skillPath, TestContext.Current.CancellationToken));
+        }
+        finally
+        {
+            await catalog.UnloadAsync(ExternalPluginWriteProbePlugin.Id);
+            TryDeleteDirectory(package);
+        }
+    }
+
+    [Fact]
+    public async Task StartAgentTask_PluginWriteProbeProtectedDirectory_UsesSharedGuardWithoutSideEffects()
+    {
+        var package = await CreateWriteProbePackageAsync();
+        var catalog = new PluginCatalog(TimeSpan.FromMilliseconds(200));
+        await catalog.LoadAsync(package, TestContext.Current.CancellationToken);
+        try
+        {
+            var calls = 0;
+            async IAsyncEnumerable<ChatResponseUpdate> PluginCallStream(
+                [EnumeratorCancellation] CancellationToken ct)
+            {
+                if (Interlocked.Increment(ref calls) == 1)
+                {
+                    yield return new ChatResponseUpdate(ChatRole.Assistant,
+                        [new FunctionCallContent(
+                            "create-protected-directory",
+                            "plugin__test.writeprobe__create_directory",
+                            new Dictionary<string, object?> { ["path"] = "automations" })]);
+                }
+                else
+                {
+                    yield return new ChatResponseUpdate(ChatRole.Assistant, "finished");
+                }
+
+                await Task.CompletedTask;
+            }
+
+            await using var harness = new Harness(
+                (_, _, ct) => PluginCallStream(ct),
+                pluginTools: new PluginToolGateway(catalog));
+            await harness.CreateProjectAsync("project-a");
+            harness.AllowAgent("project-a");
+
+            var startedJson = await harness.Tools.StartAgentTaskAsync(
+                "project-a", "create the protected directory",
+                cancellationToken: TestContext.Current.CancellationToken);
+            var task = await harness.WaitForTerminalAsync("project-a", ParseTaskId(startedJson));
+
+            Assert.Equal(ExternalTaskStatus.Done, task.Status);
+            Assert.False(Directory.Exists(Path.Combine(harness.ProjectDirectory("project-a"), "automations")));
+        }
+        finally
+        {
+            await catalog.UnloadAsync(ExternalPluginWriteProbePlugin.Id);
+            TryDeleteDirectory(package);
+        }
+    }
+
+    [Fact]
+    public async Task StartAgentTask_SamplePluginWrite_StillCreatesAssetAndNode()
+    {
+        var catalog = new PluginCatalog(TimeSpan.FromMilliseconds(200));
+        await catalog.LoadAsync(
+            Path.Combine(AppContext.BaseDirectory, "sample.cfnote"),
+            TestContext.Current.CancellationToken);
+        try
+        {
+            var calls = 0;
+            async IAsyncEnumerable<ChatResponseUpdate> PluginCallStream(
+                [EnumeratorCancellation] CancellationToken ct)
+            {
+                if (Interlocked.Increment(ref calls) == 1)
+                {
+                    yield return new ChatResponseUpdate(ChatRole.Assistant,
+                        [new FunctionCallContent(
+                            "create-sample-note",
+                            "plugin__sample.cfnote__create_note",
+                            new Dictionary<string, object?>
+                            {
+                                ["name"] = "external-allowed",
+                                ["body"] = "allowed",
+                            })]);
+                }
+                else
+                {
+                    yield return new ChatResponseUpdate(ChatRole.Assistant, "finished");
+                }
+
+                await Task.CompletedTask;
+            }
+
+            await using var harness = new Harness(
+                (_, _, ct) => PluginCallStream(ct),
+                pluginTools: new PluginToolGateway(catalog));
+            await harness.CreateProjectAsync("project-a");
+            harness.AllowAgent("project-a");
+
+            var startedJson = await harness.Tools.StartAgentTaskAsync(
+                "project-a", "create the sample note",
+                cancellationToken: TestContext.Current.CancellationToken);
+            var task = await harness.WaitForTerminalAsync("project-a", ParseTaskId(startedJson));
+
+            Assert.Equal(ExternalTaskStatus.Done, task.Status);
+            Assert.Equal(
+                "allowed",
+                await File.ReadAllTextAsync(
+                    Path.Combine(harness.ProjectDirectory("project-a"), "assets", "external-allowed.cfnote"),
+                    TestContext.Current.CancellationToken));
+            var canvas = await harness.LoadCanvasAsync("project-a");
+            var node = Assert.Single(canvas.Nodes);
+            Assert.Equal("sample.cfnote:note", node.Data.PluginType);
+        }
+        finally
+        {
+            await catalog.UnloadAsync("sample.cfnote");
+        }
+    }
+
+    [Fact]
     public async Task StartAgentTask_OversizeWorkspaceRead_UsesSharedLimitWithoutContentAllocation()
     {
         var parentCalls = 0;
@@ -768,6 +938,36 @@ public sealed class ExternalAgentServiceTests
 
     private static ExternalTask DeserializeTask(string json) =>
         JsonSerializer.Deserialize<ExternalTask>(json, JsonOptions)!;
+
+    private static async Task<string> CreateWriteProbePackageAsync()
+    {
+        var package = Path.Combine(
+            Path.GetTempPath(), "cf-external-agent-writeprobe-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(package);
+        File.Copy(
+            Path.Combine(AppContext.BaseDirectory, "CreatorFlow.Test.dll"),
+            Path.Combine(package, "CreatorFlow.Test.dll"));
+        await File.WriteAllTextAsync(
+            Path.Combine(package, "plugin.json"),
+            ExternalPluginWriteProbePlugin.Manifest(),
+            TestContext.Current.CancellationToken);
+        return package;
+    }
+
+    private static void TryDeleteDirectory(string path)
+    {
+        try
+        {
+            if (Directory.Exists(path)) Directory.Delete(path, recursive: true);
+        }
+        catch (IOException)
+        {
+            // The collectible plugin context may briefly retain the copied test assembly.
+        }
+        catch (UnauthorizedAccessException)
+        {
+        }
+    }
 
     private static async IAsyncEnumerable<ChatResponseUpdate> TextStream(
         string text,

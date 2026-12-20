@@ -1,4 +1,5 @@
 using System.Text;
+using CreatorFlow.Core.ExternalMcp;
 using CreatorFlow.Core.Workspace;
 using CreatorFlow.PluginSdk;
 
@@ -11,20 +12,25 @@ public sealed class PluginWorkspaceAdapter : IPluginWorkspace
     private readonly IWorkspaceFiles _files;
     private readonly ITextFileReader _reader;
     private readonly bool _writeAllowed;
+    private readonly bool _externalRestrictions;
 
     /// <summary>Binds plugin operations to an existing guarded workspace service.</summary>
     public PluginWorkspaceAdapter(IWorkspaceFiles files)
-        : this(files, writeAllowed: true)
+        : this(files, writeAllowed: true, externalRestrictions: false)
     {
     }
 
-    internal PluginWorkspaceAdapter(IWorkspaceFiles files, bool writeAllowed)
+    internal PluginWorkspaceAdapter(
+        IWorkspaceFiles files,
+        bool writeAllowed,
+        bool externalRestrictions)
     {
         ArgumentNullException.ThrowIfNull(files);
         _files = files;
         _reader = files as ITextFileReader
             ?? throw new ArgumentException("The workspace must support guarded text streams.", nameof(files));
         _writeAllowed = writeAllowed;
+        _externalRestrictions = externalRestrictions;
     }
 
     /// <inheritdoc />
@@ -60,7 +66,7 @@ public sealed class PluginWorkspaceAdapter : IPluginWorkspace
     /// <inheritdoc />
     public Task WriteTextAsync(string path, string content, CancellationToken ct = default)
     {
-        EnsureWriteAllowed();
+        EnsureWriteAllowed(path);
         ArgumentNullException.ThrowIfNull(content);
         if (Encoding.UTF8.GetByteCount(content) > MaximumTextBytes)
             throw new InvalidDataException("plugin_workspace_too_large");
@@ -70,13 +76,14 @@ public sealed class PluginWorkspaceAdapter : IPluginWorkspace
     /// <inheritdoc />
     public Task CreateDirectoryAsync(string path, CancellationToken ct = default)
     {
-        EnsureWriteAllowed();
+        EnsureWriteAllowed(path);
         return _files.MkdirAsync(path, ct);
     }
 
-    private void EnsureWriteAllowed()
+    private void EnsureWriteAllowed(string path)
     {
         if (!_writeAllowed) throw new InvalidOperationException("plugin_write_forbidden");
+        if (_externalRestrictions) ExternalWorkspaceFilePolicy.ValidateGenericWrite(_files, path);
     }
 
     private sealed class BoundedReadStream : Stream

@@ -1,4 +1,5 @@
 using System.Text.Json;
+using CreatorFlow.Core.Automations;
 using CreatorFlow.Core.Canvas;
 using CreatorFlow.Core.Workspace;
 
@@ -11,14 +12,20 @@ public sealed class ExternalPluginToolService
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
     private readonly PluginCatalog _catalog;
     private readonly PluginToolGateway _gateway;
+    private readonly AutomationManager _automationManager;
 
-    /// <summary>Binds generic MCP tool access to the shared live catalog and configured gateway.</summary>
-    public ExternalPluginToolService(PluginCatalog catalog, PluginToolGateway gateway)
+    /// <summary>Binds generic MCP tool access to the shared catalog, gateway, and agent-run lease.</summary>
+    public ExternalPluginToolService(
+        PluginCatalog catalog,
+        PluginToolGateway gateway,
+        AutomationManager automationManager)
     {
         ArgumentNullException.ThrowIfNull(catalog);
         ArgumentNullException.ThrowIfNull(gateway);
+        ArgumentNullException.ThrowIfNull(automationManager);
         _catalog = catalog;
         _gateway = gateway;
+        _automationManager = automationManager;
     }
 
     /// <summary>Lists at most 100 descriptors from the catalog snapshot current at request time.</summary>
@@ -51,6 +58,9 @@ public sealed class ExternalPluginToolService
     {
         ArgumentNullException.ThrowIfNull(files);
         ArgumentException.ThrowIfNullOrWhiteSpace(toolName);
+        using var lease = await _automationManager
+            .AcquireAgentRunLockAsync(cancellationToken)
+            .ConfigureAwait(false);
         var store = new CanvasStore(files);
         var document = await store.LoadAsync().ConfigureAwait(false);
         return await _gateway.InvokeAsync(
@@ -60,6 +70,7 @@ public sealed class ExternalPluginToolService
             toolName,
             arguments,
             writeAllowed,
+            externalRestrictions: true,
             cancellationToken).ConfigureAwait(false);
     }
 }
